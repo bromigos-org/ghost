@@ -140,7 +140,7 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
     if (!lead.unavailable) config.model = `lab/${lead.model}`
     config.providers = {
       lab: {
-        name: "Ghost Shift gateway",
+        name: "ghost gateway",
         settings: { baseURL: gateway, apiKey: "{env:GHOST_GATEWAY_KEY}" },
         models: Object.fromEntries(
           routes.map((id) => [

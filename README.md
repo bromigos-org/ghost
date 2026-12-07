@@ -19,6 +19,8 @@ and keeps going when a plan runs out.**
 </div>
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/hero-dark-still.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/hero-light-still.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.svg">
   <img src="docs/media/hero-light.svg" width="100%" alt="A terminal: ghost setup connects to Ollama on this computer, then ghost run asks the Scout which environment variable sets the port in config.py. The Lead writes a brief, hands it to the Scout on the local model, and answers DEMO_PORT.">
 </picture>
@@ -97,20 +99,26 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 now and which jobs wait for a role you haven't filled.
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/doctor-dark-still.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/doctor-light-still.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/doctor-dark.svg">
   <img src="docs/media/doctor-light.svg" width="100%" alt="ghost doctor --models: a table of every job with its live model, how it is reached, whether it is strict, and its chain of roles. Jobs on the local roles run on the local model; jobs that need a paid plan show unavailable.">
 </picture>
 
 ### 🔀 A plan runs out, and the session carries on
 
-From ghost's contract run: a real OpenCode, and a scripted model that answers with each provider's real
-usage-limit reply. ghost moves to the next model, records why and until when, and moves back after the
+When a model's plan hits its usage limit, ghost moves the session to the next model in its chain, says so
+in the session, and tells the model to carry on. It records why and until when, and moves back after the
 reset.
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/plan-dark-still.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/plan-light-still.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/plan-dark.svg">
-  <img src="docs/media/plan-light.svg" width="100%" alt="The contract run for ChatGPT, Anthropic and Copilot usage limits: the next turn runs on the next model with no human step, the switch is recorded with its reason and reset time, and the session moves back to its first model when the plan resets.">
+  <img src="docs/media/plan-light.svg" width="100%" alt="A ghost session in the terminal. The Lead's model, chatgpt-main, answers with ChatGPT's usage-limit error. The session shows Switched model to local and a note that the previous model hit its plan limit, and the same turn finishes on the local model with no human step.">
 </picture>
+
+<p align="center"><sub>Scripted model, real OpenCode: from ghost's contract rig, where the model answers with ChatGPT's real usage-limit reply.</sub></p>
 
 ### 🚚 Hand a session to Codex or Claude Code
 
@@ -118,19 +126,25 @@ Export a ghost session, import it elsewhere, or go straight across. Each move ke
 history and a brief, and masks secrets first.
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/move-dark-still.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/move-light-still.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/move-dark.svg">
   <img src="docs/media/move-light.svg" width="100%" alt="ghost export writes the session out as a Codex session and prints the command to resume it; ghost import brings that Codex session into Claude Code and prints its resume command; ghost bundles lists the two saved bundles.">
 </picture>
 
 ### 🌀 A run going in circles gets stopped
 
-From the contract run: the same shell call three times is redirected and the model changes approach, and
-an unproven "tests pass" makes the tests run.
+The same shell call three times in a row, and ghost steps in: say what you expected, then try something
+else or report what blocks you. An unproven "tests pass" gets the tests run the same way.
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/guard-dark-still.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/guard-light-still.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/guard-dark.svg">
-  <img src="docs/media/guard-light.svg" width="100%" alt="The contract run: a run repeating the same shell call is redirected after three calls and changes approach; a claim that the tests pass with no test run is caught, the tests run, and the claim is then confirmed.">
+  <img src="docs/media/guard-light.svg" width="100%" alt="A ghost session in the terminal. The Builder runs the same shell command three times. ghost steps in with: you have made the same shell call with the same input 3 times in a row; say what you expected, then try a different approach, or stop and report what blocks you. The model then changes approach.">
 </picture>
+
+<p align="center"><sub>Scripted model, real OpenCode: from ghost's contract rig.</sub></p>
 
 ## How it compares
 
