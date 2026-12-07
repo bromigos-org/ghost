@@ -3,6 +3,8 @@
 // OpenCode 2 program with the ghost jobs loaded, plus a doctor. Works with no account.
 //
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
+//   ghost setup --gateway <url>         connect a gateway once: checks it, keeps the URL and key, shows the jobs
+//               [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]
 //   ghost doctor --models [--json]      every job and lane with the model it runs on now
 //   ghost config                        print the OpenCode settings ghost runs with
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
@@ -12,10 +14,11 @@
 //   ghost export <session> --company <c> --to claude-code|codex   a ghost session out, resumable there
 //   ghost bundles --company <c>         the company's saved session bundles
 //
-// Gateway: GHOST_GATEWAY_URL (an OpenAI-compatible base URL ending in /v1; LITELLM_BASE_URL also read) and
-// GHOST_GATEWAY_KEY in the environment. The key is only ever referenced as {env:GHOST_GATEWAY_KEY} in the
-// settings file, never written into it. Any OpenAI-compatible server works, Ollama's own included
-// (http://localhost:11434/v1, any key).
+// Gateway: `ghost setup` keeps its URL (and a private CA) in ghost.json and its key in the login keyring, or
+// in a 0600 file where there is none. GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY in the environment override
+// them (LITELLM_BASE_URL is read when nothing is set up). The key is only ever referenced as
+// {env:GHOST_GATEWAY_KEY} in OpenCode's settings file, never written into it. Any OpenAI-compatible server
+// works, Ollama's own included (http://localhost:11434/v1, any key).
 //
 // Your models: $XDG_CONFIG_HOME/ghost-shift/ghost.json says which of your models plays each job role, and
 // may set the plugin's other options: { "models": { "local": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
@@ -40,6 +43,7 @@ import { connect, controlPaths } from "../packages/control/src/index.js"
 import { transfer } from "../packages/transfer/src/cli.js"
 import { doctorModels, formatDoctor, parseRung, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
+import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -84,7 +88,16 @@ async function ctl(method, raw) {
   return response.ok ? 0 : 1
 }
 
-const gatewayUrl = () => (process.env.GHOST_GATEWAY_URL || process.env.LITELLM_BASE_URL || "").replace(/\/+$/, "")
+// The gateway now: environment first, then what `ghost setup` kept (packages/gateway).
+let gatewayCache = null
+function gateway() {
+  if (!gatewayCache) {
+    gatewayCache = resolveGateway({ config: userConfig(), configFile: userConfigPath() })
+    if (gatewayCache.ca && !trustCa(gatewayCache.ca)) console.error(`ghost: this Node (${process.version}) cannot add the CA in ghost.json at run time; set NODE_EXTRA_CA_CERTS=${gatewayCache.ca}`)
+  }
+  return gatewayCache
+}
+const gatewayUrl = () => gateway().url
 
 // Your ghost.json: which model plays each role, and the plugin's other options. Missing is fine.
 export const userConfigPath = () => path.join(configHome, "ghost-shift", "ghost.json")
@@ -147,17 +160,42 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
 }
 
 async function gatewayModels() {
-  const url = gatewayUrl()
-  if (!url) return { checked: false, models: null }
-  const key = process.env.GHOST_GATEWAY_KEY || process.env.LAB_GATEWAY_KEY
-  try {
-    const response = await fetch(`${url}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(10_000) })
-    if (!response.ok) return { checked: true, models: null, error: `HTTP ${response.status}${key ? "" : "; set GHOST_GATEWAY_KEY"}` }
-    const body = await response.json()
-    return { checked: true, models: (body.data ?? []).map((model) => model.id) }
-  } catch (error) {
-    return { checked: true, models: null, error: error.cause?.code ?? error.message }
+  const { url, key, missingKey } = gateway()
+  const live = await listModels(url, key)
+  if (missingKey && !live.models) live.error = `${live.error}; the key kept in the ${missingKey === "keyring" ? "login keyring" : "key file"} was not found, run ghost setup again`
+  return live
+}
+
+function option(args, name) {
+  const at = args.indexOf(name)
+  if (at === -1) return null
+  const value = args[at + 1]
+  if (!value || value.startsWith("--")) throw new Error(`${name} needs a value`)
+  return value
+}
+
+async function setupCommand(args) {
+  const known = new Set(["--gateway", "--ca", "--store", "--key-stdin", "--no-key", "--no-doctor"])
+  const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !["--gateway", "--ca", "--store"].includes(args[i - 1]))
+  const url = option(args, "--gateway")
+  if (!url || unknown.length) {
+    console.error(`usage: ghost setup --gateway <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]${unknown.length ? `\nghost: unknown option ${unknown[0]}` : ""}`)
+    return 2
   }
+  let key
+  if (args.includes("--no-key")) key = ""
+  else if (args.includes("--key-stdin")) key = await readAll(process.stdin)
+  else if (process.stdin.isTTY) key = await promptHidden(`Key for ${url} (not shown): `)
+  else key = await readAll(process.stdin)
+  const store = args.includes("--no-key") ? "none" : option(args, "--store") || defaultStore()
+  const saved = await setup({ url, key, ca: option(args, "--ca"), store, configFile: userConfigPath(), readConfig: () => userConfig() })
+  console.log(`gateway: ${saved.url} answers with ${saved.models.length} ${saved.models.length === 1 ? "model" : "models"}`)
+  const where = { keyring: "the key in your login keyring", file: `the key in ${path.join(path.dirname(userConfigPath()), "gateway.key")} (only you can read it)`, none: "no key needed" }[saved.store]
+  console.log(`saved: the URL${saved.ca ? " and CA" : ""} in ${userConfigPath()}; ${where}`)
+  if (args.includes("--no-doctor")) return 0
+  console.log("")
+  gatewayCache = null
+  return main(["doctor", "--models"])
 }
 
 function prepareConfigHome(live) {
@@ -187,8 +225,8 @@ async function main(argv) {
     return 0
   }
   if (command === "config") {
-    const gateway = await gatewayModels()
-    console.log(JSON.stringify(settings({ live: gateway.models }), null, 2))
+    const live = await gatewayModels()
+    console.log(JSON.stringify(settings({ live: live.models }), null, 2))
     return 0
   }
   if (command === "host") {
@@ -197,6 +235,7 @@ async function main(argv) {
     return 0
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
+  if (command === "setup") return setupCommand(rest)
   if (command === "import" || command === "export" || command === "bundles") {
     return transfer(command, rest, {
       stateHome,
@@ -219,15 +258,19 @@ async function main(argv) {
     }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
   if (command === "--help" || command === "-h" || command === "help") {
-    console.log(fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 33).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"))
+    const header = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1)
+    console.log(header.slice(0, header.findIndex((line) => !line.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"))
     return 0
   }
   const host = opencodeHost()
-  if (!gatewayUrl()) console.error("ghost: no gateway set (GHOST_GATEWAY_URL); jobs on gateway models stay off until it is.")
+  if (!gatewayUrl()) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is.")
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
-  const gateway = gatewayUrl() ? await gatewayModels() : { models: null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(gateway.models), OPENCODE_DB: path.join(ROOT, "ghost.db") }
-  if (!env.GHOST_GATEWAY_KEY && env.LAB_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = env.LAB_GATEWAY_KEY
+  const live = gatewayUrl() ? await gatewayModels() : { models: null }
+  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(live.models), OPENCODE_DB: path.join(ROOT, "ghost.db") }
+  const { key, keyFrom, ca } = gateway()
+  if (key) env.GHOST_GATEWAY_KEY = key
+  else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"
+  if (ca && !env.NODE_EXTRA_CA_CERTS) env.NODE_EXTRA_CA_CERTS = ca
   const child = spawn(host.binary, ["--standalone", ...argv], { stdio: "inherit", env })
   return new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
 }

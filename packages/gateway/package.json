@@ -1,0 +1,13 @@
+{
+  "name": "@ghost-shift/harness-gateway",
+  "version": "0.1.0",
+  "description": "The gateway ghost talks to: its URL, key and CA, from the environment or ghost.json, and `ghost setup`.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

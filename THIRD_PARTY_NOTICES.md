@@ -4,7 +4,7 @@ ghost is under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). It has no ru
 
 ## OpenCode (used, not shipped)
 
-ghost runs the unmodified OpenCode 2 program (https://github.com/anomalyco/opencode, MIT licence) through
+ghost runs the unmodified OpenCode 2 program (the npm package `@opencode/cli`, MIT licence) through
 its documented plugin API. Nothing of OpenCode is in this repository or in ghost's npm package: `ghost host
 pin` fetches the platform build named in `contract/hosts.json` from the npm registry into ghost's own data
 folder, with install scripts off, and npm checks the registry's integrity hash.
