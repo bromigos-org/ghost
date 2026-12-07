@@ -33,24 +33,21 @@ it. No account, no telemetry, and your code goes only to the models you connect.
 
 ## Install
 
-**🐧 🍎 Linux or macOS, one line** (installs under `~/.local`, no sudo):
+**🐧 🍎 Linux or macOS, one line** (Node 22 or newer; installs under `~/.local`, no sudo):
 
 ```sh
 curl -fsSL https://bromigos.org/ghost/install.sh | sh
 ```
 
-**📦 With npm** (Node 22 or newer):
-
-```sh
-npm install -g @bromigos/ghost && ghost host pin
-```
+**📦 With npm:** coming soon. Until `@bromigos/ghost` is on npm, use the line above: it installs the same
+package from [ghost's GitHub release](https://github.com/bromigos-org/ghost/releases/latest), checked
+against the release's sha256.
 
 **🔥 On bromigOS:** nothing to do. ghost is already installed, and system updates keep it current.
 
 ghost runs on [OpenCode](https://www.npmjs.com/package/@opencode/cli), unmodified. `ghost host pin`
 fetches the OpenCode build ghost is tested with into ghost's own folder; nothing is installed system-wide.
-To remove ghost: `curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --uninstall`, or
-`npm uninstall -g @bromigos/ghost`.
+To remove ghost: `curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --uninstall`.
 
 ## ⏱️ First session in 60 seconds
 

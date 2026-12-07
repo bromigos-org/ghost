@@ -1,0 +1,57 @@
+name: Release
+
+# On a version tag (vX.Y.Z), packs the npm package and attaches it and its sha256 to a GitHub Release of
+# that tag, after the tests pass and the packed package installs and runs. install.sh installs from the
+# latest release while the package isn't on npm, and checks it against that sha256.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and upload its files
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: The tag matches package.json's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG but package.json says $version"; exit 1; }
+      - name: Run the unit tests
+        run: npm test
+      - name: Pack, and write the sha256
+        run: |
+          file=$(npm pack --silent | tail -n 1)
+          mv "$file" bromigos-ghost.tgz
+          sha256sum bromigos-ghost.tgz > bromigos-ghost.tgz.sha256
+          cat bromigos-ghost.tgz.sha256
+      - name: The packed package installs and runs
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/try" --no-audit --no-fund ./bromigos-ghost.tgz
+          "$RUNNER_TEMP/try/bin/ghost" --help > /dev/null
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" bromigos-ghost.tgz bromigos-ghost.tgz.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ghost $TAG" \
+            --notes "Install: curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --version ${TAG#v}
+
+          bromigos-ghost.tgz is the npm package (npm pack of this tag); bromigos-ghost.tgz.sha256 is its checksum, which install.sh checks."
