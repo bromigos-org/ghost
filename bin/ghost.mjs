@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ghost: the Ghost Shift coding harness. A coding session in the current folder, run by the unmodified
+// ghost: a coding agent for your terminal. A coding session in the current folder, run by the unmodified
 // OpenCode 2 program with the ghost jobs loaded, plus a doctor. Works with no account.
 //
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
