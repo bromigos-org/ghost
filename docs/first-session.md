@@ -28,7 +28,8 @@ curl -fsSL https://bromigos.org/ghost/install.sh | sh     # installs under ~/.lo
 On bromigOS, ghost is already installed and updates with the system.
 
 ```
-==> Installing ghost from @bromigos/ghost@latest into ~/.local (Node.js 24.11.0)
+The npm registry doesn't have @bromigos/ghost yet; fetching it from https://github.com/bromigos-org/ghost/releases/latest/download
+==> Installing ghost from /tmp/tmp.Zo2ZzmxbwA/bromigos-ghost.tgz into ~/.local (Node.js 24.22.1)
 ==> Fetching the OpenCode build ghost runs on (into ghost's own folder)
 2.4.5	~/.local/share/ghost-shift/hosts/2.4.5/node_modules/@opencode/cli-linux-x64/bin/opencode
 
