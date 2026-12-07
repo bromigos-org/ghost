@@ -203,6 +203,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Plan fallback | `fallover`. `false` turns it off |
 | Loop guard and claim checks | `guard`. `false` turns it off |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
+| MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
 
 The roles, the jobs and every option: [docs/reference.md](docs/reference.md).
 

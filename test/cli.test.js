@@ -132,6 +132,33 @@ describe("ghost config", () => {
     assert.notEqual(bad.status, 0)
     assert.match(bad.stderr, /delegation\.maxChildren" is how many delegated jobs run at once/)
   })
+
+  it("ghost mcp add keeps a server in ghost.json, and every session's OpenCode settings carry it", async () => {
+    const { env, config } = clean()
+    const added = await run(["mcp", "add", "docs", "--url", "https://mcp.example.com/mcp", "--header", "Authorization=Bearer {env:DOCS_TOKEN}"], env)
+    assert.equal(added.status, 0, added.stderr)
+    assert.equal(added.stderr, "", "a header written as {env:NAME} is not warned about")
+    const local = await run(["mcp", "add", "fs", "--", "node", "server.js", "--root", "."], env)
+    assert.equal(local.status, 0, local.stderr)
+    const kept = JSON.parse(fs.readFileSync(path.join(config, "ghost.json"), "utf8"))
+    assert.deepEqual(kept.mcp.servers.fs, { type: "local", command: ["node", "server.js", "--root", "."] })
+    const settings = await run(["config"], env)
+    assert.equal(settings.status, 0, settings.stderr)
+    assert.deepEqual(JSON.parse(settings.stdout).mcp, {
+      servers: {
+        docs: { type: "remote", url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer {env:DOCS_TOKEN}" } },
+        fs: { type: "local", command: ["node", "server.js", "--root", "."] },
+      },
+    })
+    const listed = await run(["mcp", "list"], env)
+    assert.match(listed.stdout, /fs\tlocal\tnode server\.js --root \./)
+    assert.equal((await run(["mcp", "remove", "fs"], env)).status, 0)
+    assert.deepEqual(Object.keys(JSON.parse((await run(["config"], env)).stdout).mcp.servers), ["docs"])
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ mcp: { servers: { x: { type: "remote" } } } }))
+    const bad = await run(["config"], env)
+    assert.notEqual(bad.status, 0)
+    assert.match(bad.stderr, /mcp\.servers\.x: "url" is the server's http\(s\) address/)
+  })
 })
 
 describe("the npm package", () => {

@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-mcp",
+  "version": "0.1.0",
+  "description": "MCP servers for ghost: the servers kept in ghost.json, checked and handed to OpenCode's own MCP client. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}
