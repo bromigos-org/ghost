@@ -8,6 +8,7 @@
 //   ctx.session.hook("prompt")      `@job` in the person's message is turned into a delegate instruction
 //   ctx.provider.get         which gateway routes this OpenCode is configured with
 //   ctx.event.subscribe      the session's happenings, written to the core's session event stream (lib/translate.js)
+//   ctx.permission.hook("evaluate")  a read-only job's call to an MCP tool not listed read-only is denied
 //   ctx.permission.get/reply, ctx.session.update/form, ctx.vcs.diff
 //                            the control socket's acts (lib/engine.js): answer a permission request or a
 //                            question, add a session-only rule, read the working diff
@@ -25,7 +26,7 @@ import {
 import { DELEGATE_INPUT, renderBrief, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { hubFor } from "./lib/hub.js"
-import { permissionRules } from "./lib/permissions.js"
+import { permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 
@@ -48,6 +49,8 @@ export const TOOL = "delegate"
 //   fallover:  when a plan runs out, move the session to the next model of its job's chain (default on;
 //              false turns it off): { minRetryMs, holdMs, plans: { "<rung or prefix*>": plan }, chains:
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
+//   mcpReadOnly: { "<server>": ["<tool>"] }: the MCP tools read-only jobs may call (ghost.json readOnlyTools);
+//              every other MCP tool is denied to them
 //   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
 //              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
@@ -71,7 +74,7 @@ export async function configuredRoutes(ctx, provider) {
   return mine.length ? new Set(mine) : null
 }
 
-export function agentFor(row, provider) {
+export function agentFor(row, provider, { mcp = {} } = {}) {
   const entry = getJob(row.job)
   return {
     id: agentId(row.job, row.lane),
@@ -80,7 +83,7 @@ export function agentFor(row, provider) {
     mode: entry.primary ? "primary" : "subagent",
     model: { providerID: provider, id: row.model },
     system: systemPrompt(row.job, row.family, { lane: row.lane && row.lane !== "standard" ? row.lane : undefined }),
-    permissions: permissionRules(entry.policy, { delegateTool: TOOL }),
+    permissions: permissionRules(entry.policy, { delegateTool: TOOL, mcp }),
   }
 }
 
@@ -102,7 +105,7 @@ export async function setup(ctx) {
   registrations.push(
     await ctx.agent.transform((editor) => {
       for (const row of live.values()) {
-        const agent = agentFor(row, provider)
+        const agent = agentFor(row, provider, { mcp: options.mcpReadOnly ?? {} })
         editor.update(agent.id, (target) => {
           target.name = agent.name
           target.description = agent.description
@@ -137,6 +140,10 @@ export async function setup(ctx) {
         })
     }),
   )
+
+  // Read-only jobs never call an MCP tool you have not listed as read-only (lib/permissions.js).
+  if (typeof ctx.permission?.hook === "function")
+    registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
 
   registrations.push(
     await ctx.session.hook("prompt", (event) => {

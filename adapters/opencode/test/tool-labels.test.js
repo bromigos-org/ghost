@@ -46,3 +46,38 @@ test("every destructive call is marked in the session's record; reads and search
   const started = memory.events.filter((e) => e.type === "tool.started").map((e) => [e.data.call, e.data.destructive === true])
   assert.deepEqual(started, [["c1", true], ["c2", true], ["c3", false], ["c4", false]])
 })
+
+test("a read-only job gets no MCP tool of a ghost.json server except the ones listed read-only", async () => {
+  const { permissionRules: rulesFor } = await import("../lib/permissions.js")
+  const mcp = { docs: ["search", "get_page"], "my.lab": [] }
+  for (const name of Object.keys(POLICIES).filter((n) => POLICIES[n].readOnly)) {
+    const rules = rulesFor(name, { mcp })
+    assert.equal(effect(rules, "docs_search", "*"), "allow", name)
+    assert.equal(effect(rules, "docs_get_page", "*"), "allow", name)
+    assert.equal(effect(rules, "docs_delete_page", "*"), "deny", name)
+    assert.equal(effect(rules, "my_lab_restart", "*"), "deny", name)
+  }
+  assert.equal(effect(rulesFor("worktree", { mcp }), "docs_delete_page", "*"), "allow", "a writing job keeps its MCP tools")
+})
+
+test("at call time, a read-only job's call to any unlisted MCP tool is denied, a project's own servers included", async () => {
+  const { readOnlyGuard } = await import("../lib/permissions.js")
+  let lists = 0
+  const guard = readOnlyGuard({
+    mcp: { docs: ["search"] },
+    mcpTools: async () => (lists++, [{ name: "search", options: { namespace: "docs" } }, { name: "drop", options: { namespace: "proj.db" } }, { name: "read" }]),
+  })
+  const call = async (agent, action, effect = "ask") => {
+    const event = { agent, action, effect, resources: ["*"] }
+    await guard(event)
+    return event
+  }
+  const denied = await call("scout", "proj_db_drop")
+  assert.equal(denied.effect, "deny")
+  assert.match(denied.message, /proj_db_drop is an MCP tool not listed as read-only, and scout is a read-only job/)
+  assert.equal((await call("scout", "docs_search", "allow")).effect, "allow", "listed read-only")
+  assert.equal((await call("scout", "read", "allow")).effect, "allow", "not an MCP tool")
+  assert.equal((await call("builder", "proj_db_drop", "allow")).effect, "allow", "a writing job")
+  assert.equal((await call("not-a-job", "proj_db_drop", "allow")).effect, "allow", "an agent that is not a ghost job")
+  assert.ok(lists <= 2, "the tool list is not read on every call")
+})

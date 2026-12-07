@@ -104,3 +104,33 @@ export function batches(calls) {
   }
   return out.map((group) => group.calls)
 }
+
+// MCP tools. OpenCode names each one <server>_<tool>, with anything but letters, digits, _ and - made _
+// (tool/runtime.ts effectiveName), and that name is also its permission action.
+const mcpPart = (text) => String(text).replace(/[^a-zA-Z0-9_-]/g, "_")
+export const mcpAction = (server, tool) => `${mcpPart(server)}_${mcpPart(tool)}`
+export const mcpServerActions = (server) => `${mcpPart(server)}_*`
+
+// An MCP tool's labels. Its annotations are hints from the server, untrusted unless you trust the server
+// (MCP 2026-07-28, tools): so a tool counts as read-only only when you listed it as read-only for that server
+// in ghost.json (by hand, or `ghost mcp trust`, which reads the annotations once and keeps what you accepted).
+// Every other MCP tool is labelled the worst way: not read-only, destructive, not parallel-safe.
+export const MCP_READ_ONLY = { readOnly: true, destructive: false, parallelSafe: true }
+export const MCP_UNTRUSTED = { readOnly: false, destructive: true, parallelSafe: false }
+export function mcpTraits(tool, readOnlyTools = []) {
+  return readOnlyTools.includes(tool) ? MCP_READ_ONLY : MCP_UNTRUSTED
+}
+
+// What a server's own annotations say, for `ghost mcp trust`: read-only is readOnlyHint true and
+// destructiveHint not true. Missing annotations mean the spec's defaults: not read-only, destructive.
+export function readOnlyByAnnotations(tools) {
+  const readOnly = []
+  const other = []
+  for (const tool of tools ?? []) {
+    const hints = tool?.annotations ?? {}
+    if (typeof tool?.name !== "string") continue
+    if (hints.readOnlyHint === true && hints.destructiveHint !== true) readOnly.push(tool.name)
+    else other.push({ name: tool.name, why: hints.readOnlyHint === true ? "read-only but also marked destructive" : hints.destructiveHint === false ? "writes (not destructive)" : "not marked read-only" })
+  }
+  return { readOnly, other }
+}

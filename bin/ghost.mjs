@@ -62,7 +62,7 @@ import { installHost } from "../contract/host.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
 import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/src/service.js"
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
-import { opencodeMcp, validateMcp } from "../packages/mcp/src/index.js"
+import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/index.js"
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -153,7 +153,8 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   const routes = wanted.filter((id) => served(id, available))
   const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(live ? { available: routes } : {}) }
+  const mcpReadOnly = readOnlyToolsOf(user)
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(live ? { available: routes } : {}) }
   const config = {
     update: "disable",
     share: "disabled",

@@ -9,6 +9,9 @@
 //   2. "@scout ..." to the Lead reaches the model with the address note, the Lead calls `delegate`, a child
 //      session runs as the Scout on its own model, and its answer comes back to the Lead;
 //      and "@builder ..." the same way, with the Builder writing a file from its child session;
+//   2d. MCP tools and a read-only job: the Scout's rules deny a ghost.json server's tools except the ones
+//      listed read-only, and its call to a project server's unlisted tool is denied at call time while a
+//      listed one runs (the fake stdio server is contract/fake-mcp.mjs);
 //   3. the layer's keep-going behaviour fires from the documented event stream: a run that stops with an
 //      open todo gets a reminder and finishes it;
 //   4. the control socket: it is private to the user; a session started over it runs in ASK mode; its
@@ -104,6 +107,11 @@ export async function runContract(channel = "pin", { keep = false, log = console
     experimental: { todo: true },
     model: `lab/${MODEL_MAP["chatgpt-main"]}`,
     permissions: [{ action: "*", resource: "*", effect: "allow" }],
+    // Two copies of one MCP server: "probe" as if from ghost.json (its read-only tools passed to the plugin),
+    // "proj" as a project's own server ghost was told nothing about. Tools called directly, not in Code Mode.
+    mcp: {
+      servers: Object.fromEntries(["probe", "proj"].map((name) => [name, { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs")], codemode: false }])),
+    },
     policies: [
       { action: "provider.use", resource: "*", effect: "deny" },
       { action: "provider.use", resource: "lab", effect: "allow" },
@@ -127,7 +135,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     },
     plugins: [
       // A retry 5 s away counts as a plan limit here, so the rig need not wait an hour for a reset.
-      { package: path.join(HARNESS, "adapters", "opencode"), options: { provider: "lab", events: eventsDir, models: MODEL_MAP, fallover: { minRetryMs: 5000 }, tickets: tickets.config } },
+      { package: path.join(HARNESS, "adapters", "opencode"), options: { provider: "lab", events: eventsDir, models: MODEL_MAP, fallover: { minRetryMs: 5000 }, tickets: tickets.config, mcpReadOnly: { probe: ["search"] } } },
       { package: path.join(HARNESS, "opencode-layer"), options: {} },
     ],
   }
@@ -217,6 +225,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 2c. The Lead files a ticket through the ticket service (docs/tickets.md).
     await ticketChecks({ check, api, messagesText, tickets, eventsDir })
+
+    // 2d. A read-only job and MCP tools (packages/jobs tools.js, lib/permissions.js).
+    await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
 
     // 3. The layer's keep-going behaviour, from the event stream.
     const build = await api("POST", "/api/session", { agent: "build", title: "contract: keep going" })
@@ -446,6 +457,35 @@ async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
   const events = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
   const filed = events.find((event) => event.type === "ticket.filed")?.data
   check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
+}
+
+async function mcpChecks({ check, api, messagesText, eventsDir, scoutRules }) {
+  // The Scout's own rules deny the ghost.json server's tools except the read-only one. (This rig's settings
+  // end with a global allow-all, which OpenCode appends to every agent, so here the rules are read, not
+  // seen in the offered tools; the call-time check below is what holds either way.)
+  const at = (action, effect) => scoutRules.findIndex((r) => r.action === action && r.resource === "*" && r.effect === effect)
+  const deny = at("probe_*", "deny")
+  const allow = at("probe_search", "allow")
+  check(
+    "a read-only job's rules deny a ghost.json server's MCP tools except the ones listed read-only",
+    deny !== -1 && allow > deny && !scoutRules.some((r) => r.action === "proj_*"),
+    `probe_* deny at ${deny}, probe_search allow at ${allow}`,
+  )
+  const scout = await api("POST", "/api/session", { agent: "scout", title: "contract: mcp" })
+  const id = scout.data?.id ?? scout.id
+  await api("POST", `/api/session/${id}/prompt`, { text: "MCP-PROBE: look in the notes" })
+  const said = await until("the Scout's answer after its MCP calls", async () => ((await messagesText(id)) ?? "").match(/MCP-DONE tools=([a-z_,]*)/)?.[1], { timeout: 60_000 }).catch(() => null)
+  check("the Scout reaches the MCP tools through a real OpenCode", said !== null && said.split(",").includes("probe_search"), said === null ? "no answer from the Scout" : `offered: ${said}`)
+  const file = path.join(eventsDir, `${id}.jsonl`)
+  const events = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
+  const finished = (tool) => events.find((event) => event.type === "tool.finished" && event.data.tool === tool)?.data
+  const wipe = finished("proj_wipe")
+  const search = finished("probe_search")
+  check(
+    "its call to a project server's MCP tool that is not listed read-only is denied, and the listed one runs",
+    wipe?.ok === false && /read-only job/.test(wipe?.error ?? "") && search?.ok === true && /SEARCHED/.test(search?.summary ?? ""),
+    `proj_wipe: ${wipe ? (wipe.ok ? "ran" : wipe.error) : "no call"}; probe_search: ${search ? (search.ok ? search.summary : search.error) : "no call"}`,
+  )
 }
 
 async function controlChecks({ check, project, eventsDir, runtime, api }) {

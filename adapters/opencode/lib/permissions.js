@@ -1,7 +1,7 @@
 // A job's host-neutral tool policy as OpenCode 2 permission rules (docs: agents.mdx "System" and
 // permissions.mdx). The last matching rule wins, so broad rules come first and exceptions after.
 
-import { FILE_SCOPES, POLICIES, SHELL_SEARCH, TOOLS } from "../../../packages/jobs/src/index.js"
+import { FILE_SCOPES, fromAgentId, getJob, mcpAction, mcpServerActions, POLICIES, SHELL_SEARCH, TOOLS } from "../../../packages/jobs/src/index.js"
 
 const SEARCH_COMMANDS = SHELL_SEARCH
 // Hard denies: no job may run these, and in either mode they never prompt, unless the session was
@@ -15,7 +15,8 @@ export function isHardDeny(command) {
   return HARD_DENIES.some((glob) => (glob.endsWith("*") ? line.startsWith(glob.slice(0, -1)) : line === glob))
 }
 
-export function permissionRules(policyName, { delegateTool = "delegate" } = {}) {
+// mcp: { "<server>": ["<read-only tool>", ...] } from ghost.json (packages/mcp readOnlyToolsOf).
+export function permissionRules(policyName, { delegateTool = "delegate", mcp = {} } = {}) {
   const policy = POLICIES[policyName]
   if (!policy) throw new Error(`unknown policy ${policyName}`)
   const rule = (action, resource, effect) => ({ action, resource, effect })
@@ -47,6 +48,12 @@ export function permissionRules(policyName, { delegateTool = "delegate" } = {}) 
       if (traits.readOnly || action === "shell") continue
       rules.push(rule(action === "delegate" ? delegateTool : action, "*", "deny"))
     }
+    // MCP tools of the servers in ghost.json: none, except those you listed as read-only for that server.
+    // (Servers a project's own opencode.json adds are caught at call time by readOnlyGuard.)
+    for (const [server, tools] of Object.entries(mcp)) {
+      rules.push(rule(mcpServerActions(server), "*", "deny"))
+      for (const tool of tools) rules.push(rule(mcpAction(server, tool), "*", "allow"))
+    }
   }
   return rules
 }
@@ -73,4 +80,31 @@ export function askRules(rules) {
 export function hardDenyAskRules(policyName) {
   if (POLICIES[policyName]?.shell !== "full") return []
   return HARD_DENIES.map((resource) => ({ action: "shell", resource, effect: "ask" }))
+}
+
+// The call-time check behind the rules, for OpenCode's permission "evaluate" hook: a read-only job's call to
+// any MCP tool (any server, a project's own included) is denied unless that tool is listed read-only for its
+// server in ghost.json. OpenCode drops a tool's MCP annotations before a plugin can see them, so the list is
+// the person's (`ghost mcp trust` reads the annotations once to fill it).
+// mcpTools() -> the host's tools ([{ name, options: { namespace } }]); an MCP tool is one with a namespace.
+export function readOnlyGuard({ mcp = {}, mcpTools }) {
+  const allowed = new Set(Object.entries(mcp).flatMap(([server, tools]) => tools.map((tool) => mcpAction(server, tool))))
+  let known = new Set()
+  let checked = 0
+  const isMcp = async (action) => {
+    if (!known.has(action) && Date.now() - checked > 1000) {
+      checked = Date.now()
+      const tools = (await mcpTools().catch(() => null)) ?? []
+      known = new Set(tools.filter((tool) => typeof tool?.options?.namespace === "string").map((tool) => mcpAction(tool.options.namespace, tool.name)))
+    }
+    return known.has(action)
+  }
+  return async (event) => {
+    if (!event || event.effect === "deny" || typeof event.agent !== "string") return
+    const job = fromAgentId(event.agent)?.job
+    if (!job || !POLICIES[getJob(job)?.policy]?.readOnly) return
+    if (allowed.has(event.action) || !(await isMcp(event.action))) return
+    event.effect = "deny"
+    event.message = `${event.action} is an MCP tool not listed as read-only, and ${job} is a read-only job. To allow it, list it with ghost mcp trust <server>.`
+  }
 }

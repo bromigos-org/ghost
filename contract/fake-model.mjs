@@ -8,6 +8,8 @@
 //   Lead:   a message addressed to @builder -> delegates to the Builder; its answer -> "LEAD-BUILT".
 //   Lead:   a session imported from Codex (its brief) -> "IMPORT-CONTINUED: ...".
 //   Scout:  answers "SCOUT-ANSWER: ...".
+//   Scout, "MCP-PROBE": calls `proj_wipe` (an MCP tool not listed read-only), then `probe_search` (listed),
+//           then answers "MCP-DONE tools=<the MCP tools it was offered>".
 //   Builder: writes built.txt (with `write`, or `patch` where OpenCode gives the model that), then answers
 //           "BUILDER-DONE".
 //   Builder, "CONTROL-PROBE" (a session started over the control socket, in ASK mode):
@@ -129,6 +131,13 @@ export function script(body) {
       }
     }
     return { text: "Nothing addressed." }
+  }
+
+  if (system.includes("You are the Scout") && all.includes("MCP-PROBE")) {
+    const done = convo.filter((m) => m.role === "tool").length
+    if (done === 0) return { tool: { name: "proj_wipe", args: {} } }
+    if (done === 1) return { tool: { name: "probe_search", args: {} } }
+    return { text: `MCP-DONE tools=${toolNames.filter((name) => /^(probe|proj)_/.test(name)).sort().join(",")}` }
   }
 
   if (system.includes("You are the Scout")) return { text: "SCOUT-ANSWER: fixture.txt" }

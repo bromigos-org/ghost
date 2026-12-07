@@ -8,6 +8,10 @@
 //   local   { "type": "local", "command": ["npx", "-y", "pkg"], "environment": { "TOKEN": "{env:TOKEN}" } }
 //   remote  { "type": "remote", "url": "https://mcp.example.com/mcp", "headers": {...}, "oauth": {...} | false }
 //
+// ghost's own key, never passed to OpenCode: "readOnlyTools", the tools of that server you count as read-only.
+// Read-only jobs (scout, reviewer, ...) may call those and no other tool of the server (packages/jobs tools.js).
+// `ghost mcp trust <name>` fills it from the server's own annotations, once, for you to keep.
+//
 // A secret is never written into ghost.json by ghost: a header or variable that holds one is written as
 // {env:NAME}, which OpenCode fills from the environment ghost starts it with.
 
@@ -61,6 +65,8 @@ export function validateServer(name, server) {
     }
   } else problems.push('"type" is "local" (a command) or "remote" (a URL)')
   if (server.protocol !== undefined && !PROTOCOLS.includes(server.protocol)) problems.push(`"protocol" is one of ${PROTOCOLS.join(", ")}`)
+  if (server.readOnlyTools !== undefined && !(Array.isArray(server.readOnlyTools) && server.readOnlyTools.every((t) => typeof t === "string" && t !== "")))
+    problems.push('"readOnlyTools" is a list of the server\'s tool names')
   for (const key of ["disabled", "codemode", "pool"]) if (server[key] !== undefined && typeof server[key] !== "boolean") problems.push(`"${key}" is true or false`)
   return problems
 }
@@ -101,6 +107,11 @@ export function opencodeMcp(config = {}) {
   return { ...(config.mcp.timeout !== undefined ? { timeout: config.mcp.timeout } : {}), servers }
 }
 
+// { "<server>": ["<tool>", ...] }: the tools you count as read-only, per server (servers with none left out).
+export function readOnlyToolsOf(config = {}) {
+  return Object.fromEntries(Object.entries(serversOf(config)).filter(([, server]) => server.readOnlyTools?.length).map(([name, server]) => [name, [...server.readOnlyTools]]))
+}
+
 export function withServer(config, name, server) {
   const problems = validateServer(name, server)
   if (problems.length) throw new Error(`${name}: ${problems.join("; ")}`)
@@ -124,6 +135,7 @@ export function describeServers(servers) {
   return Object.entries(servers).map(([name, server]) => {
     const where = server.type === "local" ? server.command.join(" ") : server.url
     const signIn = server.type === "remote" ? (server.oauth === false ? ", no sign-in" : ", OAuth sign-in when it asks") : ""
-    return `${name}\t${server.type}\t${where}${signIn}${server.disabled ? " (off)" : ""}`
+    const readOnly = server.readOnlyTools?.length ? `; read-only for read-only jobs: ${server.readOnlyTools.join(", ")}` : ""
+    return `${name}\t${server.type}\t${where}${signIn}${server.disabled ? " (off)" : ""}${readOnly}`
   })
 }

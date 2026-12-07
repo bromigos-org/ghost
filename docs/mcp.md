@@ -47,6 +47,24 @@ ghost.json keeps each server in OpenCode's own shape, so you can copy an entry f
 }
 ```
 
+## Read-only jobs and MCP tools
+
+Read-only jobs, such as the Scout and the reviewers, never call an MCP tool unless you have said it is
+read-only. A server's own `readOnlyHint` and `destructiveHint` annotations are only its word, so ghost
+asks you once:
+
+```sh
+ghost mcp trust docs                       # reads docs' tools; keeps the ones annotated read-only
+ghost mcp trust docs --read-only search,get_page   # or name them yourself
+ghost mcp trust docs --none                # read-only jobs call none of docs' tools
+```
+
+The list is kept as `readOnlyTools` on the server in ghost.json. It applies to servers a project's own
+`opencode.json` adds as well: a read-only job's call to any unlisted MCP tool is refused with the reason.
+A server that needs an OAuth sign-in can't be read by `ghost mcp trust`, so name its tools with
+`--read-only`. Writing jobs, such as the Builder, keep every tool and ask before each call as usual.
+How the labels work: [tools.md](tools.md).
+
 ## Secrets
 
 ghost.json is readable by anyone who can read your home folder. A key belongs in your environment, not in

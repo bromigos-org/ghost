@@ -80,3 +80,27 @@ test("parallel-safe calls run together; every other call runs alone, in order", 
   ])
   assert.deepEqual(batches([]), [])
 })
+
+test("MCP tools: OpenCode's names, labelled worst-case unless listed read-only, and annotations read the spec's way", async () => {
+  const { mcpAction, mcpServerActions, mcpTraits, readOnlyByAnnotations, MCP_READ_ONLY, MCP_UNTRUSTED } = await import("../src/index.js")
+  assert.equal(mcpAction("docs", "search"), "docs_search")
+  assert.equal(mcpAction("my.docs", "get page"), "my_docs_get_page")
+  assert.equal(mcpServerActions("my.docs"), "my_docs_*")
+  assert.deepEqual(validateTools({ read: MCP_READ_ONLY, untrusted: MCP_UNTRUSTED }), [])
+  assert.equal(mcpTraits("search", ["search"]), MCP_READ_ONLY)
+  assert.deepEqual(mcpTraits("delete_repo", ["search"]), { readOnly: false, destructive: true, parallelSafe: false })
+  const read = readOnlyByAnnotations([
+    { name: "search", annotations: { readOnlyHint: true } },
+    { name: "odd", annotations: { readOnlyHint: true, destructiveHint: true } },
+    { name: "append", annotations: { readOnlyHint: false, destructiveHint: false } },
+    { name: "wipe", annotations: { destructiveHint: true } },
+    { name: "bare" },
+  ])
+  assert.deepEqual(read.readOnly, ["search"])
+  assert.deepEqual(read.other.map((t) => [t.name, t.why]), [
+    ["odd", "read-only but also marked destructive"],
+    ["append", "writes (not destructive)"],
+    ["wipe", "not marked read-only"],
+    ["bare", "not marked read-only"],
+  ])
+})

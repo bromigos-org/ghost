@@ -153,6 +153,12 @@ describe("ghost config", () => {
         fs: { type: "local", command: ["node", "server.js", "--root", "."] },
       },
     })
+    const trusted = await run(["mcp", "trust", "docs", "--read-only", "search"], env)
+    assert.equal(trusted.status, 0, trusted.stderr)
+    const withTrust = JSON.parse((await run(["config"], env)).stdout)
+    assert.equal(withTrust.mcp.servers.docs.readOnlyTools, undefined, "readOnlyTools is ghost's own, not OpenCode's")
+    const plugin = withTrust.plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode")))
+    assert.deepEqual(plugin.options.mcpReadOnly, { docs: ["search"] })
     const listed = await run(["mcp", "list"], env)
     assert.match(listed.stdout, /fs\tlocal\tnode server\.js --root \./)
     assert.equal((await run(["mcp", "remove", "fs"], env)).status, 0)
