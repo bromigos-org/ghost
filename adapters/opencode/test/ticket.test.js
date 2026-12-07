@@ -10,6 +10,9 @@ import { test } from "node:test"
 import plugin from "../server.js"
 import { ticket } from "../lib/ticket.js"
 
+// Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
+const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
+
 const FIELDS = {
   title: "Make the cart total match the receipt",
   what: "The cart shows a total that is a cent off for some baskets of three items.",
@@ -67,8 +70,8 @@ test("the Lead files a ticket for its folder's company, and the session's stream
   t.after(() => (server.close(), fs.rmSync(dir, { recursive: true, force: true })))
   const repo = path.join(dir, "shop")
   fs.mkdirSync(repo)
-  execFileSync("git", ["-C", repo, "init", "-q"])
-  execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:acme-org/shop.git"])
+  execFileSync("git", ["-C", repo, "init", "-q"], SYNC)
+  execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:acme-org/shop.git"], SYNC)
   fs.writeFileSync(path.join(dir, "companies.json"), JSON.stringify({ schema: 1, companies: [{ id: "acme", name: "Acme", orgs: ["acme-org"], projects: [{ id: "ACME" }] }] }))
   const ctx = { session: { get: async () => ({ id: "ses_lead", location: { directory: repo } }) } }
   const events = []

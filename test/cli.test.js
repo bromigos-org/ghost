@@ -10,6 +10,9 @@ import tls from "node:tls"
 import { fileURLToPath } from "node:url"
 import { after, before, describe, it } from "node:test"
 
+// Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
+const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const GHOST = path.join(ROOT, "bin", "ghost.mjs")
 const KEY = "sk-cli-test-0123456789"
@@ -164,20 +167,20 @@ describe("ghost config", () => {
 describe("the npm package", () => {
   it("installs with npm under a prefix and runs from there", () => {
     const { home, env } = clean()
-    const tarball = execFileSync("npm", ["pack", "--silent", "--pack-destination", home], { cwd: ROOT, encoding: "utf8" }).trim().split("\n").pop()
-    const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: ROOT, encoding: "utf8" }))
+    const tarball = execFileSync("npm", ["pack", "--silent", "--pack-destination", home], { cwd: ROOT, encoding: "utf8", ...SYNC }).trim().split("\n").pop()
+    const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: ROOT, encoding: "utf8", ...SYNC }))
     const listed = (Array.isArray(packed) ? packed[0] : Object.values(packed)[0]).files.map((f) => f.path)
     assert.ok(listed.includes("bin/ghost.mjs") && listed.includes("contract/hosts.json") && listed.includes("LICENSE-MIT"))
     assert.ok(!listed.some((file) => /(^|\/)test\//.test(file)), "no tests in the package")
     const prefix = path.join(home, "prefix")
-    execFileSync("npm", ["install", "--global", "--prefix", prefix, "--offline", "--no-audit", "--no-fund", path.join(home, tarball)], { env: { ...env, PATH: process.env.PATH, npm_config_cache: path.join(home, "npm-cache") }, stdio: "pipe" })
+    execFileSync("npm", ["install", "--global", "--prefix", prefix, "--offline", "--no-audit", "--no-fund", path.join(home, tarball)], { env: { ...env, PATH: process.env.PATH, npm_config_cache: path.join(home, "npm-cache") }, stdio: "pipe", ...SYNC })
     const bin = path.join(prefix, "bin", "ghost")
     assert.ok(fs.lstatSync(bin).isSymbolicLink(), "npm links bin/ghost")
     const withNode = { ...env, PATH: path.dirname(process.execPath) }
-    const help = spawnSync(bin, ["--help"], { env: withNode, encoding: "utf8" })
+    const help = spawnSync(bin, ["--help"], { env: withNode, encoding: "utf8", ...SYNC })
     assert.equal(help.status, 0, help.stderr)
     assert.match(help.stdout, /^ghost: /)
-    const doctor = spawnSync(bin, ["doctor", "--models"], { env: withNode, encoding: "utf8" })
+    const doctor = spawnSync(bin, ["doctor", "--models"], { env: withNode, encoding: "utf8", ...SYNC })
     assert.equal(doctor.status, 0, doctor.stderr)
     assert.match(doctor.stdout, /^@lead /m)
   })
@@ -213,7 +216,7 @@ describe("ghost tickets", () => {
   // and a repository whose origin is `remote`.
   function withRepo(remote) {
     const c = clean()
-    fs.symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), path.join(c.home, "empty-bin", "git"))
+    fs.symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8", ...SYNC }).trim(), path.join(c.home, "empty-bin", "git"))
     fs.writeFileSync(
       path.join(c.home, "companies.json"),
       JSON.stringify({
@@ -226,8 +229,8 @@ describe("ghost tickets", () => {
     )
     const repo = path.join(c.home, "repo")
     fs.mkdirSync(repo)
-    execFileSync("git", ["-C", repo, "init", "-q"])
-    execFileSync("git", ["-C", repo, "remote", "add", "origin", remote])
+    execFileSync("git", ["-C", repo, "init", "-q"], SYNC)
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", remote], SYNC)
     return { ...c, repo }
   }
   const ticketArgs = (title) => [
@@ -321,7 +324,7 @@ describe("ghost tickets over HTTPS with the lab's own CA", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-ca-"))
     const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lab-test-ca",
       "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
-      "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem")], { encoding: "utf8" })
+      "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem")], { encoding: "utf8", ...SYNC })
     assert.equal(made.status, 0, made.stderr)
     service = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "ca.pem")) }, (request, response) => {
       const ok = request.headers.authorization === `Bearer ${KEY}` && request.url === "/v1/ghost/hello"
