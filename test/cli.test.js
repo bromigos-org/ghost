@@ -3,8 +3,10 @@ import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
+import https from "node:https"
 import os from "node:os"
 import path from "node:path"
+import tls from "node:tls"
 import { fileURLToPath } from "node:url"
 import { after, before, describe, it } from "node:test"
 
@@ -277,5 +279,54 @@ describe("ghost tickets", () => {
     assert.equal(JSON.parse(next.stdout).place.how, "remembered for this folder")
     const where = await runIn(["tickets", "where"], env, repo)
     assert.equal(where.stdout.trim(), "Globex / OPS (remembered for this folder)")
+  })
+})
+
+describe("ghost tickets over HTTPS with the lab's own CA", () => {
+  // The ticket service is the lab's, behind its own CA, like the gateway. Node checks its own bundle, not
+  // the system's store: ghost trusts the CA `ghost setup` kept (ghost.json gateway.ca) for these commands.
+  const KEY = "tk-ca-test-0123456789"
+  let service
+  let url
+  let dir
+  const canTrust = typeof tls.setDefaultCACertificates === "function"
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-ca-"))
+    const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lab-test-ca",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
+      "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem")], { encoding: "utf8" })
+    assert.equal(made.status, 0, made.stderr)
+    service = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "ca.pem")) }, (request, response) => {
+      const ok = request.headers.authorization === `Bearer ${KEY}` && request.url === "/v1/ghost/hello"
+      response.writeHead(ok ? 200 : 403, { "content-type": "application/json" })
+      response.end(JSON.stringify(ok ? { schema: 1, protocol: "ghost-shift.tickets/1", companies: ["acme"] } : {}))
+    })
+    await new Promise((resolve) => service.listen(0, "127.0.0.1", resolve))
+    url = `https://127.0.0.1:${service.address().port}`
+  })
+  after(() => service.close())
+
+  const setUp = (env, map) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [GHOST, "tickets", "setup", "--url", url, "--companies", map, "--key-stdin", "--store", "file"], { env, timeout: 30_000 })
+      let stderr = ""
+      child.stderr.on("data", (chunk) => (stderr += chunk))
+      child.on("error", reject)
+      child.on("close", (status) => resolve({ status, stderr }))
+      child.stdin.end(`${KEY}\n`)
+    })
+
+  it("reaches the service with the CA ghost setup kept, and not without it", { skip: canTrust ? false : "this Node cannot add a CA at run time" }, async () => {
+    const { env, home, config } = clean()
+    delete env.NODE_EXTRA_CA_CERTS
+    const map = path.join(home, "companies.json")
+    fs.writeFileSync(map, JSON.stringify({ schema: 1, companies: [{ id: "acme", orgs: ["acme-org"], projects: [{ id: "ACME" }] }] }))
+    fs.mkdirSync(config, { recursive: true })
+    const without = await setUp(env, map)
+    assert.notEqual(without.status, 0, "an unknown CA is refused")
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ gateway: { ca: path.join(dir, "ca.pem") } }))
+    const withCa = await setUp(env, map)
+    assert.equal(withCa.status, 0, withCa.stderr)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(config, "ghost.json"), "utf8")).tickets.url, url)
   })
 })
