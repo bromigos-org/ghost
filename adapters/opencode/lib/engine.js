@@ -23,6 +23,8 @@ export function createOpenCodeEngine({ hub }) {
   // OpenCode's plugin API has session.form (answer a question) from 2.4.5; on older builds a question can
   // only be answered at the machine.
   const canAnswerQuestions = () => typeof ctx()?.session?.form?.reply === "function"
+  // An MCP server's question is a "global" form in OpenCode, which its plugin API cannot answer (2.4.5).
+  const machineOnly = () => Object.assign(new Error("an MCP server's question is answered at the machine, on OpenCode's own screen"), { code: "unavailable" })
   const noQuestions = () => Object.assign(new Error("this OpenCode cannot answer questions from a plugin (needs 2.4.5 or later); answer it at the machine"), { code: "unavailable" })
 
   const folderOf = async (session) => (await ctx().session.get({ sessionID: session }).catch(() => null))?.location?.directory ?? null
@@ -93,12 +95,13 @@ export function createOpenCodeEngine({ hub }) {
 
     async pendingQuestion(session, requestId) {
       const pending = translator.questions.get(requestId)
-      return pending && pending.session === session ? pending.offered : null
+      return pending && (pending.sessions ?? [pending.session]).includes(session) ? pending.offered : null
     },
 
     async replyQuestion({ session, request_id, answers }) {
       if (!canAnswerQuestions()) throw noQuestions()
       const pending = translator.questions.get(request_id)
+      if (pending?.machineOnly) throw machineOnly()
       const answer = Object.fromEntries(
         Object.entries(answers).map(([key, value]) => {
           const map = pending.values[key] ?? {}
@@ -113,6 +116,7 @@ export function createOpenCodeEngine({ hub }) {
 
     async cancelQuestion({ session, request_id, message }) {
       if (!canAnswerQuestions()) throw noQuestions()
+      if (translator.questions.get(request_id)?.machineOnly) throw machineOnly()
       translator.answering(request_id, "remote")
       await ctx().session.form.cancel({ sessionID: session, formID: request_id, ...(message ? { message } : {}) })
       return { cancelled: request_id }

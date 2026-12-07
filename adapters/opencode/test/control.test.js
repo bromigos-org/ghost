@@ -161,3 +161,50 @@ test("a remotely started session runs the job's agent in ASK mode, and its first
   assert.equal(memory.events.find((e) => e.type === "message.user").actor, "remote")
   assert.deepEqual((await engine.diff("ses_new")).diff, [{ file: "a.txt", patch: "+a" }])
 })
+
+test("an MCP server's question reaches the session calling its tool, typed, and is answered at the machine", async () => {
+  const memory = memorySink()
+  const translator = createTranslator({ log: createEventLog({ sinks: [memory] }) })
+  const A = "ses_mcp_a"
+  const B = "ses_mcp_b"
+  for (const id of [A, B]) {
+    await translator.handle({ type: "session.created", data: { sessionID: id, agent: "builder", model: { id: "m", providerID: "p" }, location: { directory: "/w" }, title: "t", permissions: [] } })
+    await translator.handle({ type: "session.execution.started", data: { sessionID: id } })
+  }
+  await translator.handle({ type: "session.tool.input.started", data: { sessionID: B, id: "c1", name: "my_db_migrate" } })
+  await translator.handle({ type: "session.tool.called", data: { sessionID: B, id: "c1", input: {} } })
+  const form = {
+    id: "frm_mcp",
+    sessionID: "global",
+    title: "my.db is requesting input",
+    metadata: { kind: "mcp-elicitation", server: "my.db", message: "Which schema?" },
+    fields: [
+      { key: "schema", title: "Schema", type: "select", options: [{ value: "pub", label: "public" }], required: true },
+      { key: "rows", title: "Rows", type: "integer" },
+    ],
+  }
+  await translator.handle({ type: "form.created", data: { form } })
+  const asked = memory.events.filter((e) => e.type === "question.asked")
+  assert.deepEqual(asked.map((e) => e.session), [B], "only the session calling my.db's tool")
+  const data = asked[0].data
+  assert.deepEqual(data.source, { kind: "mcp", server: "my.db" })
+  assert.equal(data.message, "Which schema?")
+  assert.equal(data.answer_at, "machine")
+  assert.deepEqual(data.questions.map((q) => [q.key, q.options, q.custom, q.type ?? null, q.required ?? false]), [["schema", ["public"], false, null, true], ["rows", [], true, "integer", false]])
+  const engine = createOpenCodeEngine({ hub: { translator, ctx: () => ({ session: { form: { reply: async () => assert.fail("not answerable from a plugin"), cancel: async () => assert.fail() } } }) } })
+  assert.deepEqual(await engine.pendingQuestion(B, "frm_mcp"), data)
+  await assert.rejects(engine.replyQuestion({ session: B, request_id: "frm_mcp", answers: { schema: "public" } }), (error) => error.code === "unavailable" && /at the machine/.test(error.message))
+  await assert.rejects(engine.cancelQuestion({ session: B, request_id: "frm_mcp" }), (error) => error.code === "unavailable")
+  await translator.handle({ type: "form.replied", data: { id: "frm_mcp", sessionID: "global", answer: { schema: "pub" } } })
+  const answered = memory.events.filter((e) => e.type === "question.answered")
+  assert.deepEqual(answered.map((e) => [e.session, e.data.request_id]), [[B, "frm_mcp"]])
+  assert.equal(memory.events.filter((e) => e.session === B && e.type === "state.changed").at(-1).data.state, "working")
+
+  // URL mode, with no call running: every working session sees it, with the URL in full.
+  await translator.handle({ type: "session.tool.success", data: { sessionID: B, id: "c1", content: [] } })
+  await translator.handle({ type: "form.created", data: { form: { id: "frm_url", sessionID: "global", metadata: { kind: "mcp-elicitation", server: "pay", message: "Approve the charge" }, fields: [{ key: "elicitation", type: "external", url: "https://pay.example/approve?id=42" }] } } })
+  const urls = memory.events.filter((e) => e.type === "question.asked" && e.data.request_id === "frm_url")
+  assert.deepEqual(urls.map((e) => e.session).sort(), [A, B])
+  assert.equal(urls[0].data.url, "https://pay.example/approve?id=42")
+  assert.deepEqual(urls[0].data.questions, [])
+})

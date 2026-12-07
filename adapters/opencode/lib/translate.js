@@ -80,7 +80,8 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
   const toolNames = new Map()
   const toolInputs = new Map()
   const permissions = new Map() // request id -> { session, request, offered }
-  const questions = new Map() // form id -> { session, offered, values }
+  const questions = new Map() // form id -> { session, sessions?, offered, values, machineOnly? }
+  const calls = new Map() // tool call id -> { session, tool }, while the call runs
   const rules = new Map() // session -> the session's own permission rules
   const expected = new Map() // session -> [{ text, actor }]
   const answeredBy = new Map() // request id -> { actor, option }
@@ -119,7 +120,17 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     await emit(session, "state.changed", why ? { state, why } : { state }, "ghost")
   }
 
-  const pendingIn = (session) => [...permissions.values(), ...questions.values()].some((item) => item.session === session)
+  const pendingIn = (session) => [...permissions.values(), ...questions.values()].some((item) => (item.sessions ?? [item.session]).includes(session))
+
+  // An MCP server's question (elicitation) belongs to no session in OpenCode: its form is "global". It goes
+  // to the sessions with a call to that server's tools running (<server>_<tool>), else to every working one.
+  const mcpPrefix = (server) => `${String(server).replace(/[^a-zA-Z0-9_-]/g, "_")}_`
+  function askedBy(server) {
+    const prefix = mcpPrefix(server)
+    const calling = [...new Set([...calls.values()].filter((call) => call.tool.startsWith(prefix)).map((call) => call.session))]
+    if (calling.length) return calling
+    return [...states].filter(([, state]) => state === "working").map(([session]) => session)
+  }
 
   const handlers = {
     "session.created": async (data) => ensure(data.sessionID, data),
@@ -158,6 +169,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "session.tool.called": async (data) => {
       const tool = toolNames.get(data.id) ?? data.name ?? "tool"
       toolInputs.set(data.id, data.input ?? {})
+      calls.set(data.id, { session: data.sessionID, tool })
       // A destructive call (packages/jobs tools.js: an edit, a shell command that is not a plain search) is
       // marked in the record, so every one is logged where the session's reader sees it.
       const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
@@ -185,6 +197,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     },
     "form.created": async (data) => {
       const form = data.form ?? {}
+      if (form.metadata?.kind === "mcp-elicitation") return elicitation(form)
       if (form.metadata?.kind !== "question") return
       const values = {}
       const asked = (form.fields ?? []).map((field) => {
@@ -207,13 +220,52 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "form.cancelled": async (data) => answeredQuestion(data, { cancelled: true }),
   }
 
+  // An MCP server asks the person something. Form mode: its fields as questions. URL mode: a page to open,
+  // shown in full and never fetched by ghost (MCP 2026-07-28, elicitation). OpenCode's plugin API cannot answer
+  // a "global" form, so it is answered at the machine, on OpenCode's own screen: answer_at says so.
+  async function elicitation(form) {
+    const server = String(form.metadata?.server ?? "an MCP server")
+    const sessions = askedBy(server)
+    if (!sessions.length) return
+    const external = (form.fields ?? []).find((field) => field.type === "external")
+    const asked = external
+      ? []
+      : (form.fields ?? []).map((field) => ({
+          key: field.key,
+          header: redact(field.title ?? field.key ?? "", TEXT_LIMITS.summary),
+          question: redact(field.description ?? field.title ?? "", TEXT_LIMITS.detail),
+          options: (field.options ?? []).map((option) => redact(option.label ?? String(option.value), TEXT_LIMITS.summary)),
+          multiple: field.type === "multiselect",
+          custom: !field.options?.length,
+          ...(field.type && field.type !== "select" && field.type !== "multiselect" ? { type: field.type } : {}),
+          ...(field.required ? { required: true } : {}),
+        }))
+    const offered = {
+      request_id: form.id,
+      title: redact(form.title ?? `${server} is requesting input`, TEXT_LIMITS.summary),
+      questions: asked,
+      source: { kind: "mcp", server: redact(server, TEXT_LIMITS.summary) },
+      ...(form.metadata?.message ? { message: redact(String(form.metadata.message), TEXT_LIMITS.detail) } : {}),
+      ...(external ? { url: redact(String(external.url ?? ""), TEXT_LIMITS.detail) } : {}),
+      answer_at: "machine",
+    }
+    questions.set(form.id, { session: sessions[0], sessions, offered, values: {}, machineOnly: true })
+    for (const session of sessions) {
+      await emit(session, "question.asked", offered)
+      await setState(session, "blocked", "question")
+    }
+  }
+
   async function answeredQuestion(data, extra) {
-    if (!questions.has(data.id)) return
+    const pending = questions.get(data.id)
+    if (!pending) return
     questions.delete(data.id)
     const by = answeredBy.get(data.id)
     answeredBy.delete(data.id)
-    await emit(data.sessionID, "question.answered", { request_id: data.id, ...extra }, by?.actor ?? "person")
-    if (!pendingIn(data.sessionID)) await setState(data.sessionID, "working")
+    for (const session of pending.sessions ?? [data.sessionID]) {
+      await emit(session, "question.answered", { request_id: data.id, ...extra }, by?.actor ?? "person")
+      if (!pendingIn(session)) await setState(session, "working")
+    }
   }
 
   async function finished(data, success) {
@@ -221,6 +273,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     const input = toolInputs.get(data.id) ?? {}
     toolNames.delete(data.id)
     toolInputs.delete(data.id)
+    calls.delete(data.id)
     const output = textOf(data.content)
     const code = SHELL_TOOLS.has(tool) ? exitCode(data) : null
     const ok = success && (code === null || code === 0)

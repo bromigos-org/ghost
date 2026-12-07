@@ -74,6 +74,24 @@ contracts, `gh pr comment`, mail and webhooks…). A false positive only asks fo
 OpenCode's plugin API can answer questions from 2.4.5 on; on older builds `question.reply` returns
 `unavailable` and the question is answered at the machine.
 
+**An MCP server's question** (MCP elicitation) arrives as a `question.asked` too, with more fields:
+
+- `source: { kind: "mcp", server }`;
+- the server's `message`;
+- `answer_at: "machine"`.
+
+It appears in the sessions that have a call to that server's tools running, or else in every working
+session.
+
+- **Form mode.** Its fields are the `questions`, each with a `type` (`string`, `number`, `integer`,
+  `boolean`) and `required` where the server set them.
+- **URL mode.** There are no questions but a `url`: the page the server wants opened, shown in full,
+  never fetched by ghost.
+
+OpenCode keeps these questions outside any session, where its plugin API cannot answer them (2.4.5). So
+`question.reply` and `question.cancel` return `unavailable`, and the person answers on OpenCode's own
+screen at the machine. The `question.answered` that follows shows how it ended.
+
 ## Events (schema `ghost-shift.session-event/1`)
 
 Envelope: `{schema, id: "<session>/<seq>", session, seq, at, type, actor, data}`. `seq` starts at 1 and has
