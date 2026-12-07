@@ -117,6 +117,22 @@ reset.
 
 <p align="center"><sub>Scripted model, real OpenCode: from ghost's contract rig, where the model answers with ChatGPT's real usage-limit reply.</sub></p>
 
+### 🧵 Several jobs at once, each on its own model
+
+The Lead hands out three goals in one reply, and the Scout, the Researcher and a quick Builder run at the
+same time, each on its job's model. The Builder works in a git worktree of its own on a `ghost/` branch,
+so jobs that write never share a checkout. At most three jobs run at once per session by default; set
+`delegation.maxChildren` in `ghost.json` to change that.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/fanout-dark-still.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fanout-light-still.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/fanout-dark.svg">
+  <img src="docs/media/fanout-light.svg" width="100%" alt="A ghost session on the left and ghost ctl sessions.list on the right. The Lead makes three delegate calls in one reply; the list shows the Scout on local, the Researcher on chatgpt-small and the quick Builder on local-coder, all three working at once, then all three idle. The Builder's answer comes back to the Lead with its worktree and branch, and the Lead says all three answers are back.">
+</picture>
+
+<p align="center"><sub>Scripted model, real OpenCode: from ghost's contract rig. The Researcher's chain is set to start at chatgpt-small in <code>ghost.json</code>.</sub></p>
+
 ### 🚚 Hand a session to Codex or Claude Code
 
 Export a ghost session, import it elsewhere, or go straight across. Each move keeps a bundle with the

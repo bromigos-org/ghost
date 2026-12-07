@@ -72,9 +72,23 @@ in [`packages/guard`](../packages/guard/src/index.js); the plugin's `guard` opti
 escalation (`escalate: false`) or claim checks (`claims: false`), and `guard: false` turns it all off.
 
 **Delegation.** The Lead hands out work only through the `delegate` tool: one goal per call, and a brief
-with the goal, deliverable, scope, exact check and stop-when. The job runs in a child session on its own
-model, and its answer comes back to the Lead. Children cannot delegate again (depth 1). Writing `@builder`
+with the goal, deliverable, scope, exact check and stop-when. The job runs in a session of its own on its
+own model, and its answer comes back to the Lead. Jobs cannot delegate again (depth 1). Writing `@builder`
 in your message tells the Lead to hand that part to the Builder.
+
+Several `delegate` calls in one reply start together and run at the same time, each on its job's model.
+At most `delegation.maxChildren` jobs (3 by default) run at once for one session; a call past that is
+queued (`job.queued`), told so, and starts in order when one of them finishes. A job that writes code
+(every job whose files policy is `worktree` or `tester`: the Builder in every lane, the Designer, the
+Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the commit the Lead's folder is
+on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
+commits there; nothing is pushed or merged for it. When it finishes, ghost sends its answer to the Lead
+with the worktree and branch (`job.returned`). Outside a git repository, before the first commit, or with
+`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why.
+
+```json
+{ "delegation": { "maxChildren": 3, "worktrees": true } }
+```
 
 ## Moving sessions between tools
 
