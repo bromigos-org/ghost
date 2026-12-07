@@ -90,6 +90,11 @@ with the worktree and branch (`job.returned`). Outside a git repository, before 
 { "delegation": { "maxChildren": 3, "worktrees": true } }
 ```
 
+**Tickets.** With a ticket service set up (`ghost tickets setup`; off by default), the Lead also has a
+`ticket` tool: one ticket per call, in the ticket standard's shape, to the company and project the
+folder's git remote and your company map name, asked once per folder when that could be several. Only the
+Lead (and Triage) may use it. [tickets.md](tickets.md) has the map, the shape and the service's protocol.
+
 ## Moving sessions between tools
 
 `ghost import` and `ghost export` move a coding session between Claude Code, Codex and ghost, so a
@@ -169,7 +174,8 @@ layout: [`control-socket.md`](control-socket.md).
 scripted fake model, and runs `opencode serve` in a throwaway home and project with our plugins loaded.
 Through OpenCode's own API it checks that every job is an agent on its live model, that `@scout` to the
 Lead leads to a `delegate` call, a Scout child session on the Scout's model and the answer coming back,
-that the reliability layer's keep-going behaviour fires, and that the control socket works end to end: a
+that the Lead's `ticket` tool files a ticket with a fake ticket service and is told its number, company
+and project, that the reliability layer's keep-going behaviour fires, and that the control socket works end to end: a
 session started over it asks for its edit and its command, takes "always", a refused option, a question
 and DENY, and writes a gapless stream a reader can resume; and that for ChatGPT's, Anthropic's and
 Copilot's real usage-limit answers a Lead session moves to the next model by itself, records the switch

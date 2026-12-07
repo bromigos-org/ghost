@@ -92,6 +92,7 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `question.asked`, `question.answered` | see above; `answers` or `cancelled` |
 | `diff.changed` | `call`, `files` |
 | `check.finished` | `call`, `kind` (`test`, `build`, `lint`), `command`, `ok`, `exit_code` |
+| `ticket.filed` | `{ result, company, project, ref, url, title, ready, why }`: the Lead's `ticket` tool sent a ticket to the ticket service ([tickets.md](tickets.md)); `result` is `created`, `present`, `refused` or `failed` |
 | `job.delegated`, `model.picked`, `steer.received`, `note`, `handoff.made` | as in v0; `handoff.made` is written when a session is handed to another tool; `job.delegated` names the job's `worktree` and `branch` when it has its own |
 | `job.queued` | `{ job, lane, model, place, running, max }`: a delegate call past the cap (`delegation.maxChildren`); the job starts when one of the caller's running jobs ends |
 | `job.returned` | `{ child, outcome, worktree, branch }`: a job in a worktree of its own ended, and ghost sent its answer to the caller |

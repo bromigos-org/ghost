@@ -22,6 +22,7 @@
 //   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
 //           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
 //           takes FANOUT_MS to answer "FANOUT-<JOB>", so the rig can see whether they overlap in time.
+//   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
 //           and answers "ALL-DONE".
@@ -50,6 +51,20 @@ const fanoutBrief = ({ job, lane, goal }) => ({
   check: "The line is there.",
   stopWhen: "After one step.",
 })
+// The Lead's ticket for "TICKET-PROBE": a real one, in the ticket standard's shape.
+const TICKET = {
+  title: "Make the cart total match the receipt",
+  what: "The cart shows a total that is a cent off for some baskets of three items.",
+  why: "Two customers wrote in this week about the wrong totals on their receipts.",
+  if_accepted: "A ghost rounds the total the way the receipts do, and adds a test for it.",
+  if_declined: "Totals stay a cent off now and then, and support keeps answering the emails.",
+  risk: "Small: about 20 lines in the cart. Low risk, with a test.",
+  done_when: "The cart test for a three-item basket passes with the receipt's total.",
+  files: ["cart.py"],
+  kind: "fix",
+  size: 20,
+  project: "ACME",
+}
 
 export function script(body) {
   const messages = body.messages ?? []
@@ -69,6 +84,11 @@ export function script(body) {
 
   if (system.includes("You are the Lead")) {
     if (all.includes("FALLOVER-PROBE")) return { text: "FALLOVER-DONE" }
+    if (all.includes("TICKET-PROBE")) {
+      if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
+      if (last?.role === "tool") return { text: "TICKET-FAILED" }
+      return { tool: { name: "ticket", args: TICKET } }
+    }
     if (all.includes("FANOUT-PROBE")) {
       if (FANOUT.every((entry) => all.includes(entry.answer))) return { text: "FANOUT-DONE: all three answers are back, from three jobs that ran at once." }
       if (convo.some((m) => m.role === "tool")) return { text: "Waiting for the three jobs." }

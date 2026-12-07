@@ -29,6 +29,7 @@
 // "It typechecks" is not the bar; a real server running a real session is.
 
 import { execFileSync, spawn } from "node:child_process"
+import http from "node:http"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
@@ -95,6 +96,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
   const eventsDir = path.join(home, ".local", "state", "ghost-shift", "sessions")
 
   const model = await startFakeModel()
+  const tickets = await startTicketService(sandbox)
   const config = {
     update: "disable",
     share: "disabled",
@@ -125,7 +127,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     },
     plugins: [
       // A retry 5 s away counts as a plan limit here, so the rig need not wait an hour for a reset.
-      { package: path.join(HARNESS, "adapters", "opencode"), options: { provider: "lab", events: eventsDir, models: MODEL_MAP, fallover: { minRetryMs: 5000 } } },
+      { package: path.join(HARNESS, "adapters", "opencode"), options: { provider: "lab", events: eventsDir, models: MODEL_MAP, fallover: { minRetryMs: 5000 }, tickets: tickets.config } },
       { package: path.join(HARNESS, "opencode-layer"), options: {} },
     ],
   }
@@ -142,6 +144,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     XDG_CACHE_HOME: path.join(home, ".cache"),
     XDG_RUNTIME_DIR: runtime,
     OPENCODE_PASSWORD: password,
+    GHOST_TICKETS_KEY: tickets.key,
   }
   const logFile = path.join(sandbox, "serve.log")
   const out = fs.openSync(logFile, "w")
@@ -212,6 +215,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
     const file = path.join(project, "built.txt")
     check("the Builder's change lands and its answer comes back", built && fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("built"))
 
+    // 2c. The Lead files a ticket through the ticket service (docs/tickets.md).
+    await ticketChecks({ check, api, messagesText, tickets, eventsDir })
+
     // 3. The layer's keep-going behaviour, from the event stream.
     const build = await api("POST", "/api/session", { agent: "build", title: "contract: keep going" })
     const buildID = build.data?.id ?? build.id
@@ -243,6 +249,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await Promise.race([new Promise((resolve) => server.once("exit", resolve)), sleep(5000)])
     if (server.exitCode === null) server.kill("SIGKILL")
     await model.close()
+    tickets.close()
   }
 
   const failed = results.filter((r) => !r.ok)
@@ -398,6 +405,47 @@ async function importChecks({ check, project, eventsDir, runtime, sandbox }) {
     body.includes("Brief for a session moved from ghost") && body.includes("Add a health check") && body.includes("IMPORT-CONTINUED") && !body.includes(OPENAI_KEY) && leftoverSecrets(JSON.parse(body.split("\n")[0])).length === 0,
     out.file.slice(sandbox.length),
   )
+}
+
+// A ticket service that speaks ghost-shift.tickets/1, with a one-company map, keeping what it was sent.
+async function startTicketService(sandbox) {
+  const key = crypto.randomBytes(12).toString("hex")
+  const sent = []
+  const server = http.createServer((req, res) => {
+    let raw = ""
+    req.on("data", (chunk) => (raw += chunk))
+    req.on("end", () => {
+      const send = (status, body) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)))
+      if (req.headers.authorization !== `Bearer ${key}`) return send(403, {})
+      if (req.method === "POST" && req.url === "/v1/ghost/tickets") {
+        sent.push(JSON.parse(raw))
+        return send(200, { result: "created", ref: `ACME-${sent.length}`, url: `https://tracker.example/${sent.length}` })
+      }
+      send(404, {})
+    })
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const companies = path.join(sandbox, "companies.json")
+  fs.writeFileSync(companies, JSON.stringify({ schema: 1, companies: [{ id: "acme", name: "Acme", orgs: ["acme-org"], projects: [{ id: "ACME", name: "Acme" }] }] }))
+  return { key, sent, config: { url: `http://127.0.0.1:${server.address().port}`, companies }, close: () => server.close() }
+}
+
+async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
+  const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: ticket" })
+  const leadID = lead.data?.id ?? lead.id
+  await api("POST", `/api/session/${leadID}/prompt`, { text: "TICKET-PROBE: file the cart rounding for later" })
+  const done = await until("the Lead's answer after the ticket", async () => ((await messagesText(leadID)) ?? "").includes("TICKET-DONE"), { timeout: 45_000 }).catch(() => false)
+  const body = tickets.sent[0]
+  check(
+    "the Lead's ticket tool files one ticket, in the standard's shape, to the company and project, with the key from the environment",
+    done && tickets.sent.length === 1 && body.company === "acme" && body.project === "ACME" && body.key.startsWith(`ghost-session/${leadID}/`) && /^What this is\n/.test(body.text) && body.ready === false,
+    body ? `${body.company}/${body.project}: ${body.title}` : "nothing reached the ticket service",
+  )
+  const told = ((await messagesText(leadID)) ?? "").includes("Filed ACME-1 in Acme / Acme (ACME)")
+  const file = path.join(eventsDir, `${leadID}.jsonl`)
+  const events = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
+  const filed = events.find((event) => event.type === "ticket.filed")?.data
+  check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
 }
 
 async function controlChecks({ check, project, eventsDir, runtime, api }) {

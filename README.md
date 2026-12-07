@@ -83,6 +83,9 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 - ✅ **Checks the claims.** "The tests pass" is checked against the checks the session really ran.
 - 🚚 **Moves sessions between tools.** `ghost export` and `ghost import` carry a session between Claude
   Code, Codex and ghost, with a written brief, ready to resume in the other tool.
+- 🎫 **Tickets from the session.** With a ticket service you connect (off by default), the Lead files work
+  it finds for later as a ticket in your company's tracker, written for the person who decides, and says
+  which company and project it went to. `ghost ticket "<title>"` files one yourself ([docs/tickets.md](docs/tickets.md)).
 - 🔌 **Scriptable.** A local control socket lists sessions, follows their events, steers them and answers
   their questions.
 - 🔓 **Open, on an unmodified OpenCode.** MIT or Apache-2.0. ghost uses only OpenCode's documented plugin
@@ -199,6 +202,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Which model plays each role | `models`. A role with no entry is asked for by its own name |
 | Plan fallback | `fallover`. `false` turns it off |
 | Loop guard and claim checks | `guard`. `false` turns it off |
+| Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 
 The roles, the jobs and every option: [docs/reference.md](docs/reference.md).
 

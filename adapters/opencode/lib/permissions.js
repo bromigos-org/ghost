@@ -38,6 +38,8 @@ export function permissionRules(policyName, { delegateTool = "delegate" } = {}) 
   // Work is handed out only through the delegate tool, which enforces the brief and depth 1.
   rules.push(rule("subagent", "*", "deny"))
   if (!policy.delegate) rules.push(rule(delegateTool, "*", "deny"))
+  // Filing tickets is the Lead's (and triage's); every other job is denied the tool.
+  if (!policy.tickets) rules.push(rule("ticket", "*", "deny"))
   return rules
 }
 

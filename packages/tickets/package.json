@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-tickets",
+  "version": "0.1.0",
+  "description": "Tickets from a ghost session: the ticket standard (title rules, the six sections for the person who decides, the details for whoever does the work), which company and project a folder files into, and the ticket service it is sent to. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

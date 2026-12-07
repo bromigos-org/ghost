@@ -97,6 +97,15 @@ describe("ghost setup", () => {
     }
   })
 
+  it("says its version and the OpenCode it pins", async () => {
+    const { env } = clean()
+    const result = await run(["--version"], env)
+    assert.equal(result.status, 0, result.stderr)
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
+    const pin = JSON.parse(fs.readFileSync(path.join(ROOT, "contract", "hosts.json"), "utf8")).pin
+    assert.equal(result.stdout, `ghost ${pkg.version} (OpenCode ${pin} pinned)\n`)
+  })
+
   it("explains its options", async () => {
     const { env } = clean()
     const result = await run(["setup"], env)
@@ -142,5 +151,131 @@ describe("the npm package", () => {
     const doctor = spawnSync(bin, ["doctor", "--models"], { env: withNode, encoding: "utf8" })
     assert.equal(doctor.status, 0, doctor.stderr)
     assert.match(doctor.stdout, /^@lead /m)
+  })
+})
+
+describe("ghost tickets", () => {
+  const TICKETS_KEY = "tk-cli-test-0123456789"
+  let service
+  let serviceUrl
+  const sent = []
+  before(async () => {
+    service = http.createServer((request, response) => {
+      let raw = ""
+      request.on("data", (chunk) => (raw += chunk))
+      request.on("end", () => {
+        const send = (status, body) => (response.writeHead(status, { "content-type": "application/json" }), response.end(JSON.stringify(body)))
+        if (request.headers.authorization !== `Bearer ${TICKETS_KEY}`) return send(403, {})
+        if (request.url === "/v1/ghost/hello") return send(200, { schema: 1, protocol: "ghost-shift.tickets/1", companies: ["acme", "globex"] })
+        if (request.url === "/v1/ghost/tickets") {
+          const body = JSON.parse(raw)
+          sent.push(body)
+          return send(200, { result: "created", ref: `${body.project}-${sent.length}`, url: `https://tracker.example/${sent.length}` })
+        }
+        send(404, {})
+      })
+    })
+    await new Promise((resolve) => service.listen(0, "127.0.0.1", resolve))
+    serviceUrl = `http://127.0.0.1:${service.address().port}`
+  })
+  after(() => service.close())
+
+  // A clean home with git on PATH (alone, so never the keyring of whoever runs the tests), a company map,
+  // and a repository whose origin is `remote`.
+  function withRepo(remote) {
+    const c = clean()
+    fs.symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), path.join(c.home, "empty-bin", "git"))
+    fs.writeFileSync(
+      path.join(c.home, "companies.json"),
+      JSON.stringify({
+        schema: 1,
+        companies: [
+          { id: "acme", name: "Acme", orgs: ["acme-org"], projects: [{ id: "ACME" }] },
+          { id: "globex", name: "Globex", orgs: ["globex"], projects: [{ id: "WEB", default_repo: "site" }, { id: "OPS", repos: ["infra"] }] },
+        ],
+      }),
+    )
+    const repo = path.join(c.home, "repo")
+    fs.mkdirSync(repo)
+    execFileSync("git", ["-C", repo, "init", "-q"])
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", remote])
+    return { ...c, repo }
+  }
+  const ticketArgs = (title) => [
+    "ticket",
+    title,
+    "--what", "The cart shows a total that is a cent off for some baskets of three items.",
+    "--why", "Two customers wrote in this week about the wrong totals on their receipts.",
+    "--accept", "A ghost rounds the total the way the receipts do, and adds a test for it.",
+    "--decline", "Totals stay a cent off now and then, and support keeps answering the emails.",
+    "--risk", "Small: about 20 lines in the cart. Low risk, with a test.",
+    "--done-when", "The cart test for a three-item basket passes with the receipt's total.",
+    "--files", "cart.py,test_cart.py",
+    "--kind", "fix",
+    "--size", "20",
+    "--json",
+  ]
+  const runIn = (args, env, cwd, input = "") =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [GHOST, ...args], { env, cwd, timeout: 30_000 })
+      let stdout = ""
+      let stderr = ""
+      child.stdout.on("data", (chunk) => (stdout += chunk))
+      child.stderr.on("data", (chunk) => (stderr += chunk))
+      child.on("error", reject)
+      child.on("close", (status) => resolve({ status, stdout, stderr }))
+      child.stdin.end(input)
+    })
+
+  it("is off until set up, and setup keeps the URL and map in ghost.json and the key apart", async () => {
+    const { env, home, config, repo } = withRepo("git@github.com:acme-org/shop.git")
+    const off = await runIn(ticketArgs("Make the cart total match the receipt"), env, repo)
+    assert.equal(off.status, 1)
+    assert.match(off.stderr, /tickets are off/)
+    const refused = await runIn(["tickets", "setup", "--url", serviceUrl, "--companies", path.join(home, "companies.json"), "--key-stdin"], env, repo, "wrong\n")
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /refused the key \(HTTP 403\); nothing was saved/)
+    const ok = await runIn(["tickets", "setup", "--url", serviceUrl, "--companies", path.join(home, "companies.json"), "--key-stdin"], env, repo, `${TICKETS_KEY}\n`)
+    assert.equal(ok.status, 0, ok.stderr)
+    assert.match(ok.stdout, /answers, for acme, globex/)
+    const saved = fs.readFileSync(path.join(config, "ghost.json"), "utf8")
+    assert.deepEqual(JSON.parse(saved).tickets, { url: serviceUrl, companies: path.join(home, "companies.json"), key: "file" })
+    assert.ok(!saved.includes(TICKETS_KEY), "the key is never in ghost.json")
+    assert.equal(fs.readFileSync(path.join(config, "tickets.key"), "utf8").trim(), TICKETS_KEY)
+    const settings = await runIn(["config"], env, repo)
+    const plugin = JSON.parse(settings.stdout).plugins[0].options
+    assert.deepEqual(plugin.tickets, { url: serviceUrl, companies: path.join(home, "companies.json") })
+    assert.ok(!settings.stdout.includes(TICKETS_KEY))
+    const where = await runIn(["tickets", "where"], env, repo)
+    assert.equal(where.stdout.trim(), "Acme / ACME (acme-org is this company's)")
+    const filed = await runIn(ticketArgs("Make the cart total match the receipt"), env, repo)
+    assert.equal(filed.status, 0, filed.stderr)
+    const outcome = JSON.parse(filed.stdout)
+    assert.equal(outcome.result, "created")
+    assert.deepEqual(outcome.place, { company: "acme", project: "ACME", label: "Acme / ACME", how: "acme-org is this company's" })
+    const body = sent.at(-1)
+    assert.equal(body.company, "acme")
+    assert.equal(body.ready, false)
+    assert.deepEqual(body.origin, { repo: "acme-org/shop" })
+    assert.match(body.key, /^ghost-cli\/[0-9a-f]{12}$/)
+    assert.match(body.text, /Who raised it\n.* filed it from the ghost command line/)
+  })
+
+  it("asks where when a repository could go to several projects, takes --project, and remembers it", async () => {
+    const { env, home, repo } = withRepo("https://github.com/globex/app.git")
+    await runIn(["tickets", "setup", "--url", serviceUrl, "--companies", path.join(home, "companies.json"), "--key-stdin"], env, repo, `${TICKETS_KEY}\n`)
+    const before = sent.length
+    const asked = await runIn(ticketArgs("Make the cart total match the receipt"), env, repo)
+    assert.equal(asked.status, 1)
+    assert.equal(JSON.parse(asked.stdout).result, "ask")
+    assert.equal(sent.length, before, "nothing is filed before the person says where")
+    const chosen = await runIn([...ticketArgs("Make the cart total match the receipt"), "--project", "globex/OPS", "--ready"], env, repo)
+    assert.equal(chosen.status, 0, chosen.stderr)
+    assert.equal(sent.at(-1).project, "OPS")
+    assert.equal(sent.at(-1).ready, true)
+    const next = await runIn(ticketArgs("Show the cart total before the delivery fee"), env, repo)
+    assert.equal(JSON.parse(next.stdout).place.how, "remembered for this folder")
+    const where = await runIn(["tickets", "where"], env, repo)
+    assert.equal(where.stdout.trim(), "Globex / OPS (remembered for this folder)")
   })
 })

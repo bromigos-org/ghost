@@ -7,12 +7,15 @@
 //               [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]
 //   ghost doctor --models [--json]      every job and lane with the model it runs on now
 //   ghost config                        print the OpenCode settings ghost runs with
+//   ghost --version                     ghost's version and the OpenCode version it pins
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
 //   ghost ctl <method> [json params]    call the control socket, e.g. `ghost ctl sessions.list`,
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
 //   ghost import <file> --company <c>   a Claude Code or Codex session into ghost (or --to claude-code|codex)
 //   ghost export <session> --company <c> --to claude-code|codex   a ghost session out, resumable there
 //   ghost bundles --company <c>         the company's saved session bundles
+//   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
+//   ghost tickets setup|where           connect a ticket service and your company map; where this folder's go
 //
 // Gateway: `ghost setup` keeps its URL (and a private CA) in ghost.json and its key in the login keyring, or
 // in a 0600 file where there is none. GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY in the environment override
@@ -32,10 +35,15 @@
 // Control: while a session runs, ghost serves $XDG_RUNTIME_DIR/ghost-shift/control.sock (this user only):
 // list sessions, read and follow their events, start, steer, answer permission requests and questions.
 //
+// Tickets (optional, off by default): with a ticket service set up (`ghost tickets setup`), the Lead has a
+// `ticket` tool and `ghost ticket` files one. ghost.json keeps the service's URL and the path of your
+// company map; its key is kept like the gateway's, never in ghost.json (GHOST_TICKETS_KEY overrides it).
+// Which company and project: from the folder's git remote and the map, else asked once per folder.
+//
 // System-wide install (bromigOS): when /usr/lib/ghost-shift/opencode/bin/opencode exists (or GHOST_OPENCODE
 // names a binary), ghost runs that OpenCode instead of fetching one into the user's home.
 
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -45,6 +53,8 @@ import { transfer } from "../packages/transfer/src/cli.js"
 import { doctorModels, formatDoctor, parseRung, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
+import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/src/service.js"
+import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -131,7 +141,8 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   const wanted = [...new Set(resolveAll({ models, chains }).flatMap((row) => row.chain).filter((rung) => !rung.startsWith("CC:")).map((rung) => parseRung(rung, models).model))]
   const routes = wanted.filter((id) => served(id, available))
   const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation"].filter((key) => key in user).map((key) => [key, user[key]]))
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(live ? { available: routes } : {}) }
+  const tickets = ticketsConfig(user, userConfigPath())
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(live ? { available: routes } : {}) }
   const config = {
     update: "disable",
     share: "disabled",
@@ -243,6 +254,24 @@ async function main(argv) {
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
   if (command === "setup") return setupCommand(rest)
+  if (command === "ticket") {
+    const name = spawnSync("git", ["config", "user.name"], { encoding: "utf8" }).stdout?.trim()
+    return ticketCommand(rest, { cwd: process.cwd(), config: userConfig(), configFile: userConfigPath(), who: `${name || "A person"} filed it from the ghost command line, working in this repository.` })
+  }
+  if (command === "tickets") {
+    return ticketsCommand(rest, {
+      cwd: process.cwd(),
+      config: userConfig(),
+      configFile: userConfigPath(),
+      readConfig: () => userConfig(),
+      writeConfig: (next) => {
+        fs.mkdirSync(path.dirname(userConfigPath()), { recursive: true })
+        fs.writeFileSync(`${userConfigPath()}.tmp`, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644 })
+        fs.renameSync(`${userConfigPath()}.tmp`, userConfigPath())
+      },
+      readKeyText: async ({ stdin, url }) => (stdin || !process.stdin.isTTY ? readAll(process.stdin) : promptHidden(`Key for ${url} (not shown): `)),
+    })
+  }
   if (command === "import" || command === "export" || command === "bundles") {
     return transfer(command, rest, {
       stateHome,
@@ -264,6 +293,12 @@ async function main(argv) {
       },
     }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
+  if (command === "--version" || command === "version") {
+    const pkg = JSON.parse(fs.readFileSync(path.join(HARNESS, "package.json"), "utf8"))
+    const pin = JSON.parse(fs.readFileSync(path.join(HARNESS, "contract", "hosts.json"), "utf8")).pin
+    console.log(`ghost ${pkg.version} (OpenCode ${pin} pinned)`)
+    return 0
+  }
   if (command === "--help" || command === "-h" || command === "help") {
     const header = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1)
     console.log(header.slice(0, header.findIndex((line) => !line.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"))
@@ -278,6 +313,11 @@ async function main(argv) {
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"
   if (ca && !env.NODE_EXTRA_CA_CERTS) env.NODE_EXTRA_CA_CERTS = ca
+  const tickets = ticketsConfig(userConfig(), userConfigPath())
+  if (tickets && !env.GHOST_TICKETS_KEY) {
+    const { key: ticketsKey } = readTicketsKey(tickets, { configFile: userConfigPath() })
+    if (ticketsKey) env.GHOST_TICKETS_KEY = ticketsKey
+  }
   const child = spawn(host.binary, ["--standalone", ...argv], { stdio: "inherit", env })
   return new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
 }

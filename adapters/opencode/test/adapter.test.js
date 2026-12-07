@@ -135,6 +135,10 @@ test("permissions: read-only jobs cannot edit, only search, and nobody pushes or
   const lead = permissionRules("lead")
   assert.equal(last(lead, "delegate", "*"), "allow")
   assert.equal(last(lead, "edit", "*"), "deny")
+  // Only the Lead (and triage) may file tickets.
+  assert.equal(last(lead, "ticket", "*"), "allow")
+  assert.equal(last(scout, "ticket", "*"), "deny")
+  assert.equal(last(builder, "ticket", "*"), "deny")
 })
 
 test("agentFor gives the job's prompt for the model family that runs it", () => {
