@@ -54,7 +54,7 @@
     "provenance": true
   },
   "scripts": {
-    "test": "node --test \"test/*.test.js\" \"packages/*/test/*.test.js\" \"adapters/*/test/*.test.js\" \"contract/test/*.test.js\" \"opencode-layer/test/*.test.js\" \"bench/test/*.test.js\"",
+    "test": "node --test --test-timeout=120000 --test-force-exit \"test/*.test.js\" \"packages/*/test/*.test.js\" \"adapters/*/test/*.test.js\" \"contract/test/*.test.js\" \"opencode-layer/test/*.test.js\" \"bench/test/*.test.js\"",
     "contract": "node contract/run.mjs"
   }
 }

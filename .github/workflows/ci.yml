@@ -47,6 +47,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
+        # macOS once, on the oldest Node ghost supports: GitHub's hosted macOS runners are short, and a job
+        # that waits too long for one is cancelled after about 15 minutes with no log ("The job was not
+        # acquired by Runner of type hosted"). Ubuntu covers both Node versions.
+        exclude:
+          - os: macos-latest
+            node: 24
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,6 +63,8 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Run the unit tests
+        # Each test has 120 s (package.json); the step stops a hang that gets past that, with the log kept.
+        timeout-minutes: 5
         run: npm test
 
   install:
