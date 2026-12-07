@@ -31,17 +31,19 @@ it. No account, no telemetry, and your code goes only to the models you connect.
 
 ## Install
 
-```sh
-curl -fsSL https://bromigos.org/ghost/install.sh | sh      # 🐧 🍎  Linux or macOS, under ~/.local, no sudo
-```
+**🐧 🍎 Linux or macOS, one line** (installs under `~/.local`, no sudo):
 
 ```sh
-npm install -g @bromigos/ghost && ghost host pin           # 📦  with npm (Node 22 or newer)
+curl -fsSL https://bromigos.org/ghost/install.sh | sh
 ```
 
+**📦 With npm** (Node 22 or newer):
+
 ```sh
-# 🔥  bromigOS: already installed, and updated with the system
+npm install -g @bromigos/ghost && ghost host pin
 ```
+
+**🔥 On bromigOS:** nothing to do. ghost is already installed, and system updates keep it current.
 
 ghost runs on [OpenCode](https://www.npmjs.com/package/@opencode/cli), unmodified. `ghost host pin`
 fetches the OpenCode build ghost is tested with into ghost's own folder; nothing is installed system-wide.
