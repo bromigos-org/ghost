@@ -1,10 +1,14 @@
 name: CI
 
-# A privacy scan of every tracked file; unit tests on Linux and macOS with Node 22 and 24; the installer end to end in a clean home; and the
+# A privacy scan of every tracked file; unit tests on Linux with Node 22 and 24; the installer end to end in a clean home; and the
 # contract rig, our plugins in a real OpenCode against a scripted fake model, on three OpenCode builds:
 # the pin, upstream `latest` and the nightly `dev`. A `dev` failure is an early warning; a `latest`
 # failure blocks moving the pin. On a push to main, a `latest` pass on a newer version than the pin says
 # so in a notice and the run summary, with the one-line change to make.
+#
+# macOS is not on this path: GitHub's hosted macOS runners are often all taken, and a job left waiting is
+# cancelled with no log, which held every pull request. macos.yml runs the macOS unit tests and installer
+# on each push to main and nightly, and keeps the issue "macOS CI is red" up to date.
 #
 # GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
 
@@ -45,14 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         node: [22, 24]
-        # macOS once, on the oldest Node ghost supports: GitHub's hosted macOS runners are short, and a job
-        # that waits too long for one is cancelled after about 15 minutes with no log ("The job was not
-        # acquired by Runner of type hosted"). Ubuntu covers both Node versions.
-        exclude:
-          - os: macos-latest
-            node: 24
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,9 +82,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Shellcheck the installer
-        if: runner.os == 'Linux'
-        run: shellcheck install.sh
+      - name: Shellcheck the installer and the macOS issue script
+        run: shellcheck install.sh scripts/macos-ci-issue.sh
       - name: Install this commit's package with install.sh, then uninstall it
         run: |
           set -eu
