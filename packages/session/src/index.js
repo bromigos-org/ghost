@@ -49,7 +49,7 @@ export const EVENT_TYPES = [
   "tool.finished", // { call, tool, ok, summary, error? }
   "permission.asked", // { request_id, tool, summary, detail, options: [{ id, label, widens }], category }
   "permission.answered", // { request_id, option, reply }
-  "question.asked", // { request_id, title, questions: [{ key, header, question, options, multiple, custom }] }
+  "question.asked", // { request_id, title, questions: [{ key, header, question, options, multiple, custom, type?, required? }], source?, message?, url?, answer_at? }
   "question.answered", // { request_id, answers?, cancelled? }
   "diff.changed", // { call, files: [path] }
   "check.finished", // { call, kind: test | build | lint, command, ok, exit_code }
