@@ -16,6 +16,9 @@
 //   ghost bundles --company <c>         the company's saved session bundles
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
 //   ghost tickets setup|where           connect a ticket service and your company map; where this folder's go
+//   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
+//                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
+//                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`
 //
 // Gateway: `ghost setup` keeps its URL (and a private CA) in ghost.json and its key in the login keyring, or
 // in a 0600 file where there is none. GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY in the environment override
@@ -40,6 +43,10 @@
 // company map; its key is kept like the gateway's, never in ghost.json (GHOST_TICKETS_KEY overrides it).
 // Which company and project: from the folder's git remote and the map, else asked once per folder.
 //
+// MCP servers: ghost.json "mcp.servers" (OpenCode's own shape) is written into the OpenCode settings ghost runs
+// with, so every session in every folder has them; a project's own opencode.json may add more. OpenCode's MCP
+// client connects them, negotiates the protocol, and signs in to remote ones (`ghost mcp auth <name>`).
+//
 // System-wide install (bromigOS): when /usr/lib/ghost-shift/opencode/bin/opencode exists (or GHOST_OPENCODE
 // names a binary), ghost runs that OpenCode instead of fetching one into the user's home.
 
@@ -55,6 +62,8 @@ import { installHost } from "../contract/host.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
 import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/src/service.js"
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
+import { opencodeMcp, validateMcp } from "../packages/mcp/src/index.js"
+import { mcpCommand } from "../packages/mcp/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -129,6 +138,8 @@ export function userConfig(file = userConfigPath()) {
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
     throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once, a whole number of 1 or more`)
   if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
+  const mcpProblems = validateMcp(config.mcp)
+  if (mcpProblems.length) throw new Error(`${file}: ${mcpProblems.join("; ")}`)
   return config
 }
 
@@ -152,6 +163,8 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
       { package: path.join(HARNESS, "opencode-layer"), options: {} },
     ],
   }
+  const mcp = opencodeMcp(user)
+  if (mcp) config.mcp = mcp
   if (gateway) {
     const lead = resolve("lead", { available: new Set(routes), models, chains })
     if (!lead.unavailable) config.model = `lab/${lead.model}`
@@ -267,12 +280,18 @@ async function main(argv) {
       config: userConfig(),
       configFile: userConfigPath(),
       readConfig: () => userConfig(),
-      writeConfig: (next) => {
-        fs.mkdirSync(path.dirname(userConfigPath()), { recursive: true })
-        fs.writeFileSync(`${userConfigPath()}.tmp`, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644 })
-        fs.renameSync(`${userConfigPath()}.tmp`, userConfigPath())
-      },
+      writeConfig: writeUserConfig,
       readKeyText: async ({ stdin, url }) => (stdin || !process.stdin.isTTY ? readAll(process.stdin) : promptHidden(`Key for ${url} (not shown): `)),
+    })
+  }
+  if (command === "mcp") {
+    return mcpCommand(rest, {
+      readConfig: () => userConfig(),
+      writeConfig: writeUserConfig,
+      configFile: userConfigPath(),
+      log: (line) => console.log(line),
+      error: (line) => console.error(line),
+      runHost: (args) => runHost(args, { session: false }),
     })
   }
   if (command === "import" || command === "export" || command === "bundles") {
@@ -307,10 +326,21 @@ async function main(argv) {
     console.log(header.slice(0, header.findIndex((line) => !line.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"))
     return 0
   }
+  return runHost(argv)
+}
+
+function writeUserConfig(next) {
+  fs.mkdirSync(path.dirname(userConfigPath()), { recursive: true })
+  fs.writeFileSync(`${userConfigPath()}.tmp`, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644 })
+  fs.renameSync(`${userConfigPath()}.tmp`, userConfigPath())
+}
+
+// OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
+async function runHost(argv, { session = true } = {}) {
   const host = opencodeHost()
-  if (!gatewayUrl()) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is.")
+  if (session && !gatewayUrl()) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is.")
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
-  const live = gatewayUrl() ? await gatewayModels() : { models: null }
+  const live = session && gatewayUrl() ? await gatewayModels() : { models: null }
   const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(live.models), OPENCODE_DB: path.join(ROOT, "ghost.db") }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key

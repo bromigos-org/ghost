@@ -142,6 +142,7 @@ packages/session     the session event stream (v1), redaction, ATIF export, stee
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
 packages/transfer    moving sessions: Claude Code, Codex and ghost readers, the bundle, writers   (no host imports)
+packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts
 opencode-layer       reliability behaviours for unattended runs on open models (its own README)
 bench                one measured run of a task, guard on or off, and the per-arm summary
