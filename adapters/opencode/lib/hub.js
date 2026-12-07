@@ -8,6 +8,8 @@ import { createOpenCodeEngine } from "./engine.js"
 import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
+import { createChildren, maxChildren } from "./children.js"
+import { createRelay } from "./relay.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
 export const VERSION = "0.2.0"
@@ -19,6 +21,9 @@ export function hubFor(options, { applySteer, tool }) {
   if (!hubs.has(key)) hubs.set(key, createHub(options, { applySteer, tool, forget: () => hubs.delete(key) }))
   return hubs.get(key)
 }
+
+// A run's end: the session's delegate slot goes to the next job in line.
+const ENDED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
 
 function createHub(options, { applySteer, tool, forget }) {
   const instances = [] // { ctx, live: () => Map }
@@ -48,6 +53,10 @@ function createHub(options, { applySteer, tool, forget }) {
     },
     engine: () => ({ name: "opencode", version: hub.ctx()?.app?.version ?? null, pid: process.pid, socket: hub.engineSocket() }),
   })
+
+  // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
+  hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
+  hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 
   // A session whose plan runs out moves to the next model (lib/fallover.js); on unless `fallover: false`.
   const falloverOn = options.fallover !== false && options.fallover?.enabled !== false
@@ -84,12 +93,16 @@ function createHub(options, { applySteer, tool, forget }) {
   const subscribe = () => {
     subscription?.abort()
     const first = instances[0]
-    if (!first || !(options.events || options.sinks || hub.fallover || hub.guard)) return
+    if (!first) return
     const controller = new AbortController()
     subscription = controller
     ;(async () => {
       for await (const event of first.ctx.event.subscribe({ types, signal: controller.signal })) {
         if (SUBSCRIBED.includes(event.type)) await hub.translator.handle(event).catch(() => {})
+        if (ENDED.includes(event.type)) {
+          await hub.relay.ended(event.data?.sessionID, event.type.split(".").at(-1)).catch((error) => console.error(`ghost: a job's answer did not reach its caller: ${error.message}`))
+          hub.children.finished(event.data?.sessionID)
+        }
         if (hub.fallover) await hub.fallover.handle(event).catch((error) => console.error(`ghost: plan fallover: ${error.message}`))
       }
     })().catch(() => {})

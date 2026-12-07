@@ -26,6 +26,7 @@ import { DELEGATE_INPUT, renderBrief, validateBrief } from "../../packages/deleg
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { hubFor } from "./lib/hub.js"
 import { permissionRules } from "./lib/permissions.js"
+import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 
 export const id = "ghost-shift.harness"
 export const TOOL = "delegate"
@@ -44,6 +45,9 @@ export const TOOL = "delegate"
 //   fallover:  when a plan runs out, move the session to the next model of its job's chain (default on;
 //              false turns it off): { minRetryMs, holdMs, plans: { "<rung or prefix*>": plan }, chains:
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
+//   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
+//              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
+//              of its own (default true, lib/worktree.js)
 export function liveRows(available, options = {}) {
   const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {} })
   return new Map(rows.filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
@@ -114,10 +118,10 @@ export async function setup(ctx) {
       editor.add({
         name: TOOL,
         description:
-          "Hand one goal to one ghost job (scout, researcher, planner, builder, tester, reviewer, ...). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; start several calls for several goals.",
+          "Hand one goal to one ghost job (scout, researcher, planner, builder, tester, reviewer, ...). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once; the rest wait in line), and a job that writes code works in a git worktree of its own.",
         input: DELEGATE_INPUT,
         options: { codemode: false },
-        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover),
+        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false }),
       })
     }),
   )
@@ -169,9 +173,10 @@ export async function applySteer(ctx, steer, { provider = "lab", log } = {}) {
 
 export { STEER_SCHEMA }
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
-  const depth = caller?.parentID ? 1 : 0
+  // A job in a worktree of its own is not OpenCode's child (lib/relay.js), so its depth is in its metadata.
+  const depth = caller?.parentID || caller?.metadata?.ghostShift?.depth ? 1 : 0
   const callerJob = fromAgentId(String(context.agent ?? ""))?.job ?? null
   const problems = validateBrief(input, { depth, callerJob })
   if (problems.length) return { content: `Not delegated:\n- ${problems.join("\n- ")}` }
@@ -184,20 +189,54 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const all = resolveAll({}).find((r) => agentId(r.job, r.lane) === key)
     return { content: `Not delegated: the ${entry.name} is unavailable on this host (chain: ${all?.chain.join(" > ")}).${entry.strict ? " It is strict, so it does not fall back to a weaker model." : ""}` }
   }
-  const child = await ctx.session.create({
-    parentID: context.sessionID,
-    agent: key,
-    model: { providerID: provider, id: row.model },
-    title: `${entry.name}: ${input.goal}`.slice(0, 80),
-    metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, model: row.model } },
-  })
-  const childID = child?.id ?? child?.data?.id
-  await log?.emit(context.sessionID, "job.delegated", { child: childID, job: input.job, lane: input.lane ?? null, model: row.model, skipped: row.skipped, brief: input }).catch(() => {})
-  const text = renderBrief(input)
-  translator?.expectMessage(childID, text, "ghost")
-  await ctx.session.prompt({ sessionID: childID, text })
+  const name = `the ${entry.name}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
+  const folder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
+  // A job that writes code gets its own worktree, so jobs running together never edit the same checkout.
+  const writes = ["worktree", "tester"].includes(entry.policy)
+  let tree = null
+
+  const start = async () => {
+    tree = writes && worktrees ? await makeWorktree(folder, { job: input.job, lane: input.lane }) : null
+    // OpenCode keeps a child session in its parent's folder, so a job in its own worktree is a session of
+    // that folder, and ghost brings its answer back (lib/relay.js).
+    const where = tree?.directory ? { location: { directory: tree.directory } } : { parentID: context.sessionID }
+    const child = await ctx.session.create({
+      agent: key,
+      model: { providerID: provider, id: row.model },
+      title: `${entry.name}: ${input.goal}`.slice(0, 80),
+      ...where,
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, caller: context.sessionID, model: row.model, ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+    })
+    const childID = child?.id ?? child?.data?.id
+    if (tree?.directory) relay?.watch(childID, { caller: context.sessionID, name, tree })
+    await log
+      ?.emit(context.sessionID, "job.delegated", {
+        child: childID,
+        job: input.job,
+        lane: input.lane ?? null,
+        model: row.model,
+        skipped: row.skipped,
+        brief: input,
+        ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
+      })
+      .catch(() => {})
+    const text = renderBrief(input) + (tree?.directory ? `\n${worktreeNote(tree)}` : "")
+    translator?.expectMessage(childID, text, "ghost")
+    await ctx.session.prompt({ sessionID: childID, text })
+    return childID
+  }
+
+  const admitted = children ? children.admit(context.sessionID, start) : { started: start() }
+  if (admitted.queued) {
+    await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: row.model, place: admitted.queued, running: children.running(context.sessionID), max: children.max }).catch(() => {})
+    return {
+      content: `Queued ${name}: ${children.max} jobs are already running for this session (at most ${children.max} at once; delegation.maxChildren in ghost.json). It starts on ${row.model} when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`,
+    }
+  }
+  const childID = await admitted.started
+  const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in this folder (no worktree: ${tree.none})` : ""
   return {
-    content: `Started the ${entry.name} on ${row.model} (session ${childID}). Its answer comes back to this session when it finishes; carry on meanwhile or end your turn.`,
+    content: `Started ${name} on ${row.model}${place} (session ${childID}). Its answer comes back to this session when it finishes; carry on meanwhile or end your turn.`,
   }
 }
 

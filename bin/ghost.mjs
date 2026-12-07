@@ -22,7 +22,8 @@
 //
 // Your models: $XDG_CONFIG_HOME/ghost-shift/ghost.json says which of your models plays each job role, and
 // may set the plugin's other options: { "models": { "local": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
-// "fallover": {...}, "guard": {...} }. `ghost doctor --models` shows the roles and what each job runs on.
+// "fallover": {...}, "guard": {...}, "delegation": { "maxChildren": 3, "worktrees": true } }.
+// `ghost doctor --models` shows the roles and what each job runs on.
 //
 // Isolation: ghost keeps its own OpenCode settings and session database under $XDG_DATA_HOME/ghost-shift,
 // so it never changes the settings of an OpenCode you already have. Every other folder of your config
@@ -113,6 +114,11 @@ export function userConfig(file = userConfigPath()) {
   const models = config.models ?? {}
   if (typeof models !== "object" || Array.isArray(models) || Object.values(models).some((id) => typeof id !== "string" || !id.trim()))
     throw new Error(`${file}: "models" maps a role to a model id, e.g. { "local": "qwen3:8b" }`)
+  const delegation = config.delegation ?? {}
+  if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 3, "worktrees": true }`)
+  if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
+    throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once, a whole number of 1 or more`)
+  if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
   return config
 }
 
@@ -124,7 +130,7 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   const available = live ? new Set(live) : null
   const wanted = [...new Set(resolveAll({ models, chains }).flatMap((row) => row.chain).filter((rung) => !rung.startsWith("CC:")).map((rung) => parseRung(rung, models).model))]
   const routes = wanted.filter((id) => served(id, available))
-  const own = Object.fromEntries(["fallover", "guard", "engines", "lead"].filter((key) => key in user).map((key) => [key, user[key]]))
+  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation"].filter((key) => key in user).map((key) => [key, user[key]]))
   const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(live ? { available: routes } : {}) }
   const config = {
     update: "disable",

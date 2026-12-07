@@ -107,6 +107,22 @@ describe("ghost setup", () => {
   })
 })
 
+describe("ghost config", () => {
+  it("hands ghost.json's delegation settings to the plugin, and refuses ones it can't use", async () => {
+    const { env, config } = clean()
+    fs.mkdirSync(config, { recursive: true })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ delegation: { maxChildren: 5, worktrees: false } }))
+    const ok = await run(["config"], env)
+    assert.equal(ok.status, 0, ok.stderr)
+    const plugin = JSON.parse(ok.stdout).plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode")))
+    assert.deepEqual(plugin.options.delegation, { maxChildren: 5, worktrees: false })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ delegation: { maxChildren: 0 } }))
+    const bad = await run(["config"], env)
+    assert.notEqual(bad.status, 0)
+    assert.match(bad.stderr, /delegation\.maxChildren" is how many delegated jobs run at once/)
+  })
+})
+
 describe("the npm package", () => {
   it("installs with npm under a prefix and runs from there", () => {
     const { home, env } = clean()
