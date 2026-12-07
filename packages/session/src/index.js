@@ -53,6 +53,7 @@ export const EVENT_TYPES = [
   "check.finished", // { call, kind: test | build | lint, command, ok, exit_code }
   "state.changed", // { state: idle | working | blocked | done, why? }
   "handoff.made", // { to, request?, bundle? }
+  "ticket.filed", // { result: created | present | refused | failed, company, project, ref, url, title, ready, why }
 ]
 
 export const STATES = ["idle", "working", "blocked", "done"]

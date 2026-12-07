@@ -93,6 +93,7 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `diff.changed` | `call`, `files` |
 | `check.finished` | `call`, `kind` (`test`, `build`, `lint`), `command`, `ok`, `exit_code` |
 | `job.delegated`, `model.picked`, `steer.received`, `note`, `handoff.made` | as in v0; `handoff.made` is written when a session is handed to another tool |
+| `ticket.filed` | `{ result, company, project, ref, url, title, ready, why }`: the Lead's `ticket` tool sent a ticket to the ticket service ([tickets.md](tickets.md)); `result` is `created`, `present`, `refused` or `failed` |
 | `model.switched` | `job`, `lane`, `from`, `to` (model ids as in `model.picked`), `reason` (`plan_limit`: `from`'s plan ran out; `plan_reset`: back on the first choice; `stuck`: the loop guard moved it to a stronger model), `plan`, `provider`, `status`, `resets_at` (ISO, or null when the answer gave none), `skipped` |
 
 | `run.guarded` | `kind` (`repeat_call`, `repeat_failure`, `no_progress`), `tool` (null for `no_progress`), `count`, `action` (`redirect`, `escalate`, `stop`), `to` (the model when escalating, else null); an escalation also writes `model.switched` with reason `stuck`, and a stop writes `state.changed` `{ state: "blocked", why: "loop" }` and a `note` |

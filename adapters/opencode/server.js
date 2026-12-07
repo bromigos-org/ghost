@@ -26,6 +26,7 @@ import { DELEGATE_INPUT, renderBrief, validateBrief } from "../../packages/deleg
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { hubFor } from "./lib/hub.js"
 import { permissionRules } from "./lib/permissions.js"
+import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 
 export const id = "ghost-shift.harness"
 export const TOOL = "delegate"
@@ -41,6 +42,8 @@ export const TOOL = "delegate"
 //   sinks:     extra event sinks (tests, a later account sync)
 //   models:    which of your models plays each role: { "<role>": "<model id>" } (packages/jobs/src/registry.js
 //              lists the roles); a role with no entry is asked for by its own name
+//   tickets:   the ticket service and company map from ghost.json's "tickets" ({ url, companies }): adds the
+//              Lead's `ticket` tool (lib/ticket.js); absent, there is no such tool. The key is GHOST_TICKETS_KEY.
 //   fallover:  when a plan runs out, move the session to the next model of its job's chain (default on;
 //              false turns it off): { minRetryMs, holdMs, plans: { "<rung or prefix*>": plan }, chains:
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
@@ -119,6 +122,15 @@ export async function setup(ctx) {
         options: { codemode: false },
         execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover),
       })
+      // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
+      if (options.tickets)
+        editor.add({
+          name: TICKET_TOOL,
+          description: TICKET_DESCRIPTION,
+          input: TICKET_INPUT,
+          options: { codemode: false },
+          execute: (input, context) => ticket(ctx, input, context, { tickets: options.tickets, log }),
+        })
     }),
   )
 

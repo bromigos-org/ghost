@@ -19,6 +19,7 @@
 //           them, runs `npm test`, then "CLAIM-DONE: all tests pass."
 //   Builder, "HARD-PROBE": runs `git push origin HEAD` (a hard deny), then answers "HARD-DONE".
 //   Lead:   "FALLOVER-PROBE" -> "FALLOVER-DONE" (on whichever model it reaches; see `limit` below).
+//   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
 //           and answers "ALL-DONE".
@@ -30,6 +31,21 @@ const text = (message) => {
   if (typeof content === "string") return content
   if (Array.isArray(content)) return content.map((part) => part?.text ?? "").join("\n")
   return ""
+}
+
+// The Lead's ticket for "TICKET-PROBE": a real one, in the ticket standard's shape.
+const TICKET = {
+  title: "Make the cart total match the receipt",
+  what: "The cart shows a total that is a cent off for some baskets of three items.",
+  why: "Two customers wrote in this week about the wrong totals on their receipts.",
+  if_accepted: "A ghost rounds the total the way the receipts do, and adds a test for it.",
+  if_declined: "Totals stay a cent off now and then, and support keeps answering the emails.",
+  risk: "Small: about 20 lines in the cart. Low risk, with a test.",
+  done_when: "The cart test for a three-item basket passes with the receipt's total.",
+  files: ["cart.py"],
+  kind: "fix",
+  size: 20,
+  project: "ACME",
 }
 
 export function script(body) {
@@ -45,6 +61,11 @@ export function script(body) {
 
   if (system.includes("You are the Lead")) {
     if (all.includes("FALLOVER-PROBE")) return { text: "FALLOVER-DONE" }
+    if (all.includes("TICKET-PROBE")) {
+      if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
+      if (last?.role === "tool") return { text: "TICKET-FAILED" }
+      return { tool: { name: "ticket", args: TICKET } }
+    }
     if (all.includes("Brief for a session moved from Codex")) return { text: "IMPORT-CONTINUED: the health check is in PR 42; wiring the probe is next." }
     if (all.includes("BUILDER-DONE")) return { text: "LEAD-BUILT" }
     if (all.includes("SCOUT-ANSWER")) return { text: "LEAD-DONE" }
