@@ -35,5 +35,32 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
   tool the list doesn't know runs alone. OpenCode schedules its own tool calls, so with OpenCode this is the
   rule an adapter or host follows when it runs them.
 
+## MCP tools
+
+A tool from an MCP server is named `<server>_<tool>` by OpenCode, and that is also its permission action.
+The server's own annotations (`readOnlyHint`, `destructiveHint`) are hints, which the MCP spec says to
+treat as untrusted unless you trust the server. So ghost labels every MCP tool the worst way: not
+read-only, destructive, not parallel-safe. The exceptions are the tools you list as read-only for that
+server in ghost.json (`readOnlyTools`).
+
+- `ghost mcp trust <server>` reads the server's tool list once. It shows what its annotations say and
+  keeps the tools marked `readOnlyHint: true` and not `destructiveHint: true`.
+- `--read-only a,b` names the tools yourself.
+- `--none` clears the list.
+
+A read-only job is never offered an MCP tool outside that list:
+
+- For servers in ghost.json, the job's rules deny `<server>_*` except the listed tools, so the model
+  does not see the others.
+- For any other server, a project's own `opencode.json` included, ghost's permission hook denies the
+  call when it is made. OpenCode drops annotations before a plugin can see them, which is why the list
+  is yours rather than read live.
+
+Writing jobs keep every MCP tool, asked for as usual.
+
+A `permissions` list in a project's `opencode.json` is appended to every agent's rules after ghost's, so it
+can widen them (an allow-all there undoes the hiding). The call-time check does not depend on the rules,
+so a read-only job still cannot run an unlisted MCP tool.
+
 To add a tool, add it to `TOOLS` with all three labels. A tool that is not read-only is then denied to
 read-only jobs without further change.

@@ -5,19 +5,24 @@
 //   ghost mcp add <name> [--env NAME=Value]... [--cwd <folder>] -- <command> [args...]
 //   ghost mcp remove <name>
 //   ghost mcp list                      the servers in ghost.json
+//   ghost mcp trust <name>              read its tools' annotations once and keep the read-only ones, so read-only
+//                                       jobs may call them (--read-only a,b names them yourself; --none clears)
 //   ghost mcp auth <name>               sign in to a remote server (OpenCode's OAuth: CIMD, PKCE, iss checked)
 //   ghost mcp logout <name>             forget that sign-in
 //
 // A header or variable value written as {env:NAME} is filled from your environment when ghost starts OpenCode,
 // so the secret stays out of ghost.json.
 
+import { readOnlyByAnnotations } from "../../jobs/src/tools.js"
 import { describeServers, serversOf, warningsFor, withoutServer, withServer } from "./index.js"
+import { listTools } from "./list.js"
 
 export const MCP_USAGE = `usage: ghost mcp add <name> --url <url> [--header Name=Value]... [--scope "<scopes>"] [--client-id <id>]
                      [--oauth-metadata <url>] [--no-oauth] [--protocol auto|legacy|2026-07-28]
        ghost mcp add <name> [--env NAME=Value]... [--cwd <folder>] -- <command> [args...]
        ghost mcp remove <name>
        ghost mcp list
+       ghost mcp trust <name> [--read-only tool,tool | --none]
        ghost mcp auth <name>
        ghost mcp logout <name>`
 
@@ -84,6 +89,36 @@ export function parseAdd(args) {
   }
 }
 
+// `ghost mcp trust`: which of a server's tools read-only jobs may call.
+async function trust(args, io) {
+  const name = args.find((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--read-only")
+  const at = args.indexOf("--read-only")
+  const known = new Set(["--read-only", "--none"])
+  const unknown = args.find((arg) => arg.startsWith("--") && !known.has(arg))
+  if (!name || unknown || (at !== -1 && args.includes("--none"))) throw new Error(`usage: ghost mcp trust <name> [--read-only tool,tool | --none]${unknown ? ` (unknown option ${unknown})` : ""}`)
+  const config = io.readConfig()
+  const server = serversOf(config)[name]
+  if (!server) throw new Error(`no MCP server named ${name} in ghost.json`)
+  let readOnly
+  if (args.includes("--none")) readOnly = []
+  else if (at !== -1) {
+    if (!args[at + 1] || args[at + 1].startsWith("--")) throw new Error("--read-only needs a list of tool names")
+    readOnly = args[at + 1].split(",").map((t) => t.trim()).filter(Boolean)
+  } else {
+    const tools = await (io.listTools ?? listTools)(server)
+    const read = readOnlyByAnnotations(tools)
+    io.log(`${name} has ${tools.length} ${tools.length === 1 ? "tool" : "tools"}. By its own annotations:`)
+    for (const tool of read.readOnly) io.log(`  read-only    ${tool}`)
+    for (const tool of read.other) io.log(`  not counted  ${tool.name} (${tool.why})`)
+    io.log("Annotations are the server's word. Trusting them lets read-only jobs call the tools above as read-only.")
+    readOnly = read.readOnly
+  }
+  const { readOnlyTools, ...rest } = server
+  io.writeConfig(withServer(config, name, readOnly.length ? { ...rest, readOnlyTools: readOnly } : rest))
+  io.log(readOnly.length ? `kept: read-only jobs may call ${readOnly.join(", ")} on ${name}, and no other tool of ${name}` : `kept: read-only jobs call no tool of ${name}`)
+  return 0
+}
+
 // Runs `ghost mcp <sub> ...`. io: { readConfig, writeConfig, configFile, log, error, runHost(argv) -> exit code }.
 export async function mcpCommand(args, io) {
   const [sub, ...rest] = args
@@ -111,6 +146,7 @@ export async function mcpCommand(args, io) {
       io.log("Every session has these; a project's own opencode.json may add more. A session's screen shows whether each one connected.")
       return 0
     }
+    if (sub === "trust") return await trust(rest, io)
     if (sub === "auth" || sub === "logout") return io.runHost(["mcp", sub, ...rest])
   } catch (error) {
     io.error(`ghost: ${error.message}`)

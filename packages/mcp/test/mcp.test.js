@@ -94,3 +94,71 @@ test("ghost mcp: add, list, remove through ghost.json; auth and logout go to Ope
   assert.equal(await mcpCommand(["frobnicate"], io), 2)
   assert.deepEqual(describeServers({ off: { type: "local", command: ["x", "y"], disabled: true } }), ["off\tlocal\tx y (off)"])
 })
+
+test("ghost mcp trust keeps the tools the server's annotations call read-only, or the ones you name", async () => {
+  const { readOnlyToolsOf } = await import("../src/index.js")
+  let config = { mcp: { servers: { docs: { type: "remote", url: "https://docs.example/mcp" } } } }
+  const out = []
+  const io = {
+    readConfig: () => config,
+    writeConfig: (next) => (config = next),
+    configFile: "ghost.json",
+    log: (line) => out.push(line),
+    error: (line) => out.push(`E ${line}`),
+    runHost: async () => 0,
+    listTools: async () => [{ name: "search", annotations: { readOnlyHint: true } }, { name: "publish", annotations: {} }],
+  }
+  assert.equal(await mcpCommand(["trust", "docs"], io), 0)
+  assert.deepEqual(readOnlyToolsOf(config), { docs: ["search"] })
+  assert.ok(out.includes("  not counted  publish (not marked read-only)"))
+  assert.deepEqual(opencodeMcp(config).servers.docs, { type: "remote", url: "https://docs.example/mcp" }, "readOnlyTools stays ghost's own")
+  assert.equal(await mcpCommand(["trust", "docs", "--read-only", "search, fetch"], io), 0)
+  assert.deepEqual(config.mcp.servers.docs.readOnlyTools, ["search", "fetch"])
+  assert.equal(await mcpCommand(["trust", "docs", "--none"], io), 0)
+  assert.equal(config.mcp.servers.docs.readOnlyTools, undefined)
+  assert.equal(await mcpCommand(["trust", "nope"], io), 2)
+  assert.deepEqual(validateMcp({ servers: { a: { type: "local", command: ["x"], readOnlyTools: "all" } } }), ['mcp.servers.a: "readOnlyTools" is a list of the server\'s tool names'])
+})
+
+test("the tool list is read from a local server over stdio, every page, with {env:NAME} filled in", async () => {
+  const { listTools } = await import("../src/list.js")
+  const { fileURLToPath } = await import("node:url")
+  const script = fileURLToPath(new URL("./fake-server.mjs", import.meta.url))
+  const tools = await listTools({ type: "local", command: [process.execPath, script], environment: { FAKE_TITLE: "{env:TITLE_FOR_TEST}" } }, { env: { TITLE_FOR_TEST: "filled" } })
+  assert.deepEqual(tools.map((t) => t.name), ["search", "wipe", "env"])
+  assert.equal(tools[2].annotations.title, "filled")
+  await assert.rejects(listTools({ type: "local", command: ["/nonexistent/server"] }, { timeoutMs: 5000 }), /could not start|stopped/)
+})
+
+test("the tool list is read from a remote server over Streamable HTTP, JSON or SSE answers, and a sign-in is not attempted", async () => {
+  const { listTools } = await import("../src/list.js")
+  const http = await import("node:http")
+  const seen = []
+  const server = http.createServer((request, response) => {
+    let body = ""
+    request.on("data", (chunk) => (body += chunk))
+    request.on("end", () => {
+      const message = JSON.parse(body)
+      seen.push({ method: message.method, auth: request.headers.authorization, session: request.headers["mcp-session-id"] })
+      if (request.headers.authorization !== "Bearer t0k") return response.writeHead(401).end()
+      if (message.id === undefined) return response.writeHead(202).end()
+      if (message.method === "initialize") {
+        response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s1" })
+        return response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } }))
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      response.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "lookup", annotations: { readOnlyHint: true } }] } })}\n\n`)
+    })
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const url = `http://127.0.0.1:${server.address().port}/mcp`
+  try {
+    const tools = await listTools({ type: "remote", url, headers: { Authorization: "Bearer {env:T}" } }, { env: { T: "t0k" } })
+    assert.deepEqual(tools, [{ name: "lookup", annotations: { readOnlyHint: true } }])
+    assert.deepEqual(seen.map((s) => s.method), ["initialize", "notifications/initialized", "tools/list"])
+    assert.equal(seen[2].session, "s1")
+    await assert.rejects(listTools({ type: "remote", url }, { env: {} }), /wants a sign-in; ghost does not sign in here/)
+  } finally {
+    server.close()
+  }
+})
