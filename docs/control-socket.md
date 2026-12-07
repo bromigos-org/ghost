@@ -1,9 +1,8 @@
 # ghost's control socket and session events (v1)
 
 The local API another program on the same machine uses to see and drive ghost sessions: list them, read
-and follow their events, start one, steer it, and answer its permission requests and questions. It is
-the seam `brodec-machine`'s `ghost` adapter (BROMI-1573) builds on, and later the `ghost` TUI's own panels
-and an ACP server. It needs no account and no network.
+and follow their events, start one, steer it, and answer its permission requests and questions. Desktop and phone apps build on it, and later
+the `ghost` TUI's own panels and an ACP server. It needs no account and no network.
 
 Code: [`packages/control`](../packages/control) (protocol, socket, permission model; no OpenCode imports),
 [`packages/session`](../packages/session) (event stream, redaction, ATIF export), and
@@ -93,7 +92,7 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `question.asked`, `question.answered` | see above; `answers` or `cancelled` |
 | `diff.changed` | `call`, `files` |
 | `check.finished` | `call`, `kind` (`test`, `build`, `lint`), `command`, `ok`, `exit_code` |
-| `job.delegated`, `model.picked`, `steer.received`, `note`, `handoff.made` | as in v0; `handoff.made` is written by BROMI-1575 |
+| `job.delegated`, `model.picked`, `steer.received`, `note`, `handoff.made` | as in v0; `handoff.made` is written when a session is handed to another tool |
 | `model.switched` | `job`, `lane`, `from`, `to` (model ids as in `model.picked`), `reason` (`plan_limit`: `from`'s plan ran out; `plan_reset`: back on the first choice; `stuck`: the loop guard moved it to a stronger model), `plan`, `provider`, `status`, `resets_at` (ISO, or null when the answer gave none), `skipped` |
 
 | `run.guarded` | `kind` (`repeat_call`, `repeat_failure`, `no_progress`), `tool` (null for `no_progress`), `count`, `action` (`redirect`, `escalate`, `stop`), `to` (the model when escalating, else null); an escalation also writes `model.switched` with reason `stuck`, and a stop writes `state.changed` `{ state: "blocked", why: "loop" }` and a `note` |
@@ -111,10 +110,10 @@ for `after=<last seq it has>` and gets exactly what it missed. `toAtif(events)` 
 stream into an ATIF v1.8 trajectory and keeps each step's event ids in `extra.events`, so the export and
 the stream share ids.
 
-## Installing system-wide (BROMI-1548)
+## Installing system-wide
 
-`brodec-machine` trusts a pane only when its program is root-owned, so on bromigOS ghost is packaged
-under `/usr/lib`, not fetched into the user's home:
+A program that trusts only root-owned binaries can have ghost packaged under `/usr/lib` instead of in the
+user's home, as a Linux distribution's package does:
 
 ```
 /usr/lib/ghost-shift/harness/              this folder (bin/, packages/, adapters/, opencode-layer/), root-owned
