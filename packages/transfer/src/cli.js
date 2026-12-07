@@ -14,6 +14,7 @@
 //
 // The company also comes from GHOST_COMPANY. Bundles live in $XDG_STATE_HOME/ghost-shift/bundles/<company>/.
 
+import os from "node:os"
 import path from "node:path"
 import { bundleStore, leftoverSecrets, makeBundle } from "./bundle.js"
 import { readGhost, readSession, TOOLS } from "./read.js"
@@ -62,8 +63,11 @@ export async function transfer(command, args, env) {
 
   const left = leftoverSecrets(bundle)
   if (left.length) return fail(`not written: ${left.join("; ")}`)
+  // Paths under the home folder are shown as ~/..., shorter and with no user name in a shared screenshot.
+  const home = env.home ?? os.homedir()
+  const shown = (file) => (home && (file === home || file.startsWith(`${home}${path.sep}`)) ? `~${file.slice(home.length)}` : file)
   const saved = store.save(bundle)
-  env.log(`bundle ${bundle.id} (${bundle.trajectory.steps.length} steps from ${bundle.source.tool}) saved to ${saved}`)
+  env.log(`bundle ${bundle.id} (${bundle.trajectory.steps.length} steps from ${bundle.source.tool}) saved to ${shown(saved)}`)
 
   if (target === "ghost") {
     const started = await env.startSession({ folder, job: "lead", mode: "ask", title: `Imported from ${bundle.source.tool}`, text: toGhostText(bundle, flags.ask && flags.ask !== true ? flags.ask : undefined) })
@@ -71,6 +75,6 @@ export async function transfer(command, args, env) {
     return 0
   }
   const written = OUT[target](bundle, { cwd: folder, ...(typeof flags["codex-provider"] === "string" ? { modelProvider: flags["codex-provider"] } : {}) })
-  env.log(`${written.file}\nresume with: cd ${folder} && ${written.resume}`)
+  env.log(`${shown(written.file)}\nresume with: cd ${shown(folder)} && ${written.resume}`)
   return 0
 }

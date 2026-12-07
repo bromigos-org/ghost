@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="t">
+  <title id="t">ghost</title>
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#6d28d9"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 10c-26.5 0-44 19.5-44 45v57.5c0 3.2 3.7 5 6.2 3l9.3-7.5 9.6 7.8c2 1.6 4.8 1.6 6.8 0L64 108l12.1 7.8c2 1.6 4.8 1.6 6.8 0l9.6-7.8 9.3 7.5c2.5 2 6.2.2 6.2-3V55c0-25.5-17.5-45-44-45z" fill="url(#body)"/>
+  <path d="M42 50l14 11-14 11" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M66 74h22" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+</svg>

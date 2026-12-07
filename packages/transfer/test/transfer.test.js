@@ -65,7 +65,7 @@ test("into Claude Code: a session file it resumes, the brief first, turns altern
   const configDir = tmp()
   const out = toClaudeCode(bundle, { cwd: "/work/app", configDir })
   assert.equal(path.dirname(out.file), path.join(configDir, "projects", "-work-app"))
-  assert.equal(claudeProjectDir("/home/me/github.com/x"), "-home-me-github-com-x")
+  assert.equal(claudeProjectDir("/srv/me/github.com/x"), "-srv-me-github-com-x")
   const records = fs.readFileSync(out.file, "utf8").trim().split("\n").map((l) => JSON.parse(l))
   assert.ok(records[0].message.content.startsWith("Brief for a session moved from Codex"))
   assert.deepEqual(records.map((r) => r.type), ["user", "assistant"])
@@ -140,4 +140,15 @@ test("ghost import and export: Codex into ghost (ASK mode), then ghost out to Cl
   assert.ok(lines.some((l) => /resume with: cd \/work\/app && claude --resume [0-9a-f-]{36}/.test(l)))
   assert.equal(fs.readdirSync(path.join(stateHome, "ghost-shift", "bundles", "acme")).length, 2)
   assert.deepEqual(readGhost(events, "ses_1").turns.map((t) => t.role), ["user", "assistant"])
+
+  // Paths under the home folder are shown from ~, with no user name in them.
+  lines.length = 0
+  process.env.CLAUDE_CONFIG_DIR = configDir
+  try {
+    assert.equal(await transfer("export", ["ses_1", "--company", "acme", "--to", "claude-code", "--folder", path.join(stateHome, "app")], { ...env, home: stateHome }), 0)
+  } finally {
+    delete process.env.CLAUDE_CONFIG_DIR
+  }
+  assert.ok(lines.some((l) => /saved to ~\/ghost-shift\/bundles\/acme\/bnd_[0-9a-f-]+\.json$/.test(l)), lines.join("\n"))
+  assert.ok(lines.some((l) => /resume with: cd ~\/app && claude --resume /.test(l)), lines.join("\n"))
 })

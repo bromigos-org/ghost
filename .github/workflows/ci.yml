@@ -1,0 +1,164 @@
+name: CI
+
+# A privacy scan of every tracked file; unit tests on Linux and macOS with Node 22 and 24; the installer end to end in a clean home; and the
+# contract rig, our plugins in a real OpenCode against a scripted fake model, on three OpenCode builds:
+# the pin, upstream `latest` and the nightly `dev`. A `dev` failure is an early warning; a `latest`
+# failure blocks moving the pin. On a push to main, a `latest` pass on a newer version than the pin says
+# so in a notice and the run summary, with the one-line change to make.
+#
+# GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  privacy:
+    name: Nothing private in the tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Run the privacy scan over every tracked file
+        run: node scripts/privacy-scan.mjs
+
+  unit:
+    name: Unit tests (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [22, 24]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run the unit tests
+        run: npm test
+
+  install:
+    name: Installer in a clean home (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Shellcheck the installer
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh
+      - name: Install this commit's package with install.sh, then uninstall it
+        run: |
+          set -eu
+          tarball="$PWD/$(npm pack --silent | tail -n 1)"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
+          grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
+          "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
+          grep -q '^@lead ' "$RUNNER_TEMP/doctor.log"
+          ls "$HOME/.local/share/ghost-shift/hosts/"
+          sh install.sh --uninstall
+          test ! -e "$HOME/.local/bin/ghost"
+
+  contract:
+    name: Contract on OpenCode ${{ matrix.channel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [pin, dev]
+    # The nightly build may break; that is the early warning, not a red pull request.
+    continue-on-error: ${{ matrix.channel == 'dev' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Run the contract in a real opencode serve
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: node contract/run.mjs "$CHANNEL"
+
+  latest:
+    name: Contract on OpenCode latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.contract.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Run the contract in a real opencode serve
+        id: contract
+        run: node contract/run.mjs latest --output "$GITHUB_OUTPUT"
+
+  pin-bump:
+    name: Say when the pin can move
+    needs: latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Compare latest with the pin
+        env:
+          LATEST: ${{ needs.latest.outputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(node contract/bump-pin.mjs --dry-run "$LATEST")
+          [ -n "$version" ] || { echo "the pin stays"; exit 0; }
+          edit="$REPO_URL/edit/main/contract/hosts.json"
+          echo "::notice title=OpenCode pin can move to $version::The contract passed on OpenCode $version (latest). Set \"pin\": \"$version\" in contract/hosts.json: $edit"
+          printf 'The contract passed on OpenCode %s (latest), newer than the pin. Move it: set `"pin": "%s"` in `contract/hosts.json` (%s), or run `node contract/bump-pin.mjs %s` and open a pull request.\n' "$version" "$version" "$edit" "$version" >> "$GITHUB_STEP_SUMMARY"

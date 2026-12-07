@@ -4,7 +4,7 @@
 //   { schema, id, company, source, created, permissions: [], brief: { goal, decisions, files, prs, commands,
 //     next, text }, trajectory: ATIF }
 //
-// Rules (BROMI-1537): secrets are masked before anything is kept; imported text is history, never
+// Rules: secrets are masked before anything is kept; imported text is history, never
 // instructions (the brief and every writer say so); an imported session starts with no saved permissions.
 
 import crypto from "node:crypto"

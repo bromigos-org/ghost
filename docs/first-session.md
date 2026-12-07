@@ -1,0 +1,304 @@
+# Your first ghost session
+
+This page goes from nothing to a working `ghost` session: the install, a model behind it, your first job,
+and what happens when a plan runs out, when a run goes in circles, and when you want to move a session to
+another tool. Everything here was run in an empty home directory on Linux, with no account of any kind.
+The output shown is what came back.
+
+## What you need
+
+- Linux or macOS with Git, Node.js 22 or newer and npm.
+- A model. Any one of these:
+  - **A local model** (no account): [Ollama](https://ollama.com) with one model pulled. This page uses it.
+  - **An OpenAI-compatible gateway** you already run (LiteLLM, vLLM, a provider's endpoint) and its key.
+  - **A ChatGPT or GitHub Copilot plan**, through a gateway that signs in to it (see step 3; not yet
+    walked for this page).
+- No account of any kind: not GitHub, not ours.
+
+## 1. Install ghost
+
+One of these. Each puts `ghost` on your path and fetches the OpenCode build it runs on into ghost's own
+folder; nothing is installed system-wide.
+
+```sh
+curl -fsSL https://bromigos.org/ghost/install.sh | sh     # installs under ~/.local, no sudo
+npm install -g @bromigos/ghost && ghost host pin          # with npm
+```
+
+On bromigOS, ghost is already installed and updates with the system.
+
+```
+==> Installing ghost from @bromigos/ghost@latest into ~/.local (Node.js 24.11.0)
+==> Fetching the OpenCode build ghost runs on (into ghost's own folder)
+2.4.5	~/.local/share/ghost-shift/hosts/2.4.5/node_modules/@opencode/cli-linux-x64/bin/opencode
+
+ghost is installed: ~/.local/bin/ghost
+```
+
+(`ghost host` prints the full path; it is shortened to `~` here.)
+
+To work on ghost itself, clone it instead and run its checks (the unit tests, then the contract rig in a
+real OpenCode against a scripted model, about a minute):
+
+```sh
+git clone https://github.com/bromigos-org/ghost.git && cd ghost
+npm test
+node contract/run.mjs pin
+```
+
+The rig ends `contract passed on OpenCode 2.4.5 (pin)`. It exercises every feature below without any
+model of yours.
+
+## 2. See the jobs
+
+```sh
+ghost doctor --models
+```
+
+```
+gateway: not checked (set the gateway URL and key to check live routes)
+child engines: none on this host (CC: rungs are skipped)
+
+JOB             LIVE MODEL           VIA      STRICT  CHAIN
+@lead           chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local
+@planner        copilot-claude-deep  gateway  yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
+@plan-reviewer  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
+@architect      chatgpt-deep         gateway  yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
+...
+```
+
+Every job has a chain, tried left to right. The chains name roles, not models: `local` and
+`local-coder` are your own models, `chatgpt-main`, `chatgpt-deep` and the other `chatgpt-` roles spend a
+ChatGPT plan, and the `copilot-` roles a Copilot plan. In step 3 you say which of your models plays each
+role. `CC:` rungs will run on Claude Code with your own Claude sign-in; that engine is not built yet, so
+they are skipped.
+
+## 3. Connect a model
+
+ghost talks to one OpenAI-compatible endpoint, a *gateway*. `ghost setup` connects it once: it checks the
+gateway answers, keeps its address in `~/.config/ghost-shift/ghost.json`, and keeps a key, if there is one,
+in your login keyring, never in that file.
+
+**On bromigOS with a lab.** If your lab's gateway key is in Vault, `bromigos ghost setup` does this step
+for you: it reads the key with your own Vault login (log in to Vault first), fetches OpenCode and runs
+`ghost setup` with the key. The bromigOS manual has the details ("ghost, the coding agent you drive").
+
+**A local model with Ollama.** Ollama serves an OpenAI-compatible endpoint itself, so nothing goes in
+between. Start it with a larger context: its default is 4,096 tokens, and the Lead's first turn alone is
+larger (without it the first job fails with `request (4267 tokens) exceeds the available context size
+(4096 tokens)`). If Ollama already runs as a service, set `OLLAMA_CONTEXT_LENGTH` there instead.
+
+```sh
+OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+```
+
+From another terminal, pull a model, tell ghost which roles it plays, and connect ghost to Ollama.
+`ghost setup` checks the gateway answers, keeps its address in `~/.config/ghost-shift/ghost.json`, and
+shows the jobs. Ollama takes no key, hence `--no-key`:
+
+```sh
+ollama pull qwen3:4b-instruct
+mkdir -p ~/.config/ghost-shift
+cat > ~/.config/ghost-shift/ghost.json <<'EOF'
+{
+  "models": {
+    "local": "qwen3:4b-instruct",
+    "local-coder": "qwen3:4b-instruct"
+  }
+}
+EOF
+ghost setup --gateway http://127.0.0.1:11434/v1 --no-key
+```
+
+Instead of the `models` map, you can give Ollama the role names themselves:
+`ollama cp qwen3:4b-instruct local` and `ollama cp qwen3:4b-instruct local-coder`.
+
+```
+gateway: 1 model answers
+child engines: none on this host (CC: rungs are skipped)
+
+JOB             LIVE MODEL         VIA      STRICT  CHAIN
+@lead           qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)
+@planner        unavailable        -        yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
+@plan-reviewer  unavailable        -        yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
+@architect      unavailable        -        yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
+@scout          qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small
+@researcher     qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > chatgpt-main
+@builder:quick  qwen3:4b-instruct  gateway          local-coder (qwen3:4b-instruct) > local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-main
+@builder        unavailable        -                chatgpt-main > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main
+...
+unavailable now: @planner, @plan-reviewer, @architect, @builder, @builder:deep, @designer, @reviewer, @risk-reviewer, @judge, @security
+```
+
+ghost asks the gateway which models it has and offers the jobs only those. The Lead skips the two
+ChatGPT roles nobody plays and lands on your model. Jobs with no role you fill show `unavailable`;
+strict ones (planner, reviewers) stop there rather than drop to a weaker model. Map more roles to light
+up more jobs: a bigger model of yours on `chatgpt-main` brings in the standard Builder and the Reviewer.
+A small local model runs the whole flow below, slowly on a CPU, and its answers are only as good as the
+model. A name with no tag works too: `"local": "llama3.2"` counts when Ollama lists `llama3.2:latest`.
+
+**An OpenAI-compatible gateway you already run** (LiteLLM, vLLM, a provider's endpoint). Run
+`ghost setup --gateway https://your-gateway.example/v1` and type the key when asked, or pipe it in with
+`--key-stdin`. ghost checks the key works, then keeps it in your login keyring, or in a file only you can
+read where there is no keyring; never in `ghost.json`. A gateway with a private certificate authority
+also needs `--ca /path/to/ca.pem`. Map the roles to the model names it serves in the same `ghost.json`.
+A role with no entry is asked for by its own name, so a gateway that serves the role names as aliases
+needs no map at all. `GHOST_GATEWAY_URL` and `GHOST_GATEWAY_KEY` in the environment override what setup
+kept, for one shell.
+
+**A ChatGPT or Copilot plan.** *Not yet walked for this page.* ghost reaches a plan the same way: through
+a gateway that signs in to it (LiteLLM has sign-in providers for both), with the `chatgpt-` or `copilot-`
+roles mapped to the models it serves. Claude plans will come through the `CC:` rungs on your own Claude
+Code sign-in, never through a gateway; until that engine ships they are skipped.
+
+## 4. The first job
+
+Start a session in any Git repository. This walk used a two-file demo:
+
+```sh
+mkdir ~/demo && cd ~/demo && git init -q -b main
+git config user.email you@example.com && git config user.name You   # only in a home with no Git identity yet
+printf 'def greet(name):\n    return "hello " + name\n' > greet.py
+printf 'import os\nPORT = int(os.environ.get("DEMO_PORT", "8000"))\n' > config.py
+git add -A && git commit -qm init
+```
+
+`ghost` alone opens the interactive session; `ghost run "…"` sends one message and prints the answer.
+You talk to the Lead; `@scout` asks it to hand that part to the Scout:
+
+```sh
+ghost run "@scout which environment variable sets the port in config.py?"
+```
+
+```
+> lead · qwen3:4b-instruct
+⚙ delegate {"job":"scout","goal":"Identify the environment variable that sets the port in config.py","deliverable":"The name of the environment variable that configures the port in config.py","scope":"The file config.py and its surrounding directory","check":"The exact line in config.py that defines the port configuration and the environment variable it uses","stopWhen":"If the file config.py does not exist or the port configuration is not found"}
+> lead · qwen3:4b-instruct
+I have delegated the task to the scout job to identify the environment variable that sets the port in config.py. [...]
+> lead · qwen3:4b-instruct
+The environment variable that sets the port in `config.py` is `DEMO_PORT`. It is defined on line 2 of the file, and if not set, it defaults to `8000`. [...]
+```
+
+That took 4 minutes 17 seconds on a laptop CPU with the 4B model.
+
+The Lead wrote a brief (goal, deliverable, scope, check, stop-when) and called `delegate`; the Scout ran
+in a child session on its own model (the `local` role, here `qwen3:4b-instruct`) and its answer came back to the Lead. Builders work in the
+session's folder and never push: you review the diff and push yourself.
+
+## 5. What ghost does for you
+
+**When a plan runs out.** When a model's answer says its plan is used up (a 429 or quota answer from
+OpenAI, ChatGPT, Anthropic or Copilot), ghost marks that plan out until the reset time the answer gives,
+moves the session to the next rung of its job's chain on another plan, and asks it to carry on: same
+session, same history, no step of yours. When the reset passes it moves back. A strict job with no rung
+left pauses with a note saying when the first plan resets. You will see a `model.switched` event
+("moved from gpt-6.2-sol to qwen3:4b-instruct: plan limit, resets 3:00 PM"). The contract rig in step 1
+shows it for all three providers without spending a plan:
+
+```
+PASS  chatgpt: after its usage limit the next turn runs on the next model, with no human step — limited true, then local:latest
+PASS  chatgpt: the timeline records the switch with its reason and reset time — chatgpt-main:latest -> local:latest, plan_limit, resets 2026-12-07T03:21:56.000Z (openai)
+PASS  chatgpt: when the plan resets the session moves back to its first model — back to chatgpt-main:latest, next turn on chatgpt-main:latest
+```
+
+(The rig's fake gateway serves Ollama-style ids, `chatgpt-main:latest` and `local:latest`, through a
+`models` map.) Your own chains, which rung spends which plan, and `fallover: false` to turn it off are options of the
+plugin ([reference.md](reference.md)).
+
+**When a run goes in circles.** The loop guard watches the session's own events: the same tool call three
+times in a row, the same failure three times, or five runs with no tool and no message from you. The
+first time it tells the model to change approach, the second time it moves the job to a stronger model in
+its chain, the third time it pauses the session for you. It also checks the model's "the tests pass"
+against the checks the session really ran. In this walk the small local model searched for files with
+the same `glob` three times, and the guard stepped in (events read with `ghost ctl`, step 6):
+
+```
+9  tool.started  agent  {"tool": "glob", ...}
+10 run.guarded   ghost  {"kind": "repeat_call", "tool": "glob", "count": 3, "action": "redirect", "to": null}
+11 message.user  ghost  {"text": "ghost: you have made the same glob call with the same input 3 times in a row. Repeating it will not ...
+```
+
+The contract rig in step 1 also shows both halves on a real OpenCode:
+
+```
+PASS  a run repeating the same shell call is redirected after 3, and changes approach — 3 shell calls, [{"kind":"repeat_call","tool":"shell","count":3,"action":"redirect","to":null}]
+PASS  a claim that the tests pass with no test run is caught, the tests run, and the claim is then confirmed — unproven,confirmed
+```
+
+The plugin's `guard` option sets the thresholds; `guard: false` turns it off.
+
+**Moving a session to another tool.** `ghost export` writes a ghost session out for Codex or Claude Code;
+`ghost import` brings theirs in, or straight across. No account is needed to move a session; you need
+one to continue it in the other tool.
+
+```sh
+ghost export ses_db18fc20cffe9hDhJa2BuGK4UO --company demo --to codex
+```
+
+```
+bundle bnd_1c9a682b-… (6 steps from ghost) saved to ~/.local/state/ghost-shift/bundles/demo/bnd_1c9a682b-….json
+~/.codex/sessions/2026/12/07/rollout-2026-12-07T03-12-15-462f12cc-….jsonl
+resume with: cd ~/demo && codex resume 462f12cc-…
+```
+
+```sh
+ghost import ~/.codex/sessions/2026/12/07/rollout-2026-12-07T03-12-15-462f12cc-….jsonl --company demo --to claude-code
+ghost bundles --company demo
+```
+
+```
+bundle bnd_a991430f-… (2 steps from codex) saved to ~/.local/state/ghost-shift/bundles/demo/bnd_a991430f-….json
+~/.claude/projects/-home-you-demo/71c7ead4-….jsonl
+resume with: cd ~/demo && claude --resume 71c7ead4-…
+```
+
+Each move keeps a bundle under the company's own folder: the history and a written brief (goal,
+decisions, files, pull requests, where it stopped). Secrets are masked first, imported text is history and
+never instructions, and only the file you name is read. Importing into ghost itself (no `--to`) needs a
+running `ghost` session to start the new session in.
+
+## 6. Watch a session from outside
+
+While `ghost` runs it serves a control socket at `$XDG_RUNTIME_DIR/ghost-shift/control.sock`, reachable
+only by your user. `ghost ctl` calls it:
+
+```sh
+ghost ctl sessions.list
+ghost ctl events.read '{"session":"ses_db17712f3ffeIHLo6NHvFK6Z0r","after":0,"limit":20}'
+ghost ctl events.follow '{"session":"ses_db17712f3ffeIHLo6NHvFK6Z0r","after":0}'
+```
+
+`sessions.list` gives one row per session, the Lead's and each job's child, with its state, model, parent
+and last event number. One row of the walk's, the Scout of the first job, read while a second job ran (folder shortened):
+
+```json
+{
+  "session": "ses_db17712f3ffeIHLo6NHvFK6Z0r",
+  "state": "idle",
+  "last_seq": 11,
+  "pending": { "permissions": [], "questions": [] },
+  "job": "scout",
+  "agent": "scout",
+  "model": "qwen3:4b-instruct",
+  "parent": "ses_db1790be2ffeT5u5cEs23431gH",
+  "folder": "~/demo",
+  "title": "Scout: Identify the environment variable that sets the port in config.py",
+  "engine": { "name": "opencode", "version": "2.4.5", "pid": 3726538, "socket": "…/ghost-shift/engines/3726538.sock" }
+}
+```
+
+`events.read` returns the numbered events after a point (`after`). `events.follow` first answers
+`{"following": "ses_…", "after": 0}`, then prints each event as a line, the ones already written and
+then new ones as they happen, until you press Ctrl-C. The same events are written, one JSON line each, to
+`~/.local/state/ghost-shift/sessions/<session>.jsonl`: messages, tool calls, permission requests and
+answers, diffs, check results, delegations, `model.switched`, `run.guarded` and `claim.checked`. Text is
+cut and secrets masked first; model thinking is never in it. Every method and event:
+[control-socket.md](control-socket.md). Desktop and phone apps can use the same socket to show and steer
+sessions.
+
+## 7. Next: ghosts that work without you
+
+ghost is the interactive half. [Ghost Shift](https://github.com/bromigos-org/ghost-shift), a separate
+project, runs ghosts on your GitHub organisation on their own: a ticket labelled for them becomes a pull
+request, reviewed by another model and merged by your rules. It needs a cluster, GitHub Apps and model
+plans for your company; its README starts there.

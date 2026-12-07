@@ -1,5 +1,5 @@
-// A session whose plan runs out moves to the next model of its job's chain, with no human step
-// (BROMI-1534). The rules are the core's (packages/jobs/src/plans.js); this file reads OpenCode 2's own
+// A session whose plan runs out moves to the next model of its job's chain, with no human step.
+// The rules are the core's (packages/jobs/src/plans.js); this file reads OpenCode 2's own
 // events and acts through its documented API:
 //   session.execution.failed   a turn ended on an error; OpenCode classes quota answers as "provider.quota"
 //   session.retry.scheduled    OpenCode will retry a rate-limited turn at `at`; a retry an hour away is a

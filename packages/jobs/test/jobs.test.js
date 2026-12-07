@@ -53,7 +53,7 @@ test("resolve skips what the host cannot run and stops strict jobs at the end", 
 })
 
 test("@job addressing finds jobs and lanes and ignores everything else", () => {
-  const found = parseMentions("@scout find it, then @builder:deep and @plan-reviewer. mail a@b.org, @types/node, @nobody, @scout:deep")
+  const found = parseMentions("@scout find it, then @builder:deep and @plan-reviewer. mail a@b.example, @types/node, @nobody, @scout:deep")
   assert.deepEqual(found.map((m) => m.text), ["@scout", "@builder:deep", "@plan-reviewer"])
   assert.equal(agentId("builder", "deep"), "builder-deep")
   assert.equal(agentId("builder", "standard"), "builder")
