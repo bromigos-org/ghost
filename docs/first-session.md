@@ -75,8 +75,13 @@ they are skipped.
 
 ## 3. Connect a model
 
-ghost talks to one OpenAI-compatible endpoint, set in two variables. The key is only ever referenced
-from ghost's settings as `{env:GHOST_GATEWAY_KEY}`, never written to a file.
+ghost talks to one OpenAI-compatible endpoint, a *gateway*. `ghost setup` connects it once: it checks the
+gateway answers, keeps its address in `~/.config/ghost-shift/ghost.json`, and keeps a key, if there is one,
+in your login keyring, never in that file.
+
+**On bromigOS with a lab.** If your lab's gateway key is in Vault, `bromigos ghost setup` does this step
+for you: it reads the key with your own Vault login (log in to Vault first), fetches OpenCode and runs
+`ghost setup` with the key. The bromigOS manual has the details ("ghost, the coding agent you drive").
 
 **A local model with Ollama.** Ollama serves an OpenAI-compatible endpoint itself, so nothing goes in
 between. Start it with a larger context: its default is 4,096 tokens, and the Lead's first turn alone is
