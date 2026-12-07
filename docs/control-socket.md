@@ -87,7 +87,7 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `run.started`, `run.ended` | `outcome` (`succeeded`, `failed`, `interrupted`), `error`, `reason` |
 | `state.changed` | `state`: `working`, `blocked` (waiting on a permission or question), `idle` (finished its turn), `done` (reserved for a session finished for good, such as handed off); `why` |
 | `message.user`, `message.assistant` | `text` (`message`: OpenCode's message id) |
-| `tool.started`, `tool.finished` | `call`, `tool`, `summary`; `ok`, `error` |
+| `tool.started`, `tool.finished` | `call`, `tool`, `summary`; `destructive: true` on a `tool.started` whose tool can change or remove something (an edit, a shell command that is not a plain search; [tool labels](tools.md)); `ok`, `error` |
 | `permission.asked`, `permission.answered` | see above; `option`, `reply` |
 | `question.asked`, `question.answered` | see above; `answers` or `cancelled` |
 | `diff.changed` | `call`, `files` |

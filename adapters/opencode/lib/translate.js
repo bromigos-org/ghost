@@ -6,7 +6,7 @@
 // session.created/permissions/inbox.enqueued/execution.*/text.ended/tool.*). Reasoning events are never read,
 // so a model's thinking never reaches the stream.
 
-import { fromAgentId } from "../../../packages/jobs/src/index.js"
+import { fromAgentId, traitsOf } from "../../../packages/jobs/src/index.js"
 import { redact, redactDeep, TEXT_LIMITS } from "../../../packages/session/src/index.js"
 import { describePermission } from "../../../packages/control/src/index.js"
 import { isHardDeny } from "./permissions.js"
@@ -158,7 +158,10 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "session.tool.called": async (data) => {
       const tool = toolNames.get(data.id) ?? data.name ?? "tool"
       toolInputs.set(data.id, data.input ?? {})
-      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary) }, "agent")
+      // A destructive call (packages/jobs tools.js: an edit, a shell command that is not a plain search) is
+      // marked in the record, so every one is logged where the session's reader sees it.
+      const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
+      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), ...(destructive ? { destructive: true } : {}) }, "agent")
     },
     "session.tool.success": async (data) => finished(data, true),
     "session.tool.failed": async (data) => finished(data, false),

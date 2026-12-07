@@ -1,9 +1,9 @@
 // A job's host-neutral tool policy as OpenCode 2 permission rules (docs: agents.mdx "System" and
 // permissions.mdx). The last matching rule wins, so broad rules come first and exceptions after.
 
-import { FILE_SCOPES, POLICIES } from "../../../packages/jobs/src/index.js"
+import { FILE_SCOPES, POLICIES, SHELL_SEARCH, TOOLS } from "../../../packages/jobs/src/index.js"
 
-const SEARCH_COMMANDS = ["rg *", "grep *", "git grep *", "git log*", "git show *", "git diff*", "git status*", "ls*", "find *", "cat *", "head *", "tail *", "wc *"]
+const SEARCH_COMMANDS = SHELL_SEARCH
 // Hard denies: no job may run these, and in either mode they never prompt, unless the session was
 // started with `hard_denies: "ask"` (then they ask, and only "once" or "deny" is offered).
 export const HARD_DENIES = ["git push*", "gh pr merge*", "git commit --amend*", "git reset --hard*"]
@@ -40,6 +40,14 @@ export function permissionRules(policyName, { delegateTool = "delegate" } = {}) 
   if (!policy.delegate) rules.push(rule(delegateTool, "*", "deny"))
   // Filing tickets is the Lead's (and triage's); every other job is denied the tool.
   if (!policy.tickets) rules.push(rule("ticket", "*", "deny"))
+  // A read-only job (packages/jobs tools.js): every tool not labelled read-only is denied outright, whatever
+  // the rules above allowed. Its search commands stay allowed: they come after the shell's deny.
+  if (policy.readOnly) {
+    for (const [action, traits] of Object.entries(TOOLS)) {
+      if (traits.readOnly || action === "shell") continue
+      rules.push(rule(action === "delegate" ? delegateTool : action, "*", "deny"))
+    }
+  }
   return rules
 }
 
