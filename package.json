@@ -10,24 +10,35 @@
     "url": "git+https://github.com/bromigos-org/ghost.git"
   },
   "bugs": "https://github.com/bromigos-org/ghost/issues",
-  "keywords": ["coding-agent", "cli", "opencode", "llm", "ollama", "local-models", "terminal"],
+  "keywords": [
+    "coding-agent",
+    "cli",
+    "opencode",
+    "llm",
+    "ollama",
+    "local-models",
+    "terminal"
+  ],
   "engines": {
     "node": ">=22"
   },
-  "os": ["linux", "darwin"],
+  "os": [
+    "linux",
+    "darwin"
+  ],
   "bin": {
     "ghost": "bin/ghost.mjs"
   },
   "files": [
-    "bin/",
+    "bin/**",
     "packages/*/package.json",
-    "packages/*/src/",
+    "packages/*/src/**",
     "adapters/opencode/package.json",
     "adapters/opencode/server.js",
-    "adapters/opencode/lib/",
+    "adapters/opencode/lib/**",
     "opencode-layer/package.json",
     "opencode-layer/server.js",
-    "opencode-layer/lib/",
+    "opencode-layer/lib/**",
     "opencode-layer/README.md",
     "opencode-layer/SPEC.md",
     "contract/host.mjs",
