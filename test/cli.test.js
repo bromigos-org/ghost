@@ -97,6 +97,15 @@ describe("ghost setup", () => {
     }
   })
 
+  it("says its version and the OpenCode it pins", async () => {
+    const { env } = clean()
+    const result = await run(["--version"], env)
+    assert.equal(result.status, 0, result.stderr)
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
+    const pin = JSON.parse(fs.readFileSync(path.join(ROOT, "contract", "hosts.json"), "utf8")).pin
+    assert.equal(result.stdout, `ghost ${pkg.version} (OpenCode ${pin} pinned)\n`)
+  })
+
   it("explains its options", async () => {
     const { env } = clean()
     const result = await run(["setup"], env)
@@ -104,6 +113,22 @@ describe("ghost setup", () => {
     assert.match(result.stderr, /usage: ghost setup --gateway <url>/)
     assert.match((await run(["setup", "--gateway", url, "--bogus"], env)).stderr, /unknown option --bogus/)
     assert.match((await run(["--help"], env)).stdout, /ghost setup --gateway <url>/)
+  })
+})
+
+describe("ghost config", () => {
+  it("hands ghost.json's delegation settings to the plugin, and refuses ones it can't use", async () => {
+    const { env, config } = clean()
+    fs.mkdirSync(config, { recursive: true })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ delegation: { maxChildren: 5, worktrees: false } }))
+    const ok = await run(["config"], env)
+    assert.equal(ok.status, 0, ok.stderr)
+    const plugin = JSON.parse(ok.stdout).plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode")))
+    assert.deepEqual(plugin.options.delegation, { maxChildren: 5, worktrees: false })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ delegation: { maxChildren: 0 } }))
+    const bad = await run(["config"], env)
+    assert.notEqual(bad.status, 0)
+    assert.match(bad.stderr, /delegation\.maxChildren" is how many delegated jobs run at once/)
   })
 })
 

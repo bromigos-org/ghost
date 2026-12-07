@@ -20,6 +20,7 @@
 //      again as a Claude Code session file with the brief and the whole history and no secret.
 //   6. the loop guard: a Builder repeating the same shell call is told to change approach, and does; a
 //      Builder saying the tests pass without running them is told so, runs them, and the claim is confirmed;
+//   8. fan-out: one Lead reply with three delegate calls runs three jobs at once, each on its own model;
 //   7. when a plan runs out: for ChatGPT's, Anthropic's and Copilot's real 429 answers, the session's next
 //      turn runs on the next model of its chain with no human step, the switch is a `model.switched` event
 //      with its reason and reset time, and after the reset the session is back on its first model.
@@ -27,7 +28,7 @@
 // failure. With --output, a pass also appends `version=<version>` to that file (a step's GITHUB_OUTPUT).
 // "It typechecks" is not the bar; a real server running a real session is.
 
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import http from "node:http"
 import crypto from "node:crypto"
 import fs from "node:fs"
@@ -37,7 +38,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths, request } from "../packages/control/src/index.js"
 import { agentId, parseRung, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
-import { LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
+import { FANOUT_MS, LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
 import { codexFixture, OPENAI_KEY } from "../packages/transfer/test/fixtures.js"
 import { CACHE, HARNESS, installHost } from "./host.mjs"
@@ -233,6 +234,12 @@ export async function runContract(channel = "pin", { keep = false, log = console
     // 6. The loop guard and claim checks.
     await guardChecks({ check, project, runtime })
 
+    // 8. Fan-out: one Lead reply with three delegate calls runs the three jobs at the same time, each on
+    //    its own model.
+    await fanoutChecks({ check, api, model, expected, messagesText, log })
+    //    and in a git repository, a Builder child works in a git worktree of its own.
+    await worktreeChecks({ check, sandbox, project, home, runtime, model })
+
     // 7. When a plan runs out (last: a plan that is out changes every later pick until it resets).
     await falloverChecks({ check, api, model, eventsDir, messagesText })
   } catch (error) {
@@ -260,6 +267,65 @@ export async function runContract(channel = "pin", { keep = false, log = console
   else log(`sandbox kept at ${sandbox}`)
   log(`${report.ok ? "contract passed" : `contract FAILED (${failed.length} of ${results.length})`} on OpenCode ${host.version} (${channel})`)
   return report
+}
+
+// One Lead reply with three delegate calls (Scout, Researcher, Builder quick lane). Each child takes
+// FANOUT_MS to answer, so if the three ran one after another the last would start after the first was
+// done; here every child's request must arrive before any of them is answered.
+async function fanoutChecks({ check, api, model, expected, messagesText, log }) {
+  const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: fan-out" })
+  const leadID = lead.data?.id ?? lead.id
+  const started = Date.now()
+  await api("POST", `/api/session/${leadID}/prompt`, { text: "FANOUT-PROBE: three jobs at once" })
+  const done = await until("the Lead's answer after the fan-out", async () => ((await messagesText(leadID)) ?? "").includes("FANOUT-DONE"), { timeout: 60_000 }).catch(() => false)
+  const firsts = ["FANOUT-SCOUT", "FANOUT-RESEARCHER", "FANOUT-BUILDER"].map((answer) => model.requests.find((r) => r.answer?.text?.startsWith(`${answer}:`) && r.at >= started))
+  const want = [["scout", "standard"], ["researcher", "standard"], ["builder", "quick"]].map(([job, lane]) => expected.find((row) => row.job === job && (row.lane ?? "standard") === lane)?.model)
+  const models = firsts.map((r) => r?.model ?? null)
+  check("three delegate calls in one Lead reply start three jobs, each on its own model", firsts.every(Boolean) && models.every((m, i) => m === want[i]), `models ${models.join(", ")}`)
+  const together = firsts.every(Boolean) && Math.max(...firsts.map((r) => r.at)) < Math.min(...firsts.map((r) => r.done ?? Infinity))
+  const spread = firsts.every(Boolean) ? Math.max(...firsts.map((r) => r.at)) - Math.min(...firsts.map((r) => r.at)) : null
+  const wall = firsts.every((r) => r?.done) ? Math.max(...firsts.map((r) => r.done)) - Math.min(...firsts.map((r) => r.at)) : null
+  check("the three jobs run at the same time", together, spread === null ? "a child never asked its model" : `started within ${spread} ms; all three answered ${wall} ms after the first started (each takes ${FANOUT_MS} ms)`)
+  check("all three answers come back to the Lead", done)
+  return { leadID, firsts }
+}
+
+// A Lead in a git repository hands work to the Builder: the Builder's session runs in a new git worktree on
+// a ghost/ branch (with ghost's plugins and the gateway there too, since it reaches its model), and its file
+// lands in that worktree, not in the Lead's checkout.
+async function worktreeChecks({ check, sandbox, project, home, runtime, model }) {
+  const repo = path.join(sandbox, "repo")
+  fs.mkdirSync(repo)
+  fs.copyFileSync(path.join(project, "opencode.json"), path.join(repo, "opencode.json"))
+  fs.writeFileSync(path.join(repo, "README.md"), "a repository for the worktree check\n")
+  const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "contract", GIT_AUTHOR_EMAIL: "contract@example.com", GIT_COMMITTER_NAME: "contract", GIT_COMMITTER_EMAIL: "contract@example.com" }
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { env: gitEnv, encoding: "utf8" }).trim()
+  git("init", "-q", "-b", "main")
+  git("add", "-A")
+  git("commit", "-qm", "start")
+  const paths = controlPaths({ XDG_RUNTIME_DIR: runtime })
+  const call = (method, params) => request(paths.control, method, params)
+  const before = model.requests.length
+  const lead = (await call("session.start", { folder: repo, job: "lead", mode: "auto", text: "@builder create built.txt" })).result?.session
+  const events = async () => (await call("events.read", { session: lead, after: 0, limit: 5000 })).result?.events ?? []
+  const delegated = await until("the Builder's delegation", async () => (await events()).find((e) => e.type === "job.delegated")?.data, { timeout: 30_000 }).catch(() => null)
+  const tree = delegated?.worktree ?? null
+  const root = path.join(home, ".local", "state", "ghost-shift", "worktrees")
+  check(
+    "in a git repository, a Builder child gets a git worktree of its own on a ghost/ branch",
+    Boolean(tree && tree.startsWith(root) && /^ghost\/builder-[0-9a-f]{6}$/.test(delegated.branch ?? "")),
+    tree ? `${path.relative(home, tree)} on ${delegated.branch}` : "no worktree in job.delegated",
+  )
+  const built = tree && (await until("built.txt in the worktree", async () => fs.existsSync(path.join(tree, "built.txt")), { timeout: 45_000 }).catch(() => false))
+  const asked = model.requests.slice(before).some((r) => JSON.stringify(r.body.messages?.[0] ?? "").includes("You are the Builder"))
+  check(
+    "the Builder runs there on its own model and its file lands in the worktree, not the Lead's checkout",
+    Boolean(built && asked && !fs.existsSync(path.join(repo, "built.txt"))),
+    built ? "" : "no built.txt in the worktree",
+  )
+  const back = await until("the Lead's answer after the worktree Builder", async () => (await events()).some((e) => e.type === "message.assistant" && e.data.text?.includes("LEAD-BUILT")), { timeout: 45_000 }).catch(() => false)
+  const returned = (await events()).find((e) => e.type === "job.returned")?.data
+  check("its answer comes back to the Lead, with the worktree and branch", Boolean(back && returned?.branch === delegated?.branch), returned ? `outcome ${returned.outcome}` : "no job.returned")
 }
 
 // For each provider's real usage-limit answer: the Lead's model answers it, the session's next turn runs on

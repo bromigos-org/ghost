@@ -19,6 +19,9 @@
 //           them, runs `npm test`, then "CLAIM-DONE: all tests pass."
 //   Builder, "HARD-PROBE": runs `git push origin HEAD` (a hard deny), then answers "HARD-DONE".
 //   Lead:   "FALLOVER-PROBE" -> "FALLOVER-DONE" (on whichever model it reaches; see `limit` below).
+//   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
+//           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
+//           takes FANOUT_MS to answer "FANOUT-<JOB>", so the rig can see whether they overlap in time.
 //   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
@@ -33,6 +36,21 @@ const text = (message) => {
   return ""
 }
 
+export const FANOUT_MS = Number(process.env.FAKE_FANOUT_MS) || 2500 // FAKE_FANOUT_MS: slower jobs, for a recording
+const FANOUT = [
+  { job: "scout", answer: "FANOUT-SCOUT", says: "total() is in cart.py, line 1.", goal: "Find where the cart total is computed." },
+  { job: "researcher", answer: "FANOUT-RESEARCHER", says: "Python projects round money with decimal.Decimal and ROUND_HALF_UP.", goal: "Find how Python projects round money." },
+  { job: "builder", lane: "quick", answer: "FANOUT-BUILDER", says: "test_cart.py written and committed on my branch.", goal: "Write a test for total()." },
+]
+const fanoutBrief = ({ job, lane, goal }) => ({
+  job,
+  ...(lane ? { lane } : {}),
+  goal: `FANOUT-CHILD ${goal}`,
+  deliverable: "One line.",
+  scope: "This project directory only.",
+  check: "The line is there.",
+  stopWhen: "After one step.",
+})
 // The Lead's ticket for "TICKET-PROBE": a real one, in the ticket standard's shape.
 const TICKET = {
   title: "Make the cart total match the receipt",
@@ -59,12 +77,22 @@ export function script(body) {
 
   if (!hasTools) return { text: "Contract session" }
 
+  if (!system.includes("You are the Lead") && all.includes("FANOUT-CHILD")) {
+    const child = FANOUT.find((entry) => system.includes(`You are the ${entry.job[0].toUpperCase()}${entry.job.slice(1)}`))
+    return { text: child ? `${child.answer}: ${child.says}` : "FANOUT-OTHER", delayMs: FANOUT_MS }
+  }
+
   if (system.includes("You are the Lead")) {
     if (all.includes("FALLOVER-PROBE")) return { text: "FALLOVER-DONE" }
     if (all.includes("TICKET-PROBE")) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
       if (last?.role === "tool") return { text: "TICKET-FAILED" }
       return { tool: { name: "ticket", args: TICKET } }
+    }
+    if (all.includes("FANOUT-PROBE")) {
+      if (FANOUT.every((entry) => all.includes(entry.answer))) return { text: "FANOUT-DONE: all three answers are back, from three jobs that ran at once." }
+      if (convo.some((m) => m.role === "tool")) return { text: "Waiting for the three jobs." }
+      return { tools: FANOUT.map((entry) => ({ name: "delegate", args: fanoutBrief(entry) })) }
     }
     if (all.includes("Brief for a session moved from Codex")) return { text: "IMPORT-CONTINUED: the health check is in PR 42; wiring the probe is next." }
     if (all.includes("BUILDER-DONE")) return { text: "LEAD-BUILT" }
@@ -207,28 +235,38 @@ export function startFakeModel({ port = 0 } = {}) {
         return res.end(JSON.stringify(limited.body))
       }
       const answer = script(body)
-      requests.push({ model: body.model, body, answer })
+      const record = { model: body.model, body, answer, at: Date.now() }
+      requests.push(record)
+      const reply = () => {
+        record.done = Date.now()
+        respond(res, body, answer)
+      }
+      if (answer.delayMs) setTimeout(reply, answer.delayMs)
+      else reply()
+    })
+  })
+  const respond = (res, body, answer) => {
       const id = `chatcmpl-${++calls}`
       const created = Math.floor(Date.now() / 1000)
       const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
-      const toolCall = answer.tool && { index: 0, id: `call_${calls}`, type: "function", function: { name: answer.tool.name, arguments: JSON.stringify(answer.tool.args) } }
-      const finish = answer.tool ? "tool_calls" : "stop"
+      const tools = answer.tools ?? (answer.tool ? [answer.tool] : [])
+      const toolCalls = tools.map((tool, index) => ({ index, id: `call_${calls}_${index}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } }))
+      const finish = tools.length ? "tool_calls" : "stop"
       if (!body.stream) {
         res.writeHead(200, { "content-type": "application/json" })
-        const message = answer.tool ? { role: "assistant", content: null, tool_calls: [{ ...toolCall, index: undefined }] } : { role: "assistant", content: answer.text }
+        const message = tools.length ? { role: "assistant", content: null, tool_calls: toolCalls.map((call) => ({ ...call, index: undefined })) } : { role: "assistant", content: answer.text }
         return res.end(JSON.stringify({ id, object: "chat.completion", created, model: body.model, choices: [{ index: 0, message, finish_reason: finish }], usage }))
       }
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" })
       const send = (delta, finish_reason = null, extra = {}) =>
         res.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta, finish_reason }], ...extra })}\n\n`)
       send({ role: "assistant", content: "" })
-      if (answer.tool) send({ tool_calls: [toolCall] })
+      if (tools.length) send({ tool_calls: toolCalls })
       else send({ content: answer.text })
       send({}, finish, { usage })
       res.write("data: [DONE]\n\n")
       res.end()
-    })
-  })
+  }
   return new Promise((resolve) =>
     server.listen(port, "127.0.0.1", () =>
       resolve({

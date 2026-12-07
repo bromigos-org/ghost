@@ -34,7 +34,9 @@ export const EVENT_TYPES = [
   "session.started", // { job, lane, agent, model, parent, folder, title, mode, engine: { name, version, pid, socket } }
   "run.started", // {}
   "run.ended", // { outcome: succeeded | failed | interrupted, error?, reason? }
-  "job.delegated", // { child, job, lane, model, skipped, brief }
+  "job.delegated", // { child, job, lane, model, skipped, brief, worktree?, branch? }
+  "job.queued", // { job, lane, model, place, running, max }: past the cap, it starts when a running job ends
+  "job.returned", // { child, outcome, worktree, branch }: a job in its own worktree ended; its answer went to the caller
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }
   "model.switched", // { job, lane, from, to, reason: plan_limit | plan_reset | stuck, plan, provider, status, resets_at, skipped }
   "run.guarded", // { kind: repeat_call | repeat_failure | no_progress, tool, count, action: redirect | escalate | stop, to }

@@ -84,6 +84,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
   const rules = new Map() // session -> the session's own permission rules
   const expected = new Map() // session -> [{ text, actor }]
   const answeredBy = new Map() // request id -> { actor, option }
+  const lastText = new Map() // session -> the last text it answered with
 
   const emit = (session, type, data, actor = "engine") => log.emit(session, type, data, { actor })
 
@@ -150,6 +151,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     },
     "session.text.ended": async (data) => {
       if (!String(data.text ?? "").trim()) return
+      lastText.set(data.sessionID, String(data.text))
       await emit(data.sessionID, "message.assistant", { message: data.assistantMessageID ?? null, text: redact(data.text) }, "agent")
     },
     "session.tool.input.started": async (data) => void toolNames.set(data.id, data.name),
@@ -235,6 +237,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
 
   return {
     known,
+    lastText: (session) => lastText.get(session) ?? null,
     permissions,
     questions,
     rules,
