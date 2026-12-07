@@ -38,7 +38,7 @@ against 77.13). That is someone else's models and tasks, so we measure on ours.
 | Tokens | Input, output and cached input, from the gateway's records, matched by a per-run tag header. |
 | Time | Wall time from start to exit. |
 | Cache hits | Cached input tokens ÷ input tokens, from the same records. |
-| Stuck | Any of: the time or step limit hit with no commit; the same tool call with the same arguments 3 times in a row; 5 steps in a row with no tool call and no file change; an empty or unparseable final answer. Judged by script from the run's event log, never by the model's own words. |
+| Stuck | Any of: the time or step limit hit with no commit; the same tool call with the same arguments 3 times in a row; 5 steps in a row with no tool call and no file change; an empty or unparseable final answer. A run the loop guard stopped on purpose is not stuck: it is counted as a guard stop, on its own. Judged by script from the run's event log, never by the model's own words. |
 
 ## The table the Dossier publishes
 

@@ -21,6 +21,18 @@ test("a loop the run got out of counts as a loop, not as stuck", () => {
   assert.deepEqual([m.stuck, m.loops, m.steps, m.guarded], [[], 1, 4, ["redirect"]])
 })
 
+test("a run the guard stopped is counted as a guard stop, not as stuck", () => {
+  const stopped = measure([...run(call(), call(), call(), ev("run.guarded", { action: "redirect" }), call(), call(), call(), ev("run.guarded", { action: "stop" }))])
+  assert.deepEqual([stopped.stuck, stopped.guard_stop, stopped.guarded], [[], true, ["redirect", "stop"]])
+  // A limit hit with no change still counts, guard stop or not.
+  assert.deepEqual(measure([...run(call(), ev("run.guarded", { action: "stop" }))], { limitHit: true }).stuck, ["limit"])
+  // Without a stop, the same ending is stuck.
+  const looping = measure([...run(call(), call(), call(), ev("run.guarded", { action: "redirect" }), call(), call(), call())])
+  assert.deepEqual([looping.stuck, looping.guard_stop], [["repeat_call", "no_answer"], false])
+  const [guard] = summarize([{ arm: "guard", ...stopped, tokens: { input: 1, output: 1 }, seconds: 1 }, { arm: "guard", ...looping, tokens: { input: 1, output: 1 }, seconds: 1 }])
+  assert.deepEqual([guard.stuck, guard.guard_stops], [1, 1])
+})
+
 test("five runs at the end with no tool and no change is no progress", () => {
   const idle = Array.from({ length: 5 }, () => run(ev("message.assistant", { text: "thinking" }))).flat()
   assert.deepEqual(measure([...run(call()), ...idle], { changedFiles: 0 }).stuck, ["no_progress"])
