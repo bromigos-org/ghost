@@ -190,8 +190,9 @@ async function setupCommand(args) {
   const store = args.includes("--no-key") ? "none" : option(args, "--store") || defaultStore()
   const saved = await setup({ url, key, ca: option(args, "--ca"), store, configFile: userConfigPath(), readConfig: () => userConfig() })
   console.log(`gateway: ${saved.url} answers with ${saved.models.length} ${saved.models.length === 1 ? "model" : "models"}`)
-  const where = { keyring: "the key in your login keyring", file: `the key in ${path.join(path.dirname(userConfigPath()), "gateway.key")} (only you can read it)`, none: "no key needed" }[saved.store]
-  console.log(`saved: the URL${saved.ca ? " and CA" : ""} in ${userConfigPath()}; ${where}`)
+  const shown = (file) => (file.startsWith(`${home}${path.sep}`) ? `~${file.slice(home.length)}` : file)
+  const where = { keyring: "the key in your login keyring", file: `the key in ${shown(path.join(path.dirname(userConfigPath()), "gateway.key"))} (only you can read it)`, none: "no key needed" }[saved.store]
+  console.log(`saved: the URL${saved.ca ? " and CA" : ""} in ${shown(userConfigPath())}; ${where}`)
   if (args.includes("--no-doctor")) return 0
   console.log("")
   gatewayCache = null

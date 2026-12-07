@@ -57,7 +57,8 @@ describe("install.sh", () => {
       `npm install --global --prefix ${home}/.local --no-audit --no-fund --loglevel=error @bromigos/ghost@latest`,
       "ghost host pin",
     ])
-    assert.match(result.stdout, new RegExp(`ghost is installed: ${home}/\\.local/bin/ghost`))
+    assert.match(result.stdout, /ghost is installed: ~\/\.local\/bin\/ghost$/m, "home shown as ~")
+    assert.match(result.stdout, new RegExp(`export PATH="${home}/\\.local/bin:\\$PATH"`), "the PATH line keeps the real folder")
     assert.match(result.stdout, /is not on your PATH yet/)
     assert.match(result.stdout, /export PATH="[^"]*\/\.local\/bin:\$PATH"/)
     assert.match(result.stdout, /ghost setup --gateway http:\/\/127\.0\.0\.1:11434\/v1 --no-key/)

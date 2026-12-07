@@ -58,6 +58,13 @@ main() {
 }
 
 say() { printf '%s\n' "$*"; }
+# A path under the home folder as ~/..., for messages.
+shown() {
+  case "$1" in
+    "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 step() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 fail() {
   printf 'ghost install: %s\n' "$*" >&2
@@ -123,7 +130,7 @@ on_path() {
 install() {
   check_node
   spec=$(source_spec)
-  step "Installing ghost from $spec into $prefix (Node.js $node_version)"
+  step "Installing ghost from $(shown "$spec") into $(shown "$prefix") (Node.js $node_version)"
   mkdir -p "$prefix"
   npm install --global --prefix "$prefix" --no-audit --no-fund --loglevel=error "$spec" \
     || fail "npm could not install $spec"
@@ -134,10 +141,10 @@ install() {
   "$ghost" host pin || fail "ghost is installed, but fetching OpenCode failed; run: $ghost host pin"
 
   say ""
-  say "ghost is installed: $ghost"
+  say "ghost is installed: $(shown "$ghost")"
   if ! on_path "$prefix/bin"; then
     say ""
-    say "$prefix/bin is not on your PATH yet. Add this line to your shell's startup file (~/.bashrc, ~/.zshrc):"
+    say "$(shown "$prefix/bin") is not on your PATH yet. Add this line to your shell's startup file (~/.bashrc, ~/.zshrc):"
     say "  export PATH=\"$prefix/bin:\$PATH\""
   fi
   say ""
@@ -150,7 +157,7 @@ install() {
 
 uninstall() {
   command -v npm >/dev/null 2>&1 || fail "npm is not installed, so there is nothing of ghost's to remove here"
-  step "Removing ghost from $prefix"
+  step "Removing ghost from $(shown "$prefix")"
   npm uninstall --global --prefix "$prefix" --loglevel=error "$package" || fail "npm could not remove $package"
   say "ghost is removed. Your settings and sessions are still here, to delete by hand if you want:"
   say "  ${XDG_CONFIG_HOME:-$HOME/.config}/ghost-shift   settings (and the gateway key, if it's kept in a file)"

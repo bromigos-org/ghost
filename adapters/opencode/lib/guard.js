@@ -1,4 +1,4 @@
-// The loop guard and claim checks (BROMI-1536) in OpenCode 2. The rules are the core's
+// The loop guard and claim checks in OpenCode 2. The rules are the core's
 // (packages/guard/src/index.js); this file feeds it every session event the hub writes and acts through
 // OpenCode's documented session API:
 //   redirect   ctx.session.prompt: ghost's note joins the session's inbox, so the model reads it next

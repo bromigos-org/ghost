@@ -58,7 +58,7 @@ describe("ghost setup", () => {
     const result = await run(["setup", "--gateway", url, "--key-stdin"], env, `${KEY}\n`)
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /^gateway: .* answers with 3 models$/m)
-    assert.match(result.stdout, /the key in .*gateway\.key \(only you can read it\)/)
+    assert.match(result.stdout, /in ~\/xdg_config_home\/ghost-shift\/ghost\.json; the key in ~\/xdg_config_home\/ghost-shift\/gateway\.key \(only you can read it\)/)
     assert.match(result.stdout, /^gateway: 3 models answer$/m, "then the doctor, checked live")
     assert.match(result.stdout, /^@lead +chatgpt-main +gateway/m)
     assert.match(result.stdout, /^@scout +local +gateway/m)

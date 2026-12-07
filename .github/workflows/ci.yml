@@ -1,6 +1,6 @@
 name: CI
 
-# Unit tests on Linux and macOS with Node 22 and 24; the installer end to end in a clean home; and the
+# A privacy scan of every tracked file; unit tests on Linux and macOS with Node 22 and 24; the installer end to end in a clean home; and the
 # contract rig, our plugins in a real OpenCode against a scripted fake model, on three OpenCode builds:
 # the pin, upstream `latest` and the nightly `dev`. A `dev` failure is an early warning; a `latest`
 # failure blocks moving the pin. On a push to main, a `latest` pass on a newer version than the pin says
@@ -22,6 +22,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  privacy:
+    name: Nothing private in the tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Run the privacy scan over every tracked file
+        run: node scripts/privacy-scan.mjs
+
   unit:
     name: Unit tests (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -70,7 +86,7 @@ jobs:
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
           GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
-          grep -q "ghost is installed: $HOME/.local/bin/ghost" "$RUNNER_TEMP/install.log"
+          grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
           "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
           grep -q '^@lead ' "$RUNNER_TEMP/doctor.log"
           ls "$HOME/.local/share/ghost-shift/hosts/"

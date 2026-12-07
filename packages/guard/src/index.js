@@ -1,4 +1,4 @@
-// Keeping runs honest (BROMI-1536): a loop guard and claim checks, read from the session event stream (v1)
+// Keeping runs honest: a loop guard and claim checks, read from the session event stream (v1)
 // alone. Host-neutral: `observe(event)` returns what should happen and the adapter does it.
 //
 // Loops, judged from what the session did, never from the model's words (the measure in

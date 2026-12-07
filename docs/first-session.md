@@ -28,12 +28,14 @@ npm install -g @bromigos/ghost && ghost host pin          # with npm
 On bromigOS, ghost is already installed and updates with the system.
 
 ```
-==> Installing ghost from @bromigos/ghost@latest into /home/you/.local (Node.js 24.11.0)
+==> Installing ghost from @bromigos/ghost@latest into ~/.local (Node.js 24.11.0)
 ==> Fetching the OpenCode build ghost runs on (into ghost's own folder)
-2.4.5	/home/you/.local/share/ghost-shift/hosts/2.4.5/node_modules/@opencode/cli-linux-x64/bin/opencode
+2.4.5	~/.local/share/ghost-shift/hosts/2.4.5/node_modules/@opencode/cli-linux-x64/bin/opencode
 
-ghost is installed: /home/you/.local/bin/ghost
+ghost is installed: ~/.local/bin/ghost
 ```
+
+(`ghost host` prints the full path; it is shortened to `~` here.)
 
 To work on ghost itself, clone it instead and run its checks (the unit tests, then the contract rig in a
 real OpenCode against a scripted model, about a minute):
@@ -274,7 +276,7 @@ and last event number. One row of the walk's, the Scout of the first job, read w
   "agent": "scout",
   "model": "qwen3:4b-instruct",
   "parent": "ses_db1790be2ffeT5u5cEs23431gH",
-  "folder": "/home/you/demo",
+  "folder": "~/demo",
   "title": "Scout: Identify the environment variable that sets the port in config.py",
   "engine": { "name": "opencode", "version": "2.4.5", "pid": 3726538, "socket": "…/ghost-shift/engines/3726538.sock" }
 }

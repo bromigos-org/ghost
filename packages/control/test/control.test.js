@@ -21,7 +21,7 @@ import {
 const shortTmp = () => fs.mkdtempSync(path.join(os.tmpdir().length < 40 ? os.tmpdir() : "/tmp", "gs-"))
 
 test("permission requests: categories, options, and DENY says what it also does", () => {
-  assert.equal(categorize({ action: "shell", detail: "vault kv get secret/x" }), "secret")
+  assert.equal(categorize({ action: "shell", detail: "vault read app/db-password" }), "secret")
   assert.equal(categorize({ action: "edit", resources: [".env"] }), "secret")
   assert.equal(categorize({ action: "shell", detail: "gh pr comment 4 --body hi" }), "send_as_person")
   assert.equal(categorize({ action: "shell", detail: "curl https://api.stripe.com/v1/refunds" }), "money")

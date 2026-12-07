@@ -1,4 +1,4 @@
-// When a plan runs out (BROMI-1534): read a usage limit from the engine's real error, keep which plans are
+// When a plan runs out: read a usage limit from the engine's real error, keep which plans are
 // out until when, and pick the next rung of the job's chain that is not on one of them. Host-neutral: the
 // adapter hands in the error its host reported and does the switching; nothing here talks to a network.
 //

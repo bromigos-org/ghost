@@ -1,6 +1,6 @@
 // Export a session's events as an ATIF trajectory (Agent Trajectory Interchange Format, Harbor RFC 0001).
 // Each step keeps the ids of the events it came from in `extra.events`, so the export, the event stream
-// and anything indexed from it share one set of ids. The session bundle (BROMI-1537) builds on this.
+// and anything indexed from it share one set of ids. The session bundle builds on this.
 //
 //   message.user          -> a "user" step
 //   message.assistant     -> an "agent" step; the tool calls that follow it (tool.started) join that step
