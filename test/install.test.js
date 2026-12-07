@@ -8,6 +8,9 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 
+// Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
+const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
+
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "install.sh")
 
 // A home with a bin of stand-ins. `node` reports `nodeVersion` (none: no node); `npm view` succeeds only
@@ -53,7 +56,7 @@ esac`,
   }
   const env = { HOME: home, PATH: bin }
   const run = (...args) => {
-    const result = spawnSync("/bin/sh", [SCRIPT, ...args], { env, encoding: "utf8" })
+    const result = spawnSync("/bin/sh", [SCRIPT, ...args], { env, encoding: "utf8", ...SYNC })
     const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []
     return { ...result, calls }
   }
@@ -105,7 +108,7 @@ describe("install.sh", () => {
   it("installs the version asked for, into GHOST_PREFIX", () => {
     const { home, env } = sandbox()
     env.GHOST_PREFIX = path.join(home, "tools")
-    const result = spawnSync("/bin/sh", [SCRIPT, "--version=0.1.0"], { env, encoding: "utf8" })
+    const result = spawnSync("/bin/sh", [SCRIPT, "--version=0.1.0"], { env, encoding: "utf8", ...SYNC })
     assert.equal(result.status, 0, result.stderr)
     assert.match(fs.readFileSync(path.join(home, "calls.log"), "utf8"), new RegExp(`--prefix ${home}/tools .* @bromigos/ghost@0\\.1\\.0`))
   })
@@ -113,7 +116,7 @@ describe("install.sh", () => {
   it("says nothing about PATH when the folder is on it already", () => {
     const { home, env } = sandbox()
     env.PATH = `${env.PATH}:${home}/.local/bin`
-    const result = spawnSync("/bin/sh", [SCRIPT], { env, encoding: "utf8" })
+    const result = spawnSync("/bin/sh", [SCRIPT], { env, encoding: "utf8", ...SYNC })
     assert.equal(result.status, 0, result.stderr)
     assert.doesNotMatch(result.stdout, /not on your PATH/)
   })

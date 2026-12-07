@@ -1,0 +1,102 @@
+name: macOS
+
+# The unit tests (Node 22 and 24) and the installer on macOS, off the pull-request path: GitHub's hosted
+# macOS runners are often all taken, and a job that waits too long for one is cancelled with no log ("The
+# job was not acquired by Runner of type hosted"), which held every pull request. These run on each push
+# to main, nightly, and by hand.
+#
+# On main, the last job keeps one issue, "macOS CI is red", in step with the result: a red run (a job
+# failed, timed out or was cancelled, which includes never getting a runner) opens it with the run's link,
+# or comments on it when it is already open; a green run closes it.
+#
+# GitHub-hosted runners only, no secrets. The test jobs have a read-only token; only the last job may
+# write, and only to issues.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 10 * * *" # nightly, 02:17 Pacific standard time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time per branch; a newer one waits rather than cancelling the one that has a runner.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unit:
+    name: Unit tests (macos-latest, Node ${{ matrix.node }})
+    runs-on: macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run the unit tests
+        # Each test has 120 s (package.json); the step stops a hang that gets past that, with the log kept.
+        timeout-minutes: 5
+        run: npm test
+
+  install:
+    name: Installer in a clean home (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install this commit's package with install.sh, then uninstall it
+        run: |
+          set -eu
+          tarball="$PWD/$(npm pack --silent | tail -n 1)"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
+          grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
+          "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
+          grep -q '^@lead ' "$RUNNER_TEMP/doctor.log"
+          ls "$HOME/.local/share/ghost-shift/hosts/"
+          sh install.sh --uninstall
+          test ! -e "$HOME/.local/bin/ghost"
+
+  report:
+    name: Say whether macOS CI is red
+    needs: [unit, install]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          UNIT: ${{ needs.unit.result }}
+          INSTALL: ${{ needs.install.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: sh scripts/macos-ci-issue.sh

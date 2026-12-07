@@ -12,6 +12,9 @@ import { makeWorktree } from "../lib/worktree.js"
 import { createRelay } from "../lib/relay.js"
 import { resolveAll, agentId } from "../../../packages/jobs/src/index.js"
 
+// Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
+const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
+
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 const brief = (job, extra = {}) => ({ job, goal: `Do the ${job} part.`, deliverable: "One line.", scope: "This folder.", check: "The line is there.", stopWhen: "One step.", ...extra })
 const live = new Map(resolveAll({}).filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
@@ -32,7 +35,7 @@ function fakeCtx({ folder = null } = {}) {
 
 function gitRepo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-wt-"))
-  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } })
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" }, ...SYNC })
   git("init", "-q", "-b", "main")
   fs.writeFileSync(path.join(dir, "a.txt"), "a\n")
   git("add", "a.txt")
@@ -130,7 +133,7 @@ test("a job that writes code gets its own git worktree on a new branch; read-onl
   assert.notEqual(a.location.directory, b.location.directory, "each Builder has its own worktree")
   assert.equal(c.location, undefined, "the Scout reads the caller's folder")
   for (const created of [a, b]) {
-    const branch = execFileSync("git", ["-C", created.location.directory, "branch", "--show-current"], { encoding: "utf8" }).trim()
+    const branch = execFileSync("git", ["-C", created.location.directory, "branch", "--show-current"], { encoding: "utf8", ...SYNC }).trim()
     assert.equal(branch, created.metadata.ghostShift.branch)
     assert.match(branch, /^ghost\/builder(-quick)?-[0-9a-f]{6}$/)
     assert.ok(fs.existsSync(path.join(created.location.directory, "a.txt")), "made from the caller's commit")
