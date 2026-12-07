@@ -26,11 +26,11 @@ function sandbox({ nodeVersion = "24.1.0", npm = true, published = true, badSum 
     write(
       "npm",
       `echo "npm $*" >> "${log}"
+prefix=""; prev=""
+for a in "$@"; do [ "$prev" = "--prefix" ] && prefix="$a"; prev="$a"; done
 case "$1" in
   view) ${published ? 'echo "0.1.0"' : "exit 1"} ;;
   install)
-    prefix=""; prev=""
-    for a in "$@"; do [ "$prev" = "--prefix" ] && prefix="$a"; prev="$a"; done
     mkdir -p "$prefix/bin"
     printf '#!/bin/sh\\necho "ghost $*" >> "${log}"\\n' > "$prefix/bin/ghost"
     chmod +x "$prefix/bin/ghost" ;;
@@ -141,8 +141,10 @@ describe("install.sh", () => {
   it("--uninstall removes the package and says where the settings stay", () => {
     const { home, run } = sandbox()
     run()
+    assert.ok(fs.existsSync(path.join(home, ".local", "bin", "ghost")))
     const result = run("--uninstall")
     assert.equal(result.status, 0, result.stderr)
+    assert.ok(!fs.existsSync(path.join(home, ".local", "bin", "ghost")), "removed from the prefix, and nowhere else")
     assert.equal(result.calls.at(-1), `npm uninstall --global --prefix ${home}/.local --loglevel=error @bromigos/ghost`)
     assert.match(result.stdout, /ghost is removed/)
     assert.match(result.stdout, /\.config\/ghost-shift +settings/)
