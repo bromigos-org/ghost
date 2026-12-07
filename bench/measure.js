@@ -8,6 +8,10 @@
 //   no_answer      the run's last answer is empty, or there is none
 // A loop the run got out of is not stuck: it is counted in `loops` (any 3 identical calls in a row), so the
 // two arms can be compared on both.
+//
+// Stopped by the guard (`guard_stop`): the loop guard ended the run on purpose (a `run.guarded` event with
+// action `stop`). Its end is the guard's, so it is not `repeat_call` or `no_answer`; it is counted on its own,
+// a saving against a run that would have used its whole limit. A limit hit or no progress still counts.
 
 export const STUCK_KINDS = ["limit", "repeat_call", "no_progress", "no_answer"]
 
@@ -37,18 +41,21 @@ export function measure(events, { limitHit = false, changedFiles = 0 } = {}) {
   const answers = sorted.filter((e) => e.type === "message.assistant")
   const last = answers.at(-1)?.data.text ?? ""
 
+  const guarded = sorted.filter((e) => e.type === "run.guarded").map((e) => e.data.action)
+  const guardStop = guarded.includes("stop")
   const stuck = []
   if (limitHit && changedFiles === 0) stuck.push("limit")
-  if (endsRepeating) stuck.push("repeat_call")
+  if (endsRepeating && !guardStop) stuck.push("repeat_call")
   if (idleRunsAtEnd >= 5) stuck.push("no_progress")
-  if (!last.trim()) stuck.push("no_answer")
+  if (!last.trim() && !guardStop) stuck.push("no_answer")
 
   return {
     stuck,
     loops,
     steps: calls.length,
     runs: sorted.filter((e) => e.type === "run.started").length,
-    guarded: sorted.filter((e) => e.type === "run.guarded").map((e) => e.data.action),
+    guard_stop: guardStop,
+    guarded,
     claims: sorted.filter((e) => e.type === "claim.checked").map((e) => e.data.verdict),
     checks: sorted.filter((e) => e.type === "check.finished").map((e) => ({ kind: e.data.kind, ok: e.data.ok })),
     changed_files: changedFiles,
@@ -78,6 +85,7 @@ export function summarize(rows) {
       runs: list.length,
       stuck: list.filter((row) => row.stuck.length).length,
       stuck_by_kind: Object.fromEntries(STUCK_KINDS.map((kind) => [kind, list.filter((row) => row.stuck.includes(kind)).length])),
+      guard_stops: list.filter((row) => row.guard_stop).length,
       loops: list.reduce((sum, row) => sum + row.loops, 0),
       tokens_total: tokens.reduce((a, b) => a + b, 0),
       tokens_median: median(tokens),
