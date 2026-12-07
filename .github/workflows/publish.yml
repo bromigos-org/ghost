@@ -2,8 +2,9 @@ name: Publish to npm
 
 # Publishes @bromigos/ghost to npm when a version tag (vX.Y.Z) is pushed, with npm provenance, so anyone
 # can check the package was built here from that tag. It waits in the `npm` environment, whose reviewers
-# approve each release, and needs the NPM_TOKEN secret there. Until both exist, it fails without
-# publishing.
+# approve each release, and needs the NPM_TOKEN secret there. It runs only when the repository
+# variable NPM_PUBLISH is "true", so a tag makes a GitHub Release (release.yml) and nothing on npm
+# until then.
 
 on:
   push:
@@ -15,6 +16,7 @@ permissions:
 jobs:
   publish:
     name: Publish ${{ github.ref_name }}
+    if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: npm

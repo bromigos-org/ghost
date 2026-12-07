@@ -8,7 +8,8 @@
 # What it does:
 #   1. checks for Node.js 22 or newer and npm, and says how to get them if they're missing;
 #   2. installs the npm package @bromigos/ghost under ~/.local (the `ghost` command in ~/.local/bin),
-#      from the npm registry, or from the GitHub release when the registry doesn't have it;
+#      from the npm registry, or, when the registry doesn't have it, from ghost's GitHub release
+#      (checked against the release's sha256);
 #   3. runs `ghost host pin`, which fetches the OpenCode build ghost runs on into ghost's own folder;
 #   4. prints the next step.
 # --uninstall removes the package. Your settings and sessions stay; it says where they are.
@@ -104,7 +105,8 @@ check_node() {
   command -v npm >/dev/null 2>&1 || { say "npm is not installed (Node.js $node_version is)." >&2; node_help >&2; exit 1; }
 }
 
-# What to install: GHOST_SOURCE, else the registry's package, else the GitHub tarball.
+# What to install: GHOST_SOURCE, else the registry's package, else the package from ghost's GitHub
+# release (the latest, or the version asked for), checked against the release's sha256.
 source_spec() {
   if [ -n "${GHOST_SOURCE:-}" ]; then
     printf '%s' "$GHOST_SOURCE"
@@ -113,10 +115,50 @@ source_spec() {
   wanted="$package@${version:-latest}"
   if npm view "$wanted" version >/dev/null 2>&1; then
     printf '%s' "$wanted"
-  elif [ -n "$version" ]; then
-    printf '%s' "$repo/archive/refs/tags/v$version.tar.gz"
   else
-    printf '%s' "$repo/archive/refs/heads/main.tar.gz"
+    from_release
+  fi
+}
+
+# Downloads the release's package and its sha256 into a new temporary folder, checks it, and prints
+# the package's path. A release attaches bromigos-ghost.tgz and bromigos-ghost.tgz.sha256.
+from_release() {
+  if [ -n "$version" ]; then
+    base="$repo/releases/download/v$version"
+  else
+    base="$repo/releases/latest/download"
+  fi
+  tmp=$(mktemp -d) || fail "could not make a temporary folder"
+  say "The npm registry doesn't have $package${version:+@$version} yet; fetching it from $base" >&2
+  download "$base/bromigos-ghost.tgz" "$tmp/bromigos-ghost.tgz" || fail "could not download $base/bromigos-ghost.tgz"
+  download "$base/bromigos-ghost.tgz.sha256" "$tmp/bromigos-ghost.tgz.sha256" || fail "could not download $base/bromigos-ghost.tgz.sha256"
+  read -r want _ < "$tmp/bromigos-ghost.tgz.sha256" || fail "the release's sha256 file is empty"
+  got=$(sha256 "$tmp/bromigos-ghost.tgz") || fail "could not compute a sha256 (no sha256sum or shasum)"
+  if [ "${got%% *}" != "$want" ]; then
+    rm -rf "$tmp"
+    fail "the downloaded package does not match the release's sha256; nothing was installed"
+  fi
+  printf '%s' "$tmp/bromigos-ghost.tgz"
+}
+
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
+  else
+    say "neither curl nor wget is installed" >&2
+    return 1
+  fi
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1"
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1"
+  else
+    return 1
   fi
 }
 
@@ -134,6 +176,9 @@ install() {
   mkdir -p "$prefix"
   npm install --global --prefix "$prefix" --no-audit --no-fund --loglevel=error "$spec" \
     || fail "npm could not install $spec"
+  case "$spec" in
+    */bromigos-ghost.tgz) [ -z "${GHOST_SOURCE:-}" ] && rm -rf "${spec%/*}" ;;
+  esac
   ghost="$prefix/bin/ghost"
   [ -x "$ghost" ] || fail "npm finished, but there is no $ghost"
 

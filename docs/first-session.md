@@ -17,12 +17,12 @@ The output shown is what came back.
 
 ## 1. Install ghost
 
-One of these. Each puts `ghost` on your path and fetches the OpenCode build it runs on into ghost's own
-folder; nothing is installed system-wide.
+This puts `ghost` on your path and fetches the OpenCode build it runs on into ghost's own folder; nothing
+is installed system-wide. It needs Node 22 or newer. (`npm install -g @bromigos/ghost` is coming soon; until
+then this line installs the same package from ghost's GitHub release.)
 
 ```sh
 curl -fsSL https://bromigos.org/ghost/install.sh | sh     # installs under ~/.local, no sudo
-npm install -g @bromigos/ghost && ghost host pin          # with npm
 ```
 
 On bromigOS, ghost is already installed and updates with the system.
