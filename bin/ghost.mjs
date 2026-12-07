@@ -254,6 +254,9 @@ async function main(argv) {
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
   if (command === "setup") return setupCommand(rest)
+  // The ticket service is the lab's, like the gateway: trust the CA `ghost setup` kept for it (Node reads
+  // its own bundle, not the system's store), so `ghost ticket` and `ghost tickets setup` reach it.
+  if (command === "ticket" || command === "tickets") gateway()
   if (command === "ticket") {
     const name = spawnSync("git", ["config", "user.name"], { encoding: "utf8" }).stdout?.trim()
     return ticketCommand(rest, { cwd: process.cwd(), config: userConfig(), configFile: userConfigPath(), who: `${name || "A person"} filed it from the ghost command line, working in this repository.` })
