@@ -1,4 +1,5 @@
 export * from "./registry.js"
+export * from "./tools.js"
 export * from "./routing.js"
 export * from "./address.js"
 export * from "./presets.js"

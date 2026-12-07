@@ -18,6 +18,8 @@
 // `strict`: at the end of its chain the job reports "unavailable" instead of dropping to a weaker family
 // or to the lab model. `firstPass`: a lab pass that may only reject or pre-sort; it never decides alone.
 
+import { actionsFor, TOOLS, validateTools } from "./tools.js"
+
 // Your own models: short structured answers, and coding with thinking on.
 export const LAB_CODING = "local-coder"
 export const LAB_SHORT = "local"
@@ -45,18 +47,21 @@ export const ROLES = [
 //   web:    whether web search and fetch are allowed
 //   delegate: whether the job may hand work to other jobs (only the Lead; children are depth 1)
 //   tickets: whether it may file or label tickets
+//   readOnly: a read-only job: every tool it can reach is read-only (tools.js); checked by validateRegistry
 export const POLICIES = {
-  lead: { files: "none", shell: "search", web: true, delegate: true, tickets: true },
-  readOnly: { files: "none", shell: "search", web: false, delegate: false, tickets: false },
-  readOnlyWeb: { files: "none", shell: "search", web: true, delegate: false, tickets: false },
-  readOnlyRun: { files: "none", shell: "run", web: false, delegate: false, tickets: false },
-  plans: { files: "plans", shell: "search", web: false, delegate: false, tickets: false },
-  notes: { files: "notes", shell: "search", web: false, delegate: false, tickets: false },
-  docs: { files: "docs", shell: "search", web: true, delegate: false, tickets: false },
-  changelog: { files: "changelog", shell: "search", web: false, delegate: false, tickets: false },
-  worktree: { files: "worktree", shell: "full", web: false, delegate: false, tickets: false },
-  tester: { files: "worktree", shell: "full", web: false, delegate: false, tickets: false, productCode: false },
-  triage: { files: "none", shell: "none", web: false, delegate: false, tickets: true },
+  lead: { files: "none", shell: "search", web: true, delegate: true, tickets: true, readOnly: false },
+  readOnly: { files: "none", shell: "search", web: false, delegate: false, tickets: false, readOnly: true },
+  readOnlyWeb: { files: "none", shell: "search", web: true, delegate: false, tickets: false, readOnly: true },
+  // Writes no file, but runs commands (tests, builds): its shell is labelled destructive, so it is not a
+  // read-only job, and its commands are marked as such in the session's record.
+  readOnlyRun: { files: "none", shell: "run", web: false, delegate: false, tickets: false, readOnly: false },
+  plans: { files: "plans", shell: "search", web: false, delegate: false, tickets: false, readOnly: false },
+  notes: { files: "notes", shell: "search", web: false, delegate: false, tickets: false, readOnly: false },
+  docs: { files: "docs", shell: "search", web: true, delegate: false, tickets: false, readOnly: false },
+  changelog: { files: "changelog", shell: "search", web: false, delegate: false, tickets: false, readOnly: false },
+  worktree: { files: "worktree", shell: "full", web: false, delegate: false, tickets: false, readOnly: false },
+  tester: { files: "worktree", shell: "full", web: false, delegate: false, tickets: false, productCode: false, readOnly: false },
+  triage: { files: "none", shell: "none", web: false, delegate: false, tickets: true, readOnly: false },
 }
 
 // Path globs a files policy covers; "worktree" and "all" mean every path in the session's checkout.
@@ -244,9 +249,30 @@ export function chainFor(id, { lane, writerFamily } = {}) {
   return entry.chain
 }
 
+// The actions a policy lets a job use (tools.js actionsFor), by the policy's name.
+export function toolsFor(policyName, tools = TOOLS) {
+  const policy = POLICIES[policyName]
+  if (!policy) throw new Error(`unknown policy ${policyName}`)
+  return actionsFor(policy, tools)
+}
+
+// Problems with the policies against the tool list: each says whether it is read-only, and a read-only one
+// reaches no tool that is not read-only.
+export function validatePolicies(policies = POLICIES, tools = TOOLS) {
+  const problems = []
+  for (const [name, policy] of Object.entries(policies)) {
+    if (typeof policy.readOnly !== "boolean") problems.push(`policy ${name}: readOnly is not true or false`)
+    if (!policy.readOnly) continue
+    for (const action of actionsFor(policy, tools)) {
+      if (tools[action]?.readOnly !== true) problems.push(`policy ${name}: a read-only job reaches ${action}, which is not read-only`)
+    }
+  }
+  return problems
+}
+
 // Checks the registry's own rules; returns a list of problems (empty when sound).
 export function validateRegistry(jobs = JOBS) {
-  const problems = []
+  const problems = [...validateTools(), ...validatePolicies()]
   const seen = new Set()
   for (const entry of jobs) {
     if (seen.has(entry.id)) problems.push(`${entry.id}: listed twice`)
