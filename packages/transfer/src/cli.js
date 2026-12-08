@@ -58,7 +58,7 @@ export async function transfer(command, args, env) {
   const shown = (file) => (home && (file === home || file.startsWith(`${home}${path.sep}`)) ? `~${file.slice(home.length)}` : file)
 
   if (command === "import" && !positional[0])
-    return fail("ghost finds your Claude Code and Codex sessions by itself and keeps them current: they are in its session list (/continue in ghost, `ghost ctl sessions.list`). `ghost import <file>` is for a session file kept anywhere else.")
+    return fail("ghost finds your Claude Code and Codex sessions by itself and keeps them current: the newest are in the TUI's /sessions, and all of them in `ghost ctl sessions.list`. `ghost import <file>` is for a session file kept anywhere else.")
   if (!named) return fail("name the company (--company or GHOST_COMPANY); each company's sessions stay separate")
 
   if (command === "bundles") {

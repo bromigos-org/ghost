@@ -231,3 +231,27 @@ test("while ghost runs it watches the folders: a new session and new turns show 
     await watch.stop()
   }
 })
+
+test("subagent transcripts go under their session: counted, their last words in its brief, readable read-only; a Codex thread with no session here is listed itself", async () => {
+  const { mirror, home, eventsDir } = setup({ claude: 1, codex: 1 })
+  // A Codex subagent thread whose session is not on this computer.
+  const orphan = "0193f0a0-0000-7000-a000-000000000099"
+  const dir = path.join(home, ".codex", "sessions", "2026", "12", "06")
+  fs.writeFileSync(path.join(dir, `rollout-2026-12-06T10-00-00-${orphan}.jsonl`), `${JSON.stringify({ timestamp: "2026-12-06T10:00:00.000Z", type: "session_meta", payload: { id: orphan, parent_thread_id: "0193f0a0-0000-7000-b000-000000000001", cwd: "/work/x" } })}\n`)
+  const stats = await mirror.sync()
+  assert.deepEqual([stats.found, stats.subagents], [3, 2])
+  assert.deepEqual(stats.tallies.codex, { files: 3, listed: 2, subagents: 1, skipped: { empty: 0, name: 0, over_cap: 0 } })
+  assert.deepEqual(stats.tallies["claude-code"], { files: 2, listed: 1, subagents: 1, skipped: { empty: 0, name: 0, over_cap: 0 } })
+  const claude = mirrorSessionId("claude-code", CLAUDE_ID)
+  assert.equal(mirror.get(claude).subagents, 1)
+  assert.equal(mirror.get(`codex:${orphan}`).orphan, true)
+  assert.equal(listSessions(eventsDir).find((row) => row.session === claude).mirror.subagents, 1)
+  assert.deepEqual(mirror.subagents(claude).map((child) => [child.id, child.outcome]), [["agent-a1b2c3", "Found 3 broken links in site 0."]])
+  const brief = mirror.history(claude).brief
+  assert.deepEqual(brief.subagents, { count: 1, latest: [{ id: "agent-a1b2c3", at: "2026-12-06T18:00:00.000Z", text: "Found 3 broken links in site 0." }] })
+  assert.match(brief.text, /Background workers: 1 subagent transcript; the last words of the newest 1:\n- Found 3 broken links in site 0\.$/)
+  const child = mirror.subagentHistory(claude, "agent-a1b2c3")
+  assert.deepEqual([child.readOnly, child.turns.map((turn) => turn.text)], [true, ["SUBAGENT", "Found 3 broken links in site 0."]])
+  assert.equal(mirror.subagentHistory(claude, "agent-nope"), null)
+  assert.equal(mirror.subagents(mirrorSessionId("codex", CODEX_ID))[0].outcome, "Checked the tests of app 0: all pass.")
+})

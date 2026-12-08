@@ -12,6 +12,12 @@
 //              latest 1,000, so a session of years keeps a few megabytes; from then on new lines are added as
 //              they come. Kept histories are capped on disk in all (`maxBytes`, oldest-opened first out; the
 //              list entry stays and the history is read again when next needed).
+//   subagents  their subagents' transcripts (Claude Code's agent-*.jsonl, Codex's subagent threads) are not
+//              sessions of their own: each session counts them, the brief has the last words of the newest
+//              10 (from each file's last 64 KB), and `subagentHistory` reads one, read-only, when asked.
+//   native     the newest ones also become sessions of ghost's own in OpenCode's session list (the adapter
+//              creates them, empty, with OpenCode's session API); the person's first message there carries
+//              the brief and the history, and later ones what the source added since (`pending`).
 //   continued  a new ghost session in ASK mode from the brief and the history (fenced as data); the link
 //              is kept both ways. When the source moves on after that, the entry says so ("Claude Code added
 //              3 turns since you continued here") and `bringIn` hands those turns to the ghost session as
@@ -78,7 +84,7 @@ const readJson = (file, fallback) => {
 }
 
 // The new turns since a fork, for the ghost session, fenced as data like every imported history.
-export function catchUpText(meta, turns) {
+export function catchUpText(meta, turns, ask = "Say briefly what changed there and whether it changes what you are doing here; change nothing yet.") {
   const name = TOOL_NAMES[meta.tool] ?? meta.tool
   const tag = `imported-history-${crypto.randomBytes(4).toString("hex")}`
   const body = turns
@@ -96,7 +102,7 @@ export function catchUpText(meta, turns) {
     body,
     `</${tag}>`,
     "",
-    "Say briefly what changed there and whether it changes what you are doing here; change nothing yet.",
+    ask,
   ].join("\n")
 }
 
@@ -131,12 +137,12 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
       folder: meta.folder,
       title: meta.first ?? `${TOOL_NAMES[meta.tool]} session`,
       engine: { name: meta.tool },
-      mirror: { from: meta.tool, ref: meta.ref, company: meta.company, updated: meta.updated, turns: meta.turns },
+      mirror: { from: meta.tool, ref: meta.ref, company: meta.company, updated: meta.updated, turns: meta.turns, subagents: meta.subagents ?? 0, ...(meta.orphan ? { orphan: true } : {}) },
     })
   }
   const behind = (meta) => {
     const fork = meta.forks.at(-1)
-    if (!fork || meta.turns == null) return null
+    if (!fork || fork.turns == null || meta.turns == null) return null
     const added = meta.turns - fork.turns
     return added > 0 ? { session: fork.session, added, note: `${TOOL_NAMES[meta.tool]} added ${added} ${added === 1 ? "turn" : "turns"} since you continued here` } : null
   }
@@ -147,7 +153,7 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
   }
   const flush = async (meta) => {
     if (!meta.pending) return
-    const data = { from: meta.tool, updated: meta.updated, turns: meta.turns, added: meta.pending.added, ...(meta.pending.rewritten ? { rewritten: true } : {}), ...(behind(meta) ? { behind: behind(meta) } : {}) }
+    const data = { from: meta.tool, updated: meta.updated, turns: meta.turns, subagents: meta.subagents ?? 0, added: meta.pending.added, ...(meta.pending.rewritten ? { rewritten: true } : {}), ...(behind(meta) ? { behind: behind(meta) } : {}) }
     meta.pending = null
     meta.emitted = now()
     touch(meta)
@@ -201,7 +207,7 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
   }
   const keepHistory = (meta, kept, { write = false } = {}) => {
     kept.offset = meta.offset
-    kept.brief = makeBrief({ source: kept.source, turns: kept.turns })
+    kept.brief = withOutcomes(meta, makeBrief({ source: kept.source, turns: kept.turns }))
     meta.turns = kept.total
     meta.opened = now()
     touch(meta)
@@ -221,6 +227,30 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
       touch(meta)
       total -= bytes
     }
+  }
+
+  // Subagent transcripts by session (from the last pass), and their outcomes, each read once per change.
+  let children = new Map()
+  const outcomes = new Map() // file -> { key, outcome }
+  const outcomeOf = (child) => {
+    const key = `${child.size}:${child.mtimeMs}`
+    const seen = outcomes.get(child.file)
+    if (seen?.key === key) return seen.outcome
+    let outcome = null
+    try {
+      outcome = discovery.outcome(child)
+    } catch {}
+    outcomes.set(child.file, { key, outcome })
+    return outcome
+  }
+  // The brief names the session's background workers: how many, and the last words of the newest 10.
+  const withOutcomes = (meta, brief) => {
+    const kids = children.get(meta.ref) ?? []
+    if (!kids.length) return brief
+    const latest = kids.slice(0, 10).map((child) => ({ id: child.id, at: outcomeOf(child)?.at ?? null, text: outcomeOf(child)?.text ?? null })).filter((entry) => entry.text)
+    brief.subagents = { count: kids.length, latest }
+    brief.text = [brief.text, `Background workers: ${kids.length} subagent ${kids.length === 1 ? "transcript" : "transcripts"}${latest.length ? `; the last words of the newest ${latest.length}:` : "."}`, ...latest.map((entry) => `- ${entry.text}`)].join("\n")
+    return brief
   }
 
   const fresh = (candidate) => {
@@ -273,19 +303,29 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
     // read again. Returns what it did and how long it took.
     async sync() {
       const began = process.hrtime.bigint()
-      const stats = { scanned: 0, found: 0, grew: 0, rewritten: 0, moved: 0 }
-      for (const candidate of discovery.scan()) {
+      const stats = { scanned: 0, found: 0, grew: 0, rewritten: 0, moved: 0, subagents: 0 }
+      const scanned = discovery.scanAll()
+      children = scanned.children
+      stats.tallies = scanned.tallies
+      for (const candidate of scanned.all) {
         stats.scanned++
         const ref = refOf(candidate.tool, candidate.id)
+        const kids = children.get(ref)?.length ?? 0
+        stats.subagents += kids
         let meta = metas.get(ref)
         if (!meta) {
           const row = fresh(candidate)
-          meta = { ref, tool: candidate.tool, id: candidate.id, session: mirrorSessionId(candidate.tool, candidate.id), file: candidate.file, ino: candidate.ino, size: candidate.size, offset: candidate.size, company: companyOf(row.folder), folder: row.folder, first: row.first, updated: row.updated, turns: null, history: false, forks: [] }
+          meta = { ref, tool: candidate.tool, id: candidate.id, session: mirrorSessionId(candidate.tool, candidate.id), file: candidate.file, ino: candidate.ino, size: candidate.size, offset: candidate.size, company: companyOf(row.folder), folder: row.folder, first: row.first, updated: row.updated, turns: null, history: false, forks: [], subagents: kids, ...(candidate.orphan ? { orphan: true } : {}) }
           metas.set(ref, meta)
           touch(meta)
           await started(meta)
           stats.found++
           continue
+        }
+        if ((meta.subagents ?? 0) !== kids) {
+          meta.subagents = kids
+          touch(meta)
+          await updated(meta, {})
         }
         const company = companyOf(meta.folder)
         if (company !== meta.company) {
@@ -317,7 +357,7 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
       }
       save()
       stats.ms = Number(process.hrtime.bigint() - began) / 1e6
-      if (stats.found || stats.grew || stats.rewritten || stats.moved) for (const listener of listeners) Promise.resolve(listener(stats)).catch(() => {})
+      if (stats.found || stats.grew || stats.rewritten || stats.moved || stats.changed) for (const listener of listeners) Promise.resolve(listener(stats)).catch(() => {})
       return stats
     },
     // Every pending "mirror.updated" and unwritten history now (on stop, and in tests).
@@ -354,6 +394,7 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
       if (meta.forks.length && !again) return { already: meta.forks.at(-1), behind: behind(meta) }
       const kept = loadHistory(meta)
       const bundle = makeBundle({ source: kept.source, turns: kept.turns }, { company: meta.company })
+      if (kept.brief?.subagents) bundle.brief = { ...bundle.brief, subagents: kept.brief.subagents, text: kept.brief.text }
       const left = leftoverSecrets(bundle)
       if (left.length) throw Object.assign(new Error(`not continued: ${left.join("; ")}`), { code: "secret_left" })
       store.save(bundle)
@@ -382,6 +423,82 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
       save()
       await emit(meta, "mirror.caught_up", { session: fork.session, turns: fork.turns, brought: fresher.length })
       return { session: fork.session, brought: fresher.length }
+    },
+    // A session's subagent transcripts, newest first: { id, updated, outcome } (from their tails only).
+    subagents(key) {
+      const meta = metas.get(key) ?? [...metas.values()].find((entry) => entry.session === key)
+      if (!meta) return null
+      return (children.get(meta.ref) ?? []).map((child) => ({ id: child.id, updated: new Date(child.mtimeMs).toISOString(), outcome: outcomeOf(child)?.text ?? null }))
+    },
+    // One subagent transcript, read-only: read whole when asked, scrubbed, never kept (its latest 1,000 turns).
+    subagentHistory(key, id) {
+      const meta = metas.get(key) ?? [...metas.values()].find((entry) => entry.session === key)
+      const child = meta && (children.get(meta.ref) ?? []).find((entry) => entry.id === id)
+      if (!child) return null
+      const reader = READERS[meta.tool]({ sidechain: true })
+      let dropped = 0
+      let count = 0
+      readRecords(child.file, (record) => {
+        reader.push(record)
+        if (++count % 2000 === 0) dropped += reader.prune(0, MIRROR_LIMITS.tail)
+      })
+      const raw = reader.done()
+      dropped += reader.prune(0, MIRROR_LIMITS.tail)
+      return { session: meta.session, id: child.id, readOnly: true, dropped, turns: raw.turns.slice(-MIRROR_LIMITS.tail).map(scrubTurn) }
+    },
+    // A session of ghost's own that stands for a mirrored one in OpenCode's session list. `turns`: how many
+    // of the source's turns it holds already (imported as its history), or null when it starts empty and
+    // gets the history with the person's first message. Called again for the same session (re-imported
+    // with more turns), it moves the count on.
+    adopt(key, session, { turns = null, stamp = null } = {}) {
+      const meta = metas.get(key) ?? [...metas.values()].find((entry) => entry.session === key)
+      if (!meta) return null
+      meta.native = { session, at: new Date(now()).toISOString(), turns, stamp }
+      const fork = meta.forks.find((entry) => entry.session === session)
+      if (fork) fork.turns = turns
+      else meta.forks.push({ session, turns, native: true })
+      touch(meta)
+      save()
+      return meta.native
+    },
+    dismiss(key) {
+      const meta = metas.get(key)
+      if (!meta) return
+      meta.native = { ...(meta.native ?? {}), dismissed: true }
+      touch(meta)
+      save()
+    },
+    // What goes before the person's message in a ghost session that continues a mirrored one: the brief and
+    // the history the first time, then the source's newer turns; null when there is nothing new.
+    async pending(session) {
+      const meta = [...metas.values()].find((entry) => entry.forks.some((fork) => fork.session === session))
+      if (!meta) return null
+      const fork = meta.forks.find((entry) => entry.session === session)
+      const kept = loadHistory(meta)
+      let text = null
+      if (fork.native && fork.turns != null && !fork.used) {
+        fork.used = true
+        await emit(meta, "mirror.continued", { session, turns: fork.turns, native: true })
+      }
+      if (fork.turns == null) {
+        const bundle = makeBundle({ source: kept.source, turns: kept.turns }, { company: meta.company })
+        bundle.brief = { ...bundle.brief, ...(kept.brief?.subagents ? { subagents: kept.brief.subagents, text: kept.brief.text } : {}) }
+        if (leftoverSecrets(bundle).length) throw Object.assign(new Error("not continued: a secret-shaped value is left"), { code: "secret_left" })
+        store.save(bundle)
+        text = toGhostText(bundle, "The person's message here follows.")
+        fork.bundle = bundle.id
+        fork.turns = kept.total
+        await emit(meta, "mirror.continued", { session, turns: fork.turns, bundle: bundle.id })
+      } else if (kept.total > fork.turns) {
+        const from = fork.turns < MIRROR_LIMITS.head ? fork.turns : Math.max(MIRROR_LIMITS.head, fork.turns - kept.dropped)
+        const fresher = kept.turns.slice(from)
+        text = catchUpText(meta, fresher, "The person's message here follows.")
+        fork.turns = kept.total
+        await emit(meta, "mirror.caught_up", { session, turns: fork.turns, brought: fresher.length })
+      }
+      touch(meta)
+      save()
+      return text
     },
     // The mirror a ghost session continues, if any.
     sourceOf(session) {

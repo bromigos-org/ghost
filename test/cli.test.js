@@ -121,9 +121,9 @@ describe("ghost setup", () => {
     try {
       const result = await run(["setup", "--gateway", url, "--no-key", "--no-doctor"], env)
       assert.equal(result.status, 0, result.stderr)
-      assert.match(result.stdout, /^Found 1 Claude Code session and 2 Codex sessions on this computer; ghost lists them with its own and keeps them current while it runs\.$/m)
+      assert.match(result.stdout, /^Found 1 Claude Code session and 2 Codex sessions \(and 3 subagent transcripts under them\) on this computer; ghost lists them with its own and keeps them current while it runs\.$/m)
       const moved = await run(["setup", "--gateway", url, "--no-key", "--no-doctor"], { ...env, CODEX_HOME: path.join(home, "nowhere") })
-      assert.match(moved.stdout, /^Found 1 Claude Code session on this computer/m, "CODEX_HOME is honoured")
+      assert.match(moved.stdout, /^Found 1 Claude Code session \(and 1 subagent transcript under them\) on this computer/m, "CODEX_HOME is honoured")
     } finally {
       server.open = false
     }

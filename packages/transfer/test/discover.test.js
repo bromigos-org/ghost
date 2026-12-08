@@ -73,7 +73,7 @@ test("CLAUDE_CONFIG_DIR and CODEX_HOME are where it looks when set", () => {
   const listed = createDiscovery({ env, home }).list()
   assert.deepEqual(listed.counts, { "claude-code": 2, codex: 3 })
   assert.ok(listed.sessions.every((row) => row.first.startsWith("moved ")))
-  assert.deepEqual(createDiscovery({ env: {}, home }).counts(), { "claude-code": 1, codex: 1 })
+  assert.deepEqual(createDiscovery({ env: {}, home }).counts(), { "claude-code": 1, codex: 1, subagents: { "claude-code": 1, codex: 1 } })
 })
 
 test("reads only session files, and only their head and tail; never a tool's settings or sign-ins", () => {

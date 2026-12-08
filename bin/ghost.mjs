@@ -18,7 +18,7 @@
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
 //   ghost import <file> --company <c>   a Claude Code or Codex session file kept outside their usual folders
 //                                       into ghost (or --to claude-code|codex); the ones in those folders ghost
-//                                       finds by itself and keeps current (/continue, `ghost ctl sessions.list`)
+//                                       finds by itself and keeps current (/sessions, `ghost ctl sessions.list`)
 //   ghost export <session> --company <c> --to claude-code|codex   a ghost session out, resumable there
 //   ghost bundles --company <c>         the company's saved session bundles
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
@@ -51,8 +51,9 @@
 //
 // Your other tools' sessions: while ghost runs (the TUI or `ghost serve`), the process holding the control
 // socket watches Claude Code's and Codex's session folders (CLAUDE_CONFIG_DIR, CODEX_HOME honoured) and
-// mirrors every session there: listed at once, kept current as more work happens in it, continued in ghost
-// as a linked fork. Each belongs to a company: ghost.json "companyFolders" ({ "~/work/acme": "acme" }),
+// mirrors every session there: listed at once, kept current as more work happens in it, the newest imported
+// into OpenCode's own session list with their history (adapters/opencode/lib/native.js) and continued there.
+// Subagent transcripts go under their session. Each belongs to a company: ghost.json "companyFolders" ({ "~/work/acme": "acme" }),
 // else GHOST_COMPANY, else ghost.json "company", else "personal" (packages/transfer/src/mirror.js).
 //
 // Control: while a session runs, ghost serves $XDG_RUNTIME_DIR/ghost-shift/control.sock (this user only):
@@ -177,8 +178,8 @@ export function userConfig(file = userConfigPath()) {
   const folders = config.companyFolders ?? {}
   if (typeof folders !== "object" || Array.isArray(folders) || Object.values(folders).some((name) => typeof name !== "string" || !COMPANY.test(name)))
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
-  if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0))))
-    throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories> }`)
+  if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
+    throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
   const mcpProblems = validateMcp(config.mcp)
   if (mcpProblems.length) throw new Error(`${file}: ${mcpProblems.join("; ")}`)
   const serverProblems = validateServers(config.servers)
@@ -360,8 +361,8 @@ async function setupCommand(args) {
 }
 
 // How many Claude Code and Codex sessions this computer has, which ghost lists and keeps current by itself
-// (packages/transfer/src/discover.js: file names only, and the first 8 KB of Codex's, to leave out its
-// subagent threads).
+// (packages/transfer/src/discover.js: file names only, and the first 8 KB of Codex's, to tell its subagent
+// threads, which are counted under their session).
 function sessionsFound() {
   try {
     return foundLine(createDiscovery().counts())
@@ -501,7 +502,7 @@ async function runHost(argv, { session = true } = {}) {
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(lists), OPENCODE_DB: path.join(ROOT, "ghost.db") }
+  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(lists), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"

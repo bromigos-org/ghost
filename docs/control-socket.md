@@ -59,9 +59,9 @@ ghost mirrors the Claude Code and Codex sessions on this computer by itself
 
 | Event | Data |
 |---|---|
-| `session.started` | `folder`, `title` (the first line typed, secrets masked), `engine.name` (`claude-code` or `codex`), `mirror` (`from`, `ref`, `company`, `updated`, `turns`) |
-| `mirror.updated` | more work happened there: `from`, `updated` (its last activity), `turns`, `added`, `rewritten` (read again from the top), `company` (moved by a mapping), `behind` (`session`, `added`, `note`, when it was continued and has moved on) |
-| `mirror.continued` | continued in ghost: `session`, `turns`, `bundle` |
+| `session.started` | `folder`, `title` (the first line typed, secrets masked), `engine.name` (`claude-code` or `codex`), `mirror` (`from`, `ref`, `company`, `updated`, `turns`, `subagents`: how many subagent transcripts it has; `orphan` for a Codex subagent thread whose session is not here) |
+| `mirror.updated` | more work happened there: `from`, `updated` (its last activity), `turns`, `subagents`, `added`, `rewritten` (read again from the top), `company` (moved by a mapping), `behind` (`session`, `added`, `note`, when it was continued and has moved on) |
+| `mirror.continued` | continued in ghost: `session`, `turns`, and `bundle` (a separate ghost session from its brief) or `native: true` (written in, in OpenCode's list) |
 | `mirror.caught_up` | its newer turns handed to that ghost session: `session`, `turns`, `brought` |
 
 At most one `mirror.updated` per session every 30 seconds while it keeps growing. A mirrored session's

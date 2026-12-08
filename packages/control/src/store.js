@@ -7,7 +7,7 @@ import path from "node:path"
 import { readEvents, readJsonl, sessionFileName } from "../../session/src/index.js"
 
 // Fold a session's events into its row for `sessions.list`. A Claude Code or Codex session ghost mirrors has
-// `mirror`: { from, ref, company, updated, turns, forks: [{ session, turns }], behind }.
+// `mirror`: { from, ref, company, updated, turns, subagents, forks: [{ session, turns }], behind }.
 export function foldSession(events) {
   const row = { session: events[0]?.session ?? null, state: "idle", last_seq: 0, updated: null, pending: { permissions: [], questions: [] } }
   const permissions = new Map()
@@ -21,7 +21,7 @@ export function foldSession(events) {
       if (row.mirror) row.mirror = { ...row.mirror, forks: [] }
     } else if (event.type === "state.changed") row.state = data.state
     else if (event.type === "mirror.updated" && row.mirror) {
-      row.mirror = { ...row.mirror, updated: data.updated ?? row.mirror.updated, turns: data.turns ?? null, ...(data.company ? { company: data.company } : {}), behind: data.behind ?? null }
+      row.mirror = { ...row.mirror, updated: data.updated ?? row.mirror.updated, turns: data.turns ?? null, ...(data.subagents !== undefined ? { subagents: data.subagents } : {}), ...(data.company ? { company: data.company } : {}), behind: data.behind ?? null }
     } else if (event.type === "mirror.continued" && row.mirror) row.mirror = { ...row.mirror, forks: [...row.mirror.forks, { session: data.session, turns: data.turns }], behind: null }
     else if (event.type === "mirror.caught_up" && row.mirror) row.mirror = { ...row.mirror, forks: row.mirror.forks.map((fork) => (fork.session === data.session ? { ...fork, turns: data.turns } : fork)), behind: null }
     else if (event.type === "permission.asked") permissions.set(data.request_id, { request_id: data.request_id, summary: data.summary, category: data.category, options: data.options })

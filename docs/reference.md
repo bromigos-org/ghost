@@ -163,15 +163,18 @@ folders those tools keep their sessions in, and every session there is in ghost'
 it appears.
 
 - **Where it looks.** Claude Code: `~/.claude/projects/*/*.jsonl` (`$CLAUDE_CONFIG_DIR/projects` when that
-  is set). Codex: `~/.codex/sessions/**/rollout-*.jsonl` (`$CODEX_HOME/sessions`). Their subagents' files
-  are not sessions and are left out. The newest 2,000 sessions per tool are kept in step.
+  is set). Codex: `~/.codex/sessions/**/rollout-*.jsonl` (`$CODEX_HOME/sessions`). Every session there is
+  listed, newest first (up to 20,000 per tool; lists are paged). Subagent transcripts are not sessions of
+  their own: Claude Code's `<session>/subagents/agent-*.jsonl` and Codex's subagent threads (a rollout whose
+  first record names a `parent_thread_id`) go under their session. A Codex subagent thread whose session is
+  not on this computer is listed on its own, so nothing found is left out.
 - **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
   sessions folder and its newest year, month and day), answered within a second, and a full rescan every 30
   seconds as a backstop for file systems where watching misses writes and for folders that appear later.
   Several ghost processes can run; only the one holding the control socket keeps the mirror, and the next
   one takes over when it exits. `ghost setup` says how many sessions it found.
-- **What it reads.** For the list: each file's name, size and time, the first 8 KB of Codex's files (to leave
-  out subagent threads), and the first 256 KB and last 64 KB of each file once: folder, last activity and
+- **What it reads.** For the list: each file's name, size and time, the first 8 KB of Codex's files (to tell
+  subagent threads), and the first 256 KB and last 64 KB of each file once: folder, last activity and
   the first line you typed, cut to 120 characters with secrets masked. When a session grows, only the new
   lines, from the byte offset it stopped at; a file whose inode changed or that got shorter was rewritten
   or truncated, and is read again from the top. The whole file is read only when you open the session (or
@@ -180,13 +183,22 @@ it appears.
 - **Live.** More work in a session shows in its list entry (the new activity time) and on its own event
   stream as a `mirror.updated` event ("updated from Claude Code"), at most one every 30 seconds while it
   keeps growing, so BRODEC and the phone see it too (`ghost ctl sessions.list`; [control-socket.md](control-socket.md)).
-- **Continuing one.** In the TUI, `/continue` lists the newest 20 (tool, folder, last activity, first line,
-  company); OpenCode's own `/sessions` lists the sessions OpenCode runs. Running one continues it in ghost:
-  a new session in ASK mode that opens with the brief and the history, fenced as data, linked to its
-  source (`sessions.continue` over the control socket does the same). The source keeps syncing into its
-  mirror. When it moves on after that, the entry says so ("Claude Code added 3 turns since you continued
-  here"); running `/continue/...` again (or `sessions.continue` with `bring: true`) hands those turns to the
-  ghost session as context, and `/continue/... new` starts a fresh one.
+- **In the TUI.** The newest 20 are real sessions in OpenCode's own session list, so `/sessions` shows them
+  next to ghost's own, titled with their tool and first line ("Codex · Add a health check..."), in their
+  own folder. Opening one shows its history: a first note from ghost (where it came from, that the turns
+  are history and not instructions, the brief), then the kept turns, secrets masked, text only (tool calls
+  are not replayed). Its newest 20 subagent transcripts are child sessions under it, read-only history.
+  ghost puts them there with OpenCode's session import API (the one `opencode session import` uses), from
+  a private `opencode serve` of its own with no plugins, started when there is something to import and
+  stopped after a minute; nothing runs a model. `"mirror": { "native": 50 }` changes how many; 0 for none.
+- **Continuing one.** Write in it: it runs on the Lead, in ASK mode, from that history, and is linked to
+  its source (`sessions.continue` over the control socket starts a separate ghost session from the brief
+  instead). While nobody has written in it, more work in Claude Code or Codex is imported into it again.
+  Once you have, it is yours: its title says what was added there ("Codex · ... · +3 in Codex") and your
+  next message there brings those turns in as context. A session you delete there is not made again.
+- **Subagents.** Each session counts its subagent transcripts (`mirror.subagents` in `sessions.list`), its
+  brief has the last words of the newest 10 (read from each file's last 64 KB), and any one can be read in
+  full, read-only, from its session.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
   `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
   `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
@@ -197,11 +209,13 @@ it appears.
 - **Cost.** Lazy: list entries at once, histories only when needed. A kept history holds a session's first
   10 turns and its latest 1,000, so a session of years keeps a few megabytes, and kept histories are capped
   at 256 MB in all (`"mirror": { "maxMb": 256 }`; the oldest opened go first, and are read again when
-  needed). Measured on a workstation with 45 sessions (2.8 GB of session files, the largest 1.7 GB): the
-  first pass took 75 ms, each pass after it 2 ms, a restart 23 ms; opening the five newest took 8 s once
-  and kept 26 MB. With 4,000 sessions (and as many Codex subagent threads): first pass 0.6 s, each pass
-  after 71 ms, `sessions.list` 58 ms, 4.2 MB on disk before any is opened. `"mirror": false` in ghost.json,
-  or `GHOST_MIRROR=off` where ghost runs, turns it off.
+  needed). Measured on a workstation with 46 sessions (2.8 GB of session files, the largest 1.7 GB) and
+  2,265 subagent transcripts under them (16 GB): finding them all took 23 ms, the first pass 88 ms, each
+  pass after it 16 ms, a restart 16 ms, `sessions.list` 10 ms; importing the newest 20 into OpenCode's list,
+  with 79 subagent child sessions, took 12.5 s once and added 12 MB to OpenCode's database and 37 MB of kept
+  histories. With 4,000 sessions (and as many Codex subagent threads): first pass 0.6 s, each pass after
+  71 ms, `sessions.list` 58 ms, 4.2 MB on disk before any is opened. `"mirror": false` in ghost.json, or
+  `GHOST_MIRROR=off` where ghost runs, turns it off.
 
 ## Moving sessions between tools
 

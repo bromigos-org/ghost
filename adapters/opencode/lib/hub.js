@@ -12,7 +12,8 @@ import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
-import { startMirror } from "./mirror.js"
+import { materialize, startMirror } from "./mirror.js"
+import { createImporter } from "./native.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
 export const VERSION = "0.2.0"
@@ -60,6 +61,8 @@ function createHub(options, { applySteer, tool, forget }) {
   // the process that holds the control socket.
   hub.mirror = null
   let mirrorWatch = null
+  let offMade = () => {}
+  let importer = null
   let engine = null
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
   hub.translator = createTranslator({
@@ -161,7 +164,20 @@ function createHub(options, { applySteer, tool, forget }) {
       controlStarted ??= startControl()
       await controlStarted
       // Watched once the control socket is settled: only the process holding it keeps the mirror.
-      if (hub.mirror && !mirrorWatch) mirrorWatch = hub.mirror.watch({ active: () => !control || control.isPrimary() })
+      if (hub.mirror && !mirrorWatch) {
+        const active = () => !control || control.isPrimary()
+        // The newest mirrored sessions in OpenCode's own session list, after each pass that changed something.
+        let making = Promise.resolve()
+        const native = options.mirror?.native
+        importer = native === 0 ? null : createImporter({ binary: process.env.GHOST_OPENCODE_BIN || process.execPath })
+        const make = () =>
+          (making = making
+            .then(() => (importer && active() && hub.ctx() ? materialize({ mirror: hub.mirror, engine: hub.engine(), importer, ...(Number.isInteger(native) ? { limit: native } : {}) }) : null))
+            .catch((error) => console.error(`ghost: listing Claude Code and Codex sessions in OpenCode: ${error.message}`)))
+        offMade = hub.mirror.onChange(make)
+        mirrorWatch = hub.mirror.watch({ active })
+        mirrorWatch.first.then(make)
+      }
       subscribe()
     }
     return async () => {
@@ -172,6 +188,8 @@ function createHub(options, { applySteer, tool, forget }) {
         subscription?.abort()
         hub.fallover?.close()
         hub.guard?.close()
+        offMade()
+        importer?.stop()
         await mirrorWatch?.stop()
         mirrorWatch = null
         hub.mirror = null

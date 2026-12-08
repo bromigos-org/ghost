@@ -105,7 +105,7 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
         again: params.again === true,
         startSession: ({ folder: where, text, title }) => engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny" }),
       })
-      if (opened.already) return { session: opened.already.session, continued: false, behind: opened.behind }
+      if (opened.already) return { session: opened.already.session, continued: false, behind: opened.behind, ...(opened.already.native ? { native: true, delivered: opened.already.turns != null } : {}) }
       return { session: opened.session, continued: true, mode: "ask", bundle: opened.bundle }
     },
 

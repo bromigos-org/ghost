@@ -30,13 +30,13 @@ export function codexFixture(dir) {
 // `codex` are how many of each, the newest first a minute apart. Each tool's own subagent files sit beside
 // them (they are not sessions to list), and so do a settings file and a sign-in file that discovery must
 // never open. `firstLine(tool, i)` is the first thing the person typed in each.
-export function sessionHome(home, { claude = 1, codex = 1, claudeDir = path.join(home, ".claude"), codexHome = path.join(home, ".codex"), firstLine = (tool, i) => `${tool} task ${i}`, start = Date.parse("2026-12-06T18:00:00.000Z") } = {}) {
+export function sessionHome(home, { claude = 1, codex = 1, claudeDir = path.join(home, ".claude"), codexHome = path.join(home, ".codex"), firstLine = (tool, i) => `${tool} task ${i}`, cwdOf = (tool, i) => (tool === "codex" ? `/work/app-${i}` : `/work/site-${i}`), start = Date.parse("2026-12-06T18:00:00.000Z") } = {}) {
   const files = { claude: [], codex: [] }
   const hex = (n) => n.toString(16).padStart(12, "0")
   const at = (i) => new Date(start - i * 60_000)
   for (let i = 0; i < claude; i++) {
     const id = `6f0c0000-0000-4000-8000-${hex(i + 1)}`
-    const cwd = `/work/site-${i}`
+    const cwd = cwdOf("claude-code", i)
     const base = { sessionId: id, cwd, version: "2.1.0", isSidechain: false, userType: "external" }
     const file = jsonl(path.join(claudeDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${id}.jsonl`), [
       { type: "summary", summary: "Footer fixes", leafUuid: "u1" },
@@ -45,7 +45,10 @@ export function sessionHome(home, { claude = 1, codex = 1, claudeDir = path.join
       { ...base, type: "user", uuid: "u1", parentUuid: "c1", timestamp: at(i + 1).toISOString(), message: { role: "user", content: firstLine("claude-code", i) } },
       { ...base, type: "assistant", uuid: "a1", parentUuid: "u1", timestamp: at(i).toISOString(), message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Done." }] } },
     ])
-    jsonl(path.join(claudeDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), id, "subagents", "agent-a1b2c3.jsonl"), [{ ...base, isSidechain: true, type: "user", message: { role: "user", content: "SUBAGENT" } }])
+    jsonl(path.join(claudeDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), id, "subagents", "agent-a1b2c3.jsonl"), [
+      { ...base, isSidechain: true, type: "user", message: { role: "user", content: "SUBAGENT" } },
+      { ...base, isSidechain: true, type: "assistant", timestamp: at(i).toISOString(), message: { role: "assistant", content: [{ type: "text", text: `Found 3 broken links in site ${i}.` }] } },
+    ])
     fs.utimesSync(file, at(i), at(i))
     files.claude.push(file)
   }
@@ -55,7 +58,7 @@ export function sessionHome(home, { claude = 1, codex = 1, claudeDir = path.join
     const dir = path.join(codexHome, "sessions", when.slice(0, 4), when.slice(5, 7), when.slice(8, 10))
     const item = (payload, ts = when) => ({ timestamp: ts, type: "response_item", payload })
     const file = jsonl(path.join(dir, `rollout-${when.slice(0, 19).replace(/:/g, "-")}-${id}.jsonl`), [
-      { timestamp: at(i + 1).toISOString(), type: "session_meta", payload: { id, timestamp: at(i + 1).toISOString(), cwd: `/work/app-${i}`, cli_version: "0.174.0", originator: "codex_cli_rs", source: "cli", base_instructions: { text: "You are Codex." } } },
+      { timestamp: at(i + 1).toISOString(), type: "session_meta", payload: { id, timestamp: at(i + 1).toISOString(), cwd: cwdOf("codex", i), cli_version: "0.174.0", originator: "codex_cli_rs", source: "cli", base_instructions: { text: "You are Codex." } } },
       item({ type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions for /work/app\n\nBe brief." }] }, at(i + 1).toISOString()),
       item({ type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>cwd /work/app</environment_context>" }] }, at(i + 1).toISOString()),
       item({ type: "message", role: "user", content: [{ type: "input_text", text: firstLine("codex", i) }] }, at(i + 1).toISOString()),
@@ -64,8 +67,9 @@ export function sessionHome(home, { claude = 1, codex = 1, claudeDir = path.join
     // A subagent thread Codex started for that session: not a session of its own.
     const child = `0193f0a0-0000-7000-9000-${hex(i + 1)}`
     jsonl(path.join(dir, `rollout-${when.slice(0, 19).replace(/:/g, "-")}-${child}.jsonl`), [
-      { timestamp: when, type: "session_meta", payload: { id: child, parent_thread_id: id, timestamp: when, cwd: `/work/app-${i}`, source: { subagent: { thread_spawn: { parent_thread_id: id, depth: 1 } } } } },
+      { timestamp: when, type: "session_meta", payload: { id: child, parent_thread_id: id, timestamp: when, cwd: cwdOf("codex", i), source: { subagent: { thread_spawn: { parent_thread_id: id, depth: 1 } } } } },
       item({ type: "message", role: "user", content: [{ type: "input_text", text: "SUBAGENT" }] }),
+      item({ type: "message", role: "assistant", content: [{ type: "output_text", text: `Checked the tests of app ${i}: all pass.` }] }),
     ])
     fs.utimesSync(file, at(i), at(i))
     files.codex.push(file)

@@ -6,7 +6,7 @@
 //   Lead:   a message addressed to @scout -> calls `delegate` for the Scout; after the tool result -> waits;
 //           once the Scout's answer arrives -> "LEAD-DONE".
 //   Lead:   a message addressed to @builder -> delegates to the Builder; its answer -> "LEAD-BUILT".
-//   Lead:   a session imported from Codex (its brief) -> "IMPORT-CONTINUED: ...".
+//   Lead:   a session imported from Codex (its brief, or its history in OpenCode) -> "IMPORT-CONTINUED: ...".
 //   Scout:  answers "SCOUT-ANSWER: ...".
 //   Scout, "MCP-PROBE": calls `proj_wipe` (an MCP tool not listed read-only), then `probe_search` (listed),
 //           then answers "MCP-DONE tools=<the MCP tools it was offered>".
@@ -99,7 +99,7 @@ export function script(body) {
       if (convo.some((m) => m.role === "tool")) return { text: "Waiting for the three jobs." }
       return { tools: FANOUT.map((entry) => ({ name: "delegate", args: fanoutBrief(entry) })) }
     }
-    if (all.includes("Brief for a session moved from Codex")) return { text: "IMPORT-CONTINUED: the health check is in PR 42; wiring the probe is next." }
+    if (all.includes("Brief for a session moved from Codex") || all.includes("Imported by ghost from Codex")) return { text: "IMPORT-CONTINUED: the health check is in PR 42; wiring the probe is next." }
     if (all.includes("BUILDER-DONE")) return { text: "LEAD-BUILT" }
     if (all.includes("SCOUT-ANSWER")) return { text: "LEAD-DONE" }
     if (last?.role === "tool") return { text: "Waiting for the Scout." }

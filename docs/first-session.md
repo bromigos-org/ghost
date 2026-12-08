@@ -318,10 +318,10 @@ PASS  a claim that the tests pass with no test run is caught, the tests run, and
 The plugin's `guard` option sets the thresholds; `guard: false` turns it off.
 
 **Your Claude Code and Codex sessions are already here.** ghost finds them by itself and keeps them
-current while it runs: `ghost setup` says how many it found, `/continue` in the TUI lists the newest with
-their folder, last activity and first line, and running one continues it in ghost in ASK mode, from a
-written brief. When you work on in Claude Code or Codex afterwards, the entry says how many turns were
-added there and running it again brings them in. Which company each belongs to comes from ghost.json
+current while it runs: `ghost setup` says how many it found, and the newest are in the TUI's `/sessions`
+next to ghost's own, with their history and their subagents under them. Write in one to continue it in
+ghost, in ASK mode. When you work on in Claude Code or Codex afterwards, its title says how many turns were
+added there and your next message brings them in. Which company each belongs to comes from ghost.json
 (`"companyFolders"`, else `"company"`) or `GHOST_COMPANY`; with none, a `personal` bucket. Details:
 [reference.md](reference.md#your-claude-code-and-codex-sessions).
 

@@ -99,12 +99,13 @@ function history(tool, seed = []) {
 // Claude Code: ~/.claude/projects/<folder>/<session>.jsonl, one record per line; the conversation is the
 // "user" and "assistant" records' `message` (Anthropic Messages shape). Side chains (its own subagents),
 // thinking blocks, and its own notes and slash-command wrappers are left out.
-export function claudeCodeReader({ seed = [], meta: known = {} } = {}) {
+// `sidechain: true` reads a subagent's own transcript, whose records are all side-chain ones.
+export function claudeCodeReader({ seed = [], meta: known = {}, sidechain = false } = {}) {
   const h = history("claude-code", seed)
   let meta = { ...known }
   return {
     push(record) {
-      if ((record.type !== "user" && record.type !== "assistant") || record.isSidechain) return
+      if ((record.type !== "user" && record.type !== "assistant") || (record.isSidechain && !sidechain)) return
       // Claude Code's own notes (isMeta) and its slash-command wrappers are not the person's words.
       if (record.isMeta || (record.type === "user" && typeof record.message?.content === "string" && /^\s*<(command-name|command-message|local-command-stdout|local-command-stderr)>/.test(record.message.content))) return
       meta = { id: meta.id ?? record.sessionId, cwd: record.cwd ?? meta.cwd, version: record.version ?? meta.version, started: meta.started ?? record.timestamp ?? null, model: record.message?.model ?? meta.model }

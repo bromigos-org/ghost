@@ -57,8 +57,8 @@ export const EVENT_TYPES = [
   "handoff.made", // { to, request?, bundle? }
   "ticket.filed", // { result: created | present | refused | failed, company, project, ref, url, title, ready, why }
   // A Claude Code or Codex session ghost mirrors (packages/transfer/src/mirror.js) has a stream of its own:
-  // session.started carries `mirror: { from, ref, company, updated, turns }`, then these.
-  "mirror.updated", // { from, updated, turns, added, rewritten?, company?, behind?: { session, added, note } }: more work happened there
+  // session.started carries `mirror: { from, ref, company, updated, turns, subagents }`, then these.
+  "mirror.updated", // { from, updated, turns, subagents, added, rewritten?, company?, behind?: { session, added, note } }: more work happened there
   "mirror.continued", // { session, turns, bundle }: continued in ghost as that session
   "mirror.caught_up", // { session, turns, brought }: the source's newer turns handed to that ghost session
 ]
