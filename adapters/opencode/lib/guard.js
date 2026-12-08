@@ -10,9 +10,10 @@
 // it escalates.
 
 import { createGuard, guardMessage } from "../../../packages/guard/src/index.js"
-import { getJob, isLab, parseRung, resolve } from "../../../packages/jobs/src/index.js"
+import { getJob, isLab, parseRung, qualify, resolve } from "../../../packages/jobs/src/index.js"
+import { serverMap } from "./servers.js"
 
-export function createGuardRunner({ ctx, provider, log, translator, fallover = null, available = () => null, engines = () => new Set(), models = {}, options = {} }) {
+export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {} }) {
   const guard = createGuard(options)
   const queue = []
   let draining = null
@@ -27,17 +28,17 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     if (!action.job) return null
     let chain
     try {
-      chain = resolve(action.job, { lane: action.lane ?? undefined, available: available(), engines: engines(), chains: fallover?.settings?.chains ?? {}, models }).chain
+      chain = resolve(action.job, { lane: action.lane ?? undefined, available: available(), engines: engines(), chains: fallover?.settings?.chains ?? {}, models, servers: servers.names }).chain
     } catch {
       return null
     }
     const exclude = new Map(
       chain
-        .filter((rung) => isLab(rung) || rung === action.model || parseRung(rung, models).model === action.model || fallover?.book.isOut(fallover.book.planOf(rung)))
+        .filter((rung) => isLab(rung) || rung === action.model || parseRung(rung, models, servers.names).model === action.model || fallover?.book.isOut(fallover.book.planOf(rung)) || fallover?.book.isDown(fallover.book.serverOf(rung)))
         .map((rung) => [rung, "not stronger"]),
     )
-    const pick = resolve(action.job, { lane: action.lane ?? undefined, available: available(), engines: engines(), chains: fallover?.settings?.chains ?? {}, models, exclude })
-    return pick.unavailable ? null : pick.model
+    const pick = resolve(action.job, { lane: action.lane ?? undefined, available: available(), engines: engines(), chains: fallover?.settings?.chains ?? {}, models, servers: servers.names, exclude })
+    return pick.unavailable ? null : qualify(pick.server, pick.model)
   }
 
   async function act(session, action) {
@@ -52,7 +53,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, action: step, to }, { actor: "ghost" })
     if (step === "redirect") return say(session, guardMessage(action))
     if (step === "escalate") {
-      await ctx().session.switchModel({ sessionID: session, model: { providerID: provider, id: to } })
+      await ctx().session.switchModel({ sessionID: session, model: servers.refOf(to) })
       await log.emit(session, "model.switched", { job: action.job, lane: action.lane ?? null, from: action.model, to, reason: "stuck", plan: null, provider: null, status: null, resets_at: null, skipped: [] }, { actor: "engine" })
       return say(session, `${guardMessage(action)} This session now runs on ${to}, a stronger model.`)
     }

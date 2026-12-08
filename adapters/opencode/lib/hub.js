@@ -10,6 +10,7 @@ import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
+import { serverMap } from "./servers.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
 export const VERSION = "0.2.0"
@@ -28,17 +29,25 @@ const ENDED = ["session.execution.succeeded", "session.execution.failed", "sessi
 function createHub(options, { applySteer, tool, forget }) {
   const instances = [] // { ctx, live: () => Map }
   const provider = options.provider ?? "lab"
+  const servers = serverMap(options, provider)
+  const serverListeners = new Set()
   const log = createEventLog({ sinks: [...(options.events ? [jsonlSink(options.events)] : []), ...(options.sinks ?? [])] })
   let control = null
   let subscription = null
   const hub = {
     log,
     provider,
+    servers,
     tool,
+    // Called when a named server goes down or answers again, so each instance can re-pick its agents' models.
+    onServers(listener) {
+      serverListeners.add(listener)
+      return () => serverListeners.delete(listener)
+    },
     ctx: () => instances[0]?.ctx,
     live: () => instances[0]?.live() ?? new Map(),
     ctxFor: (folder) => (instances.find((instance) => folder && instance.ctx.location?.directory === folder) ?? instances[0]).ctx,
-    applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log }),
+    applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers }),
     engineSocket: () => control?.engineSocket ?? null,
     async ownedElsewhere(session) {
       const socket = options.events ? sessionInfo(options.events, session)?.engine?.socket : null
@@ -66,11 +75,16 @@ function createHub(options, { applySteer, tool, forget }) {
         provider,
         log,
         translator: hub.translator,
-        liveModel: (agent) => hub.live().get(agent)?.model ?? null,
+        liveModel: (agent) => servers.idOfRow(hub.live().get(agent)),
         available: () => instances[0]?.routes?.() ?? null,
         engines: () => new Set(options.engines ?? []),
         models: options.models ?? {},
         options: typeof options.fallover === "object" ? options.fallover : {},
+        servers,
+        down: Array.isArray(options.serversDown) ? options.serversDown : [],
+        onServers: (change) => {
+          for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})
+        },
       })
     : null
   // The loop guard and claim checks (lib/guard.js); on unless `guard: false`.
@@ -83,6 +97,7 @@ function createHub(options, { applySteer, tool, forget }) {
           log,
           translator: hub.translator,
           fallover: hub.fallover,
+          servers,
           available: () => instances[0]?.routes?.() ?? null,
           engines: () => new Set(options.engines ?? []),
           models: options.models ?? {},

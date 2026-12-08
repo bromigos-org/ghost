@@ -1,0 +1,97 @@
+{
+  "update": "disable",
+  "share": "disabled",
+  "experimental": {
+    "todo": true
+  },
+  "plugins": [
+    {
+      "package": "<HARNESS>/adapters/opencode",
+      "options": {
+        "provider": "lab",
+        "events": "<HOME>/xdg_state_home/ghost-shift/sessions",
+        "models": {
+          "local": "qwen3:8b",
+          "local-coder": "qwen3:8b",
+          "chatgpt-main": "gpt-6.2-sol"
+        },
+        "fallover": {
+          "chains": {
+            "builder:quick": [
+              "local-coder",
+              "local"
+            ]
+          },
+          "holdMs": 1000
+        },
+        "guard": {
+          "escalate": false
+        },
+        "delegation": {
+          "maxChildren": 2,
+          "worktrees": false
+        },
+        "available": [
+          "gpt-6.2-sol",
+          "qwen3:8b"
+        ]
+      }
+    },
+    {
+      "package": "<HARNESS>/opencode-layer",
+      "options": {}
+    }
+  ],
+  "mcp": {
+    "servers": {
+      "docs": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp"
+      }
+    }
+  },
+  "model": "lab/gpt-6.2-sol",
+  "providers": {
+    "lab": {
+      "name": "ghost gateway",
+      "settings": {
+        "baseURL": "<LIVE>",
+        "apiKey": "{env:GHOST_GATEWAY_KEY}"
+      },
+      "models": {
+        "gpt-6.2-sol": {
+          "name": "gpt-6.2-sol",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "qwen3:8b": {
+          "name": "qwen3:8b",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}

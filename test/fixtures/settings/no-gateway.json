@@ -1,0 +1,21 @@
+{
+  "update": "disable",
+  "share": "disabled",
+  "experimental": {
+    "todo": true
+  },
+  "plugins": [
+    {
+      "package": "<HARNESS>/adapters/opencode",
+      "options": {
+        "provider": "lab",
+        "events": "<HOME>/xdg_state_home/ghost-shift/sessions",
+        "models": {}
+      }
+    },
+    {
+      "package": "<HARNESS>/opencode-layer",
+      "options": {}
+    }
+  ]
+}

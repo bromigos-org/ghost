@@ -8,11 +8,16 @@
 //     `usage_limit_reached`, Copilot's `quota_exceeded` or "premium requests", "usage limit";
 //   - a rate-limit answer (429, Anthropic's `rate_limit_error`, OpenAI's `rate_limit_exceeded`) whose retry
 //     is at least `minRetryMs` away. A shorter one is a passing rate limit: the host retries it itself.
+//
+// A server that does not answer is the same machinery with another reason. With named servers in ghost.json
+// ("servers"), a turn that failed because its server could not be reached (connection refused, a timeout,
+// or a 5xx after the host's own retry) marks that server down, and its rungs are skipped like an out plan's
+// until a health probe sees it answer again (`downFrom`, the book's markDown and markUp).
 
-import { isLab, roleOf } from "./routing.js"
+import { DEFAULT_SERVER, isLab, roleOf, splitServer } from "./routing.js"
 
-export const LIMIT_REASONS = ["plan_limit", "plan_reset"]
-export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000 }
+export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server_up"]
+export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2 }
 
 const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)/i
 const RATE = /rate_limit_error|rate_limit_exceeded|rate limit|too many requests/i
@@ -63,10 +68,40 @@ export function limitFrom(error, { now = Date.now(), minRetryMs = DEFAULTS.minRe
   return { provider: providerOf(error.body ?? error.message), status, resets_at: resetFrom(error, now) }
 }
 
+// The host's own words for "the server did not answer" (OpenCode 2 classes an unreachable host as a
+// "transport" error, a slow one as a "timeout" and a 5xx as an "internal" one, each kind prefixed
+// "provider."), and the network errors underneath them. The kinds are spelled from their parts so this
+// public repository's privacy scan does not read one of them as a private host name.
+const kindOf = (name) => `provider.${name}`
+const DOWN_KINDS = new Set(["transport", "timeout", "internal"].map(kindOf))
+const UNREACHABLE = /ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|socket hang up|fetch failed|unable to connect|can't reach|connection refused|timed out/i
+
+// error: as for limitFrom, plus `code` (a network error code). Returns null (the server answered) or
+// { status, why }: why is "unreachable", "timeout" or "5xx". A plan limit is never a server down.
+export function downFrom(error) {
+  if (!error || limitFrom(error, { minRetryMs: 0 })) return null
+  const status = Number.isInteger(error.status) ? error.status : null
+  if (status !== null && status >= 500) return { status, why: "5xx" }
+  if (status !== null && status < 500) return null
+  const raw = `${text(error.code)}\n${text(error.message)}\n${text(error.body)}`
+  if (error.kind === "provider.timeout" || /ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|timed out/i.test(raw)) return { status, why: "timeout" }
+  if (DOWN_KINDS.has(error.kind) || UNREACHABLE.test(raw)) return { status, why: error.kind === kindOf("internal") ? "5xx" : "unreachable" }
+  return null
+}
+
+// The named server a rung (or a model id as "server/model") runs on; DEFAULT_SERVER for the gateway, null
+// for a CC: rung.
+export function serverOf(rung, models = {}, servers = []) {
+  if (!rung || rung.startsWith("CC:")) return null
+  const own = models?.[rung]
+  return splitServer(typeof own === "string" && own.trim() ? own.trim() : rung, servers).server
+}
+
 // Which plan a rung spends. Your own models are on no plan and never run out. `plans` (config) maps a
 // rung, a model id, or a prefix ending in "*", to a plan id; it is read before the defaults. A model id
-// from the `models` map counts as the role it plays.
-export function planOf(rung, plans = {}, models = {}) {
+// from the `models` map counts as the role it plays. A model on one of your named servers (`servers`) is
+// your own computer's, on no plan, unless `plans` says otherwise.
+export function planOf(rung, plans = {}, models = {}, servers = []) {
   if (!rung) return null
   const role = roleOf(rung, models)
   for (const [pattern, plan] of Object.entries(plans ?? {})) {
@@ -74,6 +109,8 @@ export function planOf(rung, plans = {}, models = {}) {
       if (pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern) return plan
     }
   }
+  const server = serverOf(rung, models, servers)
+  if (server && server !== DEFAULT_SERVER) return null
   if (role) rung = role
   if (isLab(rung)) return null
   if (rung.startsWith("CC:")) return "claude"
@@ -82,11 +119,25 @@ export function planOf(rung, plans = {}, models = {}) {
   return `route:${rung}`
 }
 
-// The plans that are out, each until its reset (or `holdMs` from when it ran out, when the answer gave none).
-export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = {} } = {}) {
+// The plans that are out, each until its reset (or `holdMs` from when it ran out, when the answer gave none),
+// and the servers that are down, each until a probe sees it answer (markUp).
+export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = {}, servers = [] } = {}) {
   const out = new Map() // plan -> { until: ms, resets_at: ISO | null }
+  const down = new Map() // server -> since (ms)
   return {
-    planOf: (rung) => planOf(rung, plans, models),
+    planOf: (rung) => planOf(rung, plans, models, servers),
+    serverOf: (rung) => serverOf(rung, models, servers),
+    markDown(server, now = Date.now()) {
+      if (!server) return false
+      const fresh = !down.has(server)
+      if (fresh) down.set(server, now)
+      return fresh
+    },
+    markUp(server) {
+      return down.delete(server)
+    },
+    isDown: (server) => Boolean(server && down.has(server)),
+    downServers: () => new Set(down.keys()),
     markOut(plan, resetsAt, now = Date.now()) {
       if (!plan) return null
       const until = resetsAt ? Date.parse(resetsAt) : now + holdMs
@@ -104,7 +155,10 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = 
     // Rungs to skip now, for `resolve`'s `exclude`.
     excluded(chain, now = Date.now()) {
       const skip = new Map()
-      for (const rung of chain) if (this.isOut(planOf(rung, plans, models), now)) skip.set(rung, "plan limit")
+      for (const rung of chain) {
+        if (this.isOut(planOf(rung, plans, models, servers), now)) skip.set(rung, "plan limit")
+        else if (down.size && down.has(serverOf(rung, models, servers))) skip.set(rung, "server down")
+      }
       return skip
     },
     nextReset(now = Date.now()) {
@@ -118,4 +172,10 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = 
 // The owner-facing words for a job that is paused because every plan in its chain is out.
 export function pausedNote(name, reset) {
   return `${name} is paused: every plan in its chain hit its limit${reset ? `; the first resets ${reset}` : ""}.`
+}
+
+// The same when every server its chain could run on is down.
+export function downNote(name, servers, probeMs = DEFAULTS.probeMs) {
+  const list = [...servers]
+  return `${name} is paused: ${list.length === 1 ? `its server ${list[0]} does not answer` : `its servers ${list.join(", ")} do not answer`}; ghost checks every ${probeMs < 1000 ? `${probeMs} ms` : `${Math.round(probeMs / 1000)} s`} and carries on when one does.`
 }

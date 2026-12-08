@@ -20,12 +20,14 @@ import {
   fromAgentId,
   getJob,
   parseMentions,
+  qualify,
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
 import { DELEGATE_INPUT, renderBrief, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { hubFor } from "./lib/hub.js"
+import { serverMap } from "./lib/servers.js"
 import { permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
@@ -54,16 +56,23 @@ export const TOOL = "delegate"
 //   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
 //              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
-export function liveRows(available, options = {}) {
-  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {} })
+//   servers:   named OpenAI-compatible servers besides the gateway, from ghost.json "servers":
+//              { "<name>": { provider, url, keyEnv } } (the gateway's own entry is "gateway", provider
+//              `provider`). A role mapped to "<name>/<model>" runs on that server's provider; a server that
+//              stops answering moves its sessions to another server (lib/fallover.js, reason server_down)
+//   serversDown: the servers that did not answer when ghost started; skipped until a probe sees them answer
+//   available: with servers, a model on a named server is listed as "<name>/<model>"
+export function liveRows(available, options = {}, down = null) {
+  const names = serverMap(options).names
+  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}) })
   return new Map(rows.filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
 }
 
-// The gateway routes this OpenCode's provider is configured with. Read after setup: OpenCode is still
-// loading plugins during setup, and asking for providers then waits on ourselves.
+// The models one OpenCode provider is configured with. Read after setup: OpenCode is still loading plugins
+// during setup, and asking for providers then waits on ourselves.
 // OpenCode 2.4 lists a provider's models through ctx.model.list, not on the provider; older builds put them
 // on the provider. Null until the provider is loaded.
-export async function configuredRoutes(ctx, provider) {
+async function providerModels(ctx, provider) {
   const info = await ctx.provider.get({ providerID: provider })
   const models = info?.models ?? info?.data?.models
   if (models) return new Set(models instanceof Map ? models.keys() : Array.isArray(models) ? models.map((m) => m.id ?? m) : Object.keys(models))
@@ -74,14 +83,26 @@ export async function configuredRoutes(ctx, provider) {
   return mine.length ? new Set(mine) : null
 }
 
-export function agentFor(row, provider, { mcp = {} } = {}) {
+// The routes this OpenCode is configured with: the gateway provider's model ids, and with named servers
+// (`servers`, lib/servers.js) each server's as "<name>/<model>". Null until a provider is loaded.
+export async function configuredRoutes(ctx, provider, servers = null) {
+  if (!servers?.on) return providerModels(ctx, provider)
+  const all = new Set()
+  for (const { server, provider: id } of servers.providers()) {
+    const found = await providerModels(ctx, id).catch(() => null)
+    for (const model of found ?? []) all.add(qualify(server, model))
+  }
+  return all.size ? all : null
+}
+
+export function agentFor(row, provider, { mcp = {}, servers = null } = {}) {
   const entry = getJob(row.job)
   return {
     id: agentId(row.job, row.lane),
     name: row.lane && row.lane !== "standard" ? `${entry.name} · ${row.lane}` : entry.name,
     description: `${entry.purpose} When: ${entry.when}`,
     mode: entry.primary ? "primary" : "subagent",
-    model: { providerID: provider, id: row.model },
+    model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
     system: systemPrompt(row.job, row.family, { lane: row.lane && row.lane !== "standard" ? row.lane : undefined }),
     permissions: permissionRules(entry.policy, { delegateTool: TOOL, mcp }),
   }
@@ -96,16 +117,26 @@ export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
   let routes = Array.isArray(options.available) ? new Set(options.available) : null
-  let live = liveRows(routes, options)
   const registrations = []
   const hub = hubFor(options, { applySteer, tool: TOOL })
+  const servers = hub.servers
+  // Servers that are down now (at start, or since) are skipped for the agents' own picks too.
+  const down = () => hub.fallover?.book.downServers() ?? new Set()
+  let live = liveRows(routes, options, down())
   const log = hub.log
   const detach = await hub.attach({ ctx, live: () => live, routes: () => routes })
+  // A server went down or answers again: re-pick each agent's model, then reload the agent list.
+  const offServers = servers.on
+    ? hub.onServers(async () => {
+        live = liveRows(routes, options, down())
+        await ctx.agent.reload()
+      })
+    : () => {}
 
   registrations.push(
     await ctx.agent.transform((editor) => {
       for (const row of live.values()) {
-        const agent = agentFor(row, provider, { mcp: options.mcpReadOnly ?? {} })
+        const agent = agentFor(row, provider, { mcp: options.mcpReadOnly ?? {}, servers })
         editor.update(agent.id, (target) => {
           target.name = agent.name
           target.description = agent.description
@@ -127,7 +158,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (scout, researcher, planner, builder, tester, reviewer, ...). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once; the rest wait in line), and a job that writes code works in a git worktree of its own.",
         input: DELEGATE_INPUT,
         options: { codemode: false },
-        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false }),
+        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers }),
       })
       // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
       if (options.tickets)
@@ -161,17 +192,18 @@ export async function setup(ctx) {
         let found = null
         for (let attempt = 0; attempt < 60 && !closed && !found; attempt++) {
           await new Promise((resolve) => setTimeout(resolve, attempt ? 500 : 0))
-          found = await configuredRoutes(ctx, provider).catch(() => null)
+          found = await configuredRoutes(ctx, provider, servers).catch(() => null)
         }
         if (closed || !found || found.size === 0) return
         routes = found
-        live = liveRows(routes, options)
+        live = liveRows(routes, options, down())
         await ctx.agent.reload()
       })().catch(() => {})
 
   return Object.assign(
     async () => {
       closed = true
+      offServers()
       await detach()
       for (const registration of registrations.splice(0)) await registration.dispose()
     },
@@ -181,18 +213,19 @@ export async function setup(ctx) {
 
 // An inbound steer (core/session's message) applied to a live session. The control socket's `steer`
 // method calls this; a later account sync will too.
-export async function applySteer(ctx, steer, { provider = "lab", log } = {}) {
+export async function applySteer(ctx, steer, { provider = "lab", log, servers = null } = {}) {
   const problems = validateSteer(steer)
   if (problems.length) throw new Error(`bad steer: ${problems.join("; ")}`)
   await log?.emit(steer.session, "steer.received", { steer }, { actor: steer.from === "remote" ? "remote" : "person" })
   if (steer.kind === "message") return ctx.session.prompt({ sessionID: steer.session, text: steer.text, delivery: "steer" })
   if (steer.kind === "stop") return ctx.session.interrupt({ sessionID: steer.session })
-  if (steer.kind === "model") return ctx.session.switchModel({ sessionID: steer.session, model: { providerID: provider, id: steer.model } })
+  // With named servers, "desk/qwen3:8b" is that server's model.
+  if (steer.kind === "model") return ctx.session.switchModel({ sessionID: steer.session, model: servers?.on ? servers.refOf(steer.model) : { providerID: provider, id: steer.model } })
 }
 
 export { STEER_SCHEMA }
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A job in a worktree of its own is not OpenCode's child (lib/relay.js), so its depth is in its metadata.
   const depth = caller?.parentID || caller?.metadata?.ghostShift?.depth ? 1 : 0
@@ -221,7 +254,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const where = tree?.directory ? { location: { directory: tree.directory } } : { parentID: context.sessionID }
     const child = await ctx.session.create({
       agent: key,
-      model: { providerID: provider, id: row.model },
+      model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
       title: `${entry.name}: ${input.goal}`.slice(0, 80),
       ...where,
       metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, caller: context.sessionID, model: row.model, ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },

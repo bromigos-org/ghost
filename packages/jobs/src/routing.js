@@ -3,16 +3,38 @@
 
 import { chainFor, getJob, JOBS, LAB_CODING, LAB_SHORT } from "./registry.js"
 
-// "CC:opus-5.5" -> a Claude Code child; anything else -> a gateway model: the id the `models` map gives
-// the role, or the role's own name when the map has none.
-export function parseRung(rung, models = {}) {
-  if (rung.startsWith("CC:")) return { rung, engine: "claude-code", model: rung.slice(3) }
+// The server a rung runs on when it names none: the gateway `ghost setup` keeps (OpenCode provider "lab").
+export const DEFAULT_SERVER = "gateway"
+
+// "desk/qwen3:8b" -> { server: "desk", model: "qwen3:8b" } when "desk" is one of `servers` (the names in
+// ghost.json "servers"); anything else is a model id on the default server, slashes and all, so a gateway
+// id such as "openai/gpt-5" or "Qwen/Qwen3-8B" is never taken for a server.
+export function splitServer(id, servers = []) {
+  const cut = typeof id === "string" ? id.indexOf("/") : -1
+  if (cut > 0 && servers?.length) {
+    const name = id.slice(0, cut)
+    if (name === DEFAULT_SERVER || servers.includes(name)) return { server: name, model: id.slice(cut + 1) }
+  }
+  return { server: DEFAULT_SERVER, model: id }
+}
+
+// The one name for a model on a server: the bare id on the default server, "server/id" on any other.
+export const qualify = (server, model) => (!server || server === DEFAULT_SERVER ? model : `${server}/${model}`)
+
+// "CC:opus-5.5" -> a Claude Code child; anything else -> a model on an OpenAI-compatible server: the id the
+// `models` map gives the role, or the role's own name when the map has none, on the server its
+// "server/" prefix names (`servers`: the named servers; none means everything is on the gateway).
+export function parseRung(rung, models = {}, servers = []) {
+  if (rung.startsWith("CC:")) return { rung, engine: "claude-code", model: rung.slice(3), server: null }
   const own = models?.[rung]
-  return { rung, engine: "gateway", model: typeof own === "string" && own.trim() ? own.trim() : rung }
+  const id = typeof own === "string" && own.trim() ? own.trim() : rung
+  const { server, model } = splitServer(id, servers)
+  return { rung, engine: "gateway", model, server }
 }
 
 // Whether the gateway serves a model. Ollama lists every model with its tag ("qwen3:8b", "hive:latest")
 // and answers a name without one as its ":latest", so "hive" counts as served when "hive:latest" is.
+// On a named server the id is "server/model" (`qualify`).
 export function served(model, available) {
   if (!available) return true
   return available.has(model) || (!model.includes(":") && available.has(`${model}:latest`))
@@ -43,13 +65,16 @@ export const isLab = (rung, models = {}) => {
 }
 
 // Pick the first rung this host can run now.
-//   available: Set of gateway route names that answer, or null when unknown (then every gateway rung counts)
+//   available: Set of gateway route names that answer, or null when unknown (then every gateway rung counts);
+//              a model on a named server is in it as "server/model"
+//   servers:   the named servers' names (ghost.json "servers"), for "server/model" rungs and map entries
+//   down:      Set of server names that do not answer now; their rungs are skipped
 //   engines:   Set of child engines this host can start, e.g. new Set(["claude-code"])
 //   chains:    config's own chains, by "job" or "job:lane", read before the registry's
 //   exclude:   Map of rung -> why to skip it now (a plan that ran out: plans.js)
 //   models:    the config's map of role -> your own model id
-// Returns { model, rung, engine, family, skipped: [{rung, why}], unavailable }.
-export function resolve(jobId, { lane, writerFamily, available = null, engines = new Set(), chains = {}, exclude = null, models = {} } = {}) {
+// Returns { model, server, rung, engine, family, skipped: [{rung, why}], unavailable }.
+export function resolve(jobId, { lane, writerFamily, available = null, engines = new Set(), chains = {}, exclude = null, models = {}, servers = [], down = null } = {}) {
   const entry = getJob(jobId)
   if (!entry) throw new Error(`unknown job: ${jobId}`)
   const chain = chainOf(jobId, { lane, writerFamily, chains })
@@ -59,10 +84,14 @@ export function resolve(jobId, { lane, writerFamily, available = null, engines =
       skipped.push({ rung, why: exclude.get(rung) })
       continue
     }
-    const parsed = parseRung(rung, models)
+    const parsed = parseRung(rung, models, servers)
     if (parsed.engine === "gateway") {
-      if (!served(parsed.model, available)) {
-        skipped.push({ rung, why: "route not served by the gateway" })
+      if (down?.has(parsed.server)) {
+        skipped.push({ rung, why: `server ${parsed.server} is down` })
+        continue
+      }
+      if (!served(qualify(parsed.server, parsed.model), available)) {
+        skipped.push({ rung, why: parsed.server === DEFAULT_SERVER ? "route not served by the gateway" : `not served by ${parsed.server}` })
         continue
       }
     } else if (!engines.has(parsed.engine)) {
@@ -72,7 +101,7 @@ export function resolve(jobId, { lane, writerFamily, available = null, engines =
     return { ...parsed, family: familyOf(rung), chain, skipped, unavailable: false }
   }
   // A strict job stops here. A non-strict one also stops: its chain already ends on its weakest rung.
-  return { rung: null, model: null, engine: null, family: null, chain, skipped, unavailable: true }
+  return { rung: null, model: null, server: null, engine: null, family: null, chain, skipped, unavailable: true }
 }
 
 // A job's chain: config's own for "job:lane" or "job" when it gives one, else the registry's.

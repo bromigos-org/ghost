@@ -9,6 +9,9 @@
 //   CA   NODE_EXTRA_CA_CERTS (read by Node itself), then ghost.json "gateway.ca"
 //
 // The key itself is never written into ghost.json or into OpenCode's settings, and never printed.
+//
+// A named server (ghost.json "servers", `ghost setup --server <name> --url <url>`) is kept the same way: its
+// URL and CA in ghost.json, its key in the keyring (under its URL) or in server-<name>.key beside ghost.json.
 
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -19,8 +22,8 @@ export const KEYRING = { service: "ghost", account: "gateway" }
 
 const trim = (url) => (url || "").trim().replace(/\/+$/, "")
 
-export function keyFilePath(configFile) {
-  return path.join(path.dirname(configFile), "gateway.key")
+export function keyFilePath(configFile, server = null) {
+  return path.join(path.dirname(configFile), server ? `server-${server}.key` : "gateway.key")
 }
 
 function hasCommand(name, env = process.env) {
@@ -32,13 +35,13 @@ export function defaultStore(env = process.env) {
   return hasCommand("secret-tool", env) ? "keyring" : "file"
 }
 
-function keyringRead(url, env) {
+export function keyringRead(url, env = process.env) {
   const result = spawnSync("secret-tool", ["lookup", "service", KEYRING.service, "account", KEYRING.account, "gateway", url], { encoding: "utf8", env, timeout: 15_000 })
   return result.status === 0 ? result.stdout.trim() : ""
 }
 
-function keyringWrite(url, key, env) {
-  const result = spawnSync("secret-tool", ["store", "--label", `ghost gateway key (${url})`, "service", KEYRING.service, "account", KEYRING.account, "gateway", url], { input: key, encoding: "utf8", env, timeout: 30_000 })
+function keyringWrite(url, key, env, label = "ghost gateway key") {
+  const result = spawnSync("secret-tool", ["store", "--label", `${label} (${url})`, "service", KEYRING.service, "account", KEYRING.account, "gateway", url], { input: key, encoding: "utf8", env, timeout: 30_000 })
   if (result.status !== 0) throw new Error(`the login keyring did not take the key (${(result.stderr || "").trim() || `secret-tool exit ${result.status}`}); try --store file`)
 }
 
@@ -63,7 +66,7 @@ export function resolveGateway({ config = {}, configFile, env = process.env } = 
     }
   }
   const ca = env.NODE_EXTRA_CA_CERTS || saved.ca || null
-  return { url, key, keyFrom, ca, missingKey: !key && savedUsed && saved.key ? saved.key : null }
+  return { url, key, keyFrom, ca, missingKey: !key && savedUsed && saved.key && saved.key !== "none" ? saved.key : null }
 }
 
 // Trust a private CA for this process's own requests (Node 22.19 / 24.5 and later). Child processes get
@@ -99,9 +102,12 @@ function writeAtomic(file, text, mode) {
 // `ghost setup`: check the gateway answers with this key, then keep the URL (and CA) in ghost.json and
 // the key in the keyring or a 0600 file. Nothing is saved when the gateway refuses the key or cannot be
 // reached. Returns { url, store, models }.
-export async function setup({ url, key, ca = null, store = null, configFile, readConfig, env = process.env }) {
+// With `server`, the same for one named server: kept under ghost.json "servers.<server>".
+export async function setup({ url, key, ca = null, store = null, configFile, readConfig, env = process.env, server = null }) {
   url = trim(url)
-  if (!/^https?:\/\/[^\s/]+/.test(url)) throw new Error(`--gateway needs an http(s) URL, such as https://gateway.example/v1 (got ${JSON.stringify(url)})`)
+  const flag = server ? "--url" : "--gateway"
+  const what = server ? `server ${server}` : "gateway"
+  if (!/^https?:\/\/[^\s/]+/.test(url)) throw new Error(`${flag} needs an http(s) URL, such as ${server ? "http://desk:11434/v1" : "https://gateway.example/v1"} (got ${JSON.stringify(url)})`)
   store = store || defaultStore(env)
   if (!["keyring", "file", "none"].includes(store)) throw new Error(`--store is keyring or file, not ${store}`)
   if (store === "none") key = ""
@@ -114,17 +120,18 @@ export async function setup({ url, key, ca = null, store = null, configFile, rea
   }
   const live = await listModels(url, key)
   if (!live.models) {
-    if (live.status === 401 || live.status === 403) throw new Error(`the gateway refused the key (HTTP ${live.status}); nothing was saved`)
-    throw new Error(`the gateway did not answer at ${url}/models (${live.error}); nothing was saved`)
+    if (live.status === 401 || live.status === 403) throw new Error(`the ${what} refused the key (HTTP ${live.status}); nothing was saved`)
+    throw new Error(`the ${what} did not answer at ${url}/models (${live.error}); nothing was saved`)
   }
-  if (store === "keyring") keyringWrite(url, key, env)
-  else if (store === "file") writeAtomic(keyFilePath(configFile), `${key}\n`, 0o600)
+  if (store === "keyring") keyringWrite(url, key, env, server ? `ghost server key: ${server}` : undefined)
+  else if (store === "file") writeAtomic(keyFilePath(configFile, server), `${key}\n`, 0o600)
   const config = readConfig()
-  const gateway = { url, key: store, ...(ca ? { ca } : {}) }
-  writeAtomic(configFile, `${JSON.stringify({ ...config, gateway }, null, 2)}\n`, 0o644)
+  const entry = { url, key: store, ...(ca ? { ca } : {}) }
+  const next = server ? { ...config, servers: { ...(config.servers ?? {}), [server]: entry } } : { ...config, gateway: entry }
+  writeAtomic(configFile, `${JSON.stringify(next, null, 2)}\n`, 0o644)
   if (store !== "file") {
     try {
-      fs.rmSync(keyFilePath(configFile), { force: true })
+      fs.rmSync(keyFilePath(configFile, server), { force: true })
     } catch {}
   }
   return { url, store, ca, models: live.models }

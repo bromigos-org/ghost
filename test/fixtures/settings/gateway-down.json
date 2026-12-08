@@ -1,0 +1,257 @@
+{
+  "update": "disable",
+  "share": "disabled",
+  "experimental": {
+    "todo": true
+  },
+  "plugins": [
+    {
+      "package": "<HARNESS>/adapters/opencode",
+      "options": {
+        "provider": "lab",
+        "events": "<HOME>/xdg_state_home/ghost-shift/sessions",
+        "models": {}
+      }
+    },
+    {
+      "package": "<HARNESS>/opencode-layer",
+      "options": {}
+    }
+  ],
+  "model": "lab/chatgpt-main",
+  "providers": {
+    "lab": {
+      "name": "ghost gateway",
+      "settings": {
+        "baseURL": "http://127.0.0.1:9/v1",
+        "apiKey": "{env:GHOST_GATEWAY_KEY}"
+      },
+      "models": {
+        "chatgpt-main": {
+          "name": "chatgpt-main",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "chatgpt-previous": {
+          "name": "chatgpt-previous",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "local": {
+          "name": "local",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-claude-deep": {
+          "name": "copilot-claude-deep",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "chatgpt-deep": {
+          "name": "chatgpt-deep",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-gpt-deep": {
+          "name": "copilot-gpt-deep",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-claude-alt": {
+          "name": "copilot-claude-alt",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "chatgpt-small": {
+          "name": "chatgpt-small",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-gpt-small": {
+          "name": "copilot-gpt-small",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-claude-small": {
+          "name": "copilot-claude-small",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "local-coder": {
+          "name": "local-coder",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-gpt-main": {
+          "name": "copilot-gpt-main",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-claude-main": {
+          "name": "copilot-claude-main",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "copilot-gemini": {
+          "name": "copilot-gemini",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}
