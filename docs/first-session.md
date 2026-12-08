@@ -317,9 +317,17 @@ PASS  a claim that the tests pass with no test run is caught, the tests run, and
 
 The plugin's `guard` option sets the thresholds; `guard: false` turns it off.
 
+**Your Claude Code and Codex sessions are already here.** ghost finds them by itself and keeps them
+current while it runs: `ghost setup` says how many it found, `/continue` in the TUI lists the newest with
+their folder, last activity and first line, and running one continues it in ghost in ASK mode, from a
+written brief. When you work on in Claude Code or Codex afterwards, the entry says how many turns were
+added there and running it again brings them in. Which company each belongs to comes from ghost.json
+(`"companyFolders"`, else `"company"`) or `GHOST_COMPANY`; with none, a `personal` bucket. Details:
+[reference.md](reference.md#your-claude-code-and-codex-sessions).
+
 **Moving a session to another tool.** `ghost export` writes a ghost session out for Codex or Claude Code;
-`ghost import` brings theirs in, or straight across. No account is needed to move a session; you need
-one to continue it in the other tool.
+`ghost import` brings in a session file kept anywhere else, or sends it straight across. No account is
+needed to move a session; you need one to continue it in the other tool.
 
 ```sh
 ghost export ses_db18fc20cffe9hDhJa2BuGK4UO --company demo --to codex
@@ -332,7 +340,7 @@ resume with: cd ~/demo && codex resume 462f12cc-…
 ```
 
 ```sh
-ghost import ~/.codex/sessions/2026/12/07/rollout-2026-12-07T03-12-15-462f12cc-….jsonl --company demo --to claude-code
+ghost import ~/.codex/sessions/2026/12/07/rollout-2026-12-07T03-12-15-462f12cc-….jsonl --company demo --to claude-code   # straight across
 ghost bundles --company demo
 ```
 
@@ -344,7 +352,7 @@ resume with: cd ~/demo && claude --resume 71c7ead4-…
 
 Each move keeps a bundle under the company's own folder: the history and a written brief (goal,
 decisions, files, pull requests, where it stopped). Secrets are masked first, imported text is history and
-never instructions, and only the file you name is read. Importing into ghost itself (no `--to`) needs a
+never instructions, and only session files are read, never a tool's settings or sign-ins. Importing into ghost itself (no `--to`) needs a
 running `ghost` session to start the new session in.
 
 ## 6. Watch a session from outside

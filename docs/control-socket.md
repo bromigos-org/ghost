@@ -30,7 +30,8 @@ Code: [`packages/control`](../packages/control) (protocol, socket, permission mo
 | Method | Params | Result |
 |---|---|---|
 | `hello` | | `protocol` (`ghost-shift.control/1`), `schema`, `steer`, `ghost`, `pid`, `engines` (name, version, `answers_questions`), `sessions` (count), `account` (null), `methods` |
-| `sessions.list` | | `sessions`: one row per session: `session`, `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `engine`, `state`, `last_seq`, `updated`, `pending` (`permissions`, `questions`) |
+| `sessions.list` | | `sessions`: one row per session: `session`, `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `engine`, `state`, `last_seq`, `updated`, `pending` (`permissions`, `questions`); a Claude Code or Codex session ghost mirrors also has `mirror` (`from`, `ref`, `company`, `updated`, `turns`, `forks`, `behind`), and a ghost session that continues one has `continues` |
+| `sessions.continue` | `session` (a mirrored session's id), `folder` (absolute; default its own), `again`, `bring` | continues it in ghost in ASK mode: `session`, `continued`, `mode`, `bundle`; one continued before answers with that `session` and `behind` (`added`, `note`); `bring: true` hands the source's newer turns to it as context: `brought` |
 | `events.read` | `session`, `after` (seq, default 0), `limit` (default 500, max 5000) | `events`, `last_seq`, `more` |
 | `events.follow` | `session`, `after` | `{following}`, then `{"id": <request id>, "event": {...}}` lines until the connection closes |
 | `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `text`, `title` | `session`, `job`, `model`, `mode`, `hard_denies` |
@@ -49,6 +50,22 @@ request carries `hard_deny: true`, and only `once` and `deny` are offered (never
 that on only on its owner's word (brodec-machine: `[ghost] auto_hard_denies`, off by default). Sessions started over
 the socket are marked `startedBy: "remote"`. A separate git worktree for remotely started sessions is the
 caller's choice (pass its folder).
+
+## Claude Code and Codex sessions
+
+ghost mirrors the Claude Code and Codex sessions on this computer by itself
+([reference.md](reference.md#your-claude-code-and-codex-sessions)). Each is a session of the list, with the id
+`mirror_<tool>_<id>` and its own event stream, written by the ghost process that holds the control socket:
+
+| Event | Data |
+|---|---|
+| `session.started` | `folder`, `title` (the first line typed, secrets masked), `engine.name` (`claude-code` or `codex`), `mirror` (`from`, `ref`, `company`, `updated`, `turns`) |
+| `mirror.updated` | more work happened there: `from`, `updated` (its last activity), `turns`, `added`, `rewritten` (read again from the top), `company` (moved by a mapping), `behind` (`session`, `added`, `note`, when it was continued and has moved on) |
+| `mirror.continued` | continued in ghost: `session`, `turns`, `bundle` |
+| `mirror.caught_up` | its newer turns handed to that ghost session: `session`, `turns`, `brought` |
+
+At most one `mirror.updated` per session every 30 seconds while it keeps growing. A mirrored session's
+row has `updated` set to its last activity in its own tool.
 
 ## Permission requests
 

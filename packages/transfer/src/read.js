@@ -1,5 +1,7 @@
-// Readers: one coding tool's saved session in, one plain history out. They read only the session file the
-// person names (or ghost's own event log); never a tool's settings, sign-ins or credential stores.
+// Readers: one coding tool's saved session in, one plain history out. They read only a session file (the one
+// the person names, or one ghost keeps in step, mirror.js), or ghost's own event log; never a tool's
+// settings, sign-ins or credential stores. A reader takes records one at a time, so a session that grows
+// is read on from where the last read stopped.
 //
 // History: { source: { tool, id, cwd, version, model, started }, turns: [{ role, text, at, tools }] }
 //   role   "user" or "assistant"
@@ -12,24 +14,54 @@ import { readEvents } from "../../session/src/index.js"
 
 export const TOOLS = ["claude-code", "codex", "ghost"]
 
-const lines = (file) =>
-  fs
-    .readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line.trim())
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line)]
-      } catch {
-        return []
+// A session file's records from byte `start` to `end` (default: its size), read in 8 MB pieces so a file of
+// any size works. Only whole lines count: a last line still being written is left for the next read.
+// Returns the byte offset just past the last whole line, where a later read carries on.
+const CHUNK = 8 * 1024 * 1024
+export function readRecords(file, onRecord, { start = 0, end = null } = {}) {
+  const fd = fs.openSync(file, "r")
+  try {
+    const stop = end ?? fs.fstatSync(fd).size
+    let at = start
+    let done = start
+    let carry = Buffer.alloc(0)
+    while (at < stop) {
+      const buffer = Buffer.alloc(Math.min(CHUNK, stop - at))
+      const read = fs.readSync(fd, buffer, 0, buffer.length, at)
+      if (!read) break
+      at += read
+      let data = carry.length ? Buffer.concat([carry, buffer.subarray(0, read)]) : buffer.subarray(0, read)
+      let from = 0
+      let newline
+      while ((newline = data.indexOf(10, from)) !== -1) {
+        const line = data.toString("utf8", from, newline)
+        from = newline + 1
+        if (!line.trim()) continue
+        let record
+        try {
+          record = JSON.parse(line)
+        } catch {
+          continue
+        }
+        onRecord(record)
       }
-    })
+      done += from
+      carry = Buffer.from(data.subarray(from))
+    }
+    return done
+  } finally {
+    fs.closeSync(fd)
+  }
+}
 
 const asText = (value) => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value))
 
-function history(tool) {
-  const turns = []
+// A history being built; `seed` carries on from turns read before (a tool result can answer a call made in
+// an earlier read).
+function history(tool, seed = []) {
+  const turns = seed.map((turn) => ({ ...turn, tools: turn.tools.map((t) => ({ ...t })) }))
   const calls = new Map()
+  for (const turn of turns) for (const entry of turn.tools) if (entry.output == null) calls.set(entry.call, entry)
   return {
     turns,
     user(text, at) {
@@ -53,56 +85,87 @@ function history(tool) {
       if (entry) Object.assign(entry, { output: asText(output), ok })
     },
     done: (source) => ({ source: { tool, ...source }, turns }),
+    // Drops the turns between the first `head` and the latest `tail` (reading a very long session without
+    // holding all of it); returns how many went.
+    prune(head, tail) {
+      const over = turns.length - (head + tail)
+      if (over <= 0) return 0
+      for (const turn of turns.splice(head, over)) for (const entry of turn.tools) calls.delete(entry.call)
+      return over
+    },
   }
 }
 
 // Claude Code: ~/.claude/projects/<folder>/<session>.jsonl, one record per line; the conversation is the
-// "user" and "assistant" records' `message` (Anthropic Messages shape). Side chains (its own subagents) and
-// thinking blocks are left out.
-export function readClaudeCode(file) {
-  const h = history("claude-code")
-  let meta = {}
-  for (const record of lines(file)) {
-    if ((record.type !== "user" && record.type !== "assistant") || record.isSidechain) continue
-    meta = { id: record.sessionId ?? meta.id, cwd: record.cwd ?? meta.cwd, version: record.version ?? meta.version, started: meta.started ?? record.timestamp ?? null, model: record.message?.model ?? meta.model }
-    const content = record.message?.content
-    const blocks = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : []
-    for (const block of blocks) {
-      if (block.type === "text" && record.type === "user") h.user(block.text ?? "", record.timestamp)
-      else if (block.type === "text") h.assistant(block.text ?? "", record.timestamp)
-      else if (block.type === "tool_use") h.call(block.id, block.name, block.input, record.timestamp)
-      else if (block.type === "tool_result") {
-        const out = Array.isArray(block.content) ? block.content.map((part) => part.text ?? "").join("\n") : block.content
-        h.result(block.tool_use_id, out, !block.is_error)
+// "user" and "assistant" records' `message` (Anthropic Messages shape). Side chains (its own subagents),
+// thinking blocks, and its own notes and slash-command wrappers are left out.
+export function claudeCodeReader({ seed = [], meta: known = {} } = {}) {
+  const h = history("claude-code", seed)
+  let meta = { ...known }
+  return {
+    push(record) {
+      if ((record.type !== "user" && record.type !== "assistant") || record.isSidechain) return
+      // Claude Code's own notes (isMeta) and its slash-command wrappers are not the person's words.
+      if (record.isMeta || (record.type === "user" && typeof record.message?.content === "string" && /^\s*<(command-name|command-message|local-command-stdout|local-command-stderr)>/.test(record.message.content))) return
+      meta = { id: meta.id ?? record.sessionId, cwd: record.cwd ?? meta.cwd, version: record.version ?? meta.version, started: meta.started ?? record.timestamp ?? null, model: record.message?.model ?? meta.model }
+      const content = record.message?.content
+      const blocks = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : []
+      for (const block of blocks) {
+        if (block.type === "text" && record.type === "user") h.user(block.text ?? "", record.timestamp)
+        else if (block.type === "text") h.assistant(block.text ?? "", record.timestamp)
+        else if (block.type === "tool_use") h.call(block.id, block.name, block.input, record.timestamp)
+        else if (block.type === "tool_result") {
+          const out = Array.isArray(block.content) ? block.content.map((part) => part.text ?? "").join("\n") : block.content
+          h.result(block.tool_use_id, out, !block.is_error)
+        }
       }
-    }
+    },
+    done: () => h.done({ id: meta.id ?? null, cwd: meta.cwd ?? null, version: meta.version ?? null, model: meta.model ?? null, started: meta.started ?? null }),
+    prune: (head, tail) => h.prune(head, tail),
   }
-  return h.done({ id: meta.id ?? null, cwd: meta.cwd ?? null, version: meta.version ?? null, model: meta.model ?? null, started: meta.started ?? null })
 }
 
 // Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl. `session_meta` names the session; the
 // conversation is the `response_item` records (OpenAI Responses items: message, function_call and
-// custom_tool_call with their outputs). Encrypted reasoning and Codex's own instructions are left out.
-export function readCodex(file) {
-  const h = history("codex")
-  let meta = {}
-  for (const record of lines(file)) {
-    const item = record.payload ?? {}
-    if (record.type === "session_meta") meta = { id: item.id ?? item.session_id, cwd: item.cwd, version: item.cli_version, started: item.timestamp ?? record.timestamp }
-    else if (record.type === "turn_context" && item.model) meta.model = item.model
-    if (record.type !== "response_item") continue
-    if (item.type === "message") {
-      const text = (item.content ?? []).map((part) => part.text ?? "").join("\n")
-      if (item.role === "user" && !/^<(environment_context|user_instructions|permissions)/.test(text.trim())) h.user(text, record.timestamp)
-      else if (item.role === "assistant") h.assistant(text, record.timestamp)
-    } else if (item.type === "function_call" || item.type === "custom_tool_call" || item.type === "local_shell_call") {
-      h.call(item.call_id, item.name ?? "shell", item.arguments ?? item.input ?? item.action, record.timestamp)
-    } else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
-      const out = typeof item.output === "object" && item.output ? (item.output.content ?? item.output.output ?? item.output) : item.output
-      h.result(item.call_id, out)
-    }
+// custom_tool_call with their outputs). Encrypted reasoning and Codex's own instructions (its context
+// blocks, and the AGENTS.md it adds as a user message) are left out.
+export function codexReader({ seed = [], meta: known = {} } = {}) {
+  const h = history("codex", seed)
+  let meta = { ...known }
+  return {
+    push(record) {
+      const item = record.payload ?? {}
+      if (record.type === "session_meta") meta = { ...meta, id: item.id ?? item.session_id, cwd: item.cwd, version: item.cli_version, started: item.timestamp ?? record.timestamp }
+      else if (record.type === "turn_context" && item.model) meta.model = item.model
+      if (record.type !== "response_item") return
+      if (item.type === "message") {
+        const text = (item.content ?? []).map((part) => part.text ?? "").join("\n")
+        if (item.role === "user" && !/^(<(environment_context|user_instructions|permissions)|# AGENTS\.md instructions)/.test(text.trim())) h.user(text, record.timestamp)
+        else if (item.role === "assistant") h.assistant(text, record.timestamp)
+      } else if (item.type === "function_call" || item.type === "custom_tool_call" || item.type === "local_shell_call") {
+        h.call(item.call_id, item.name ?? "shell", item.arguments ?? item.input ?? item.action, record.timestamp)
+      } else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+        const out = typeof item.output === "object" && item.output ? (item.output.content ?? item.output.output ?? item.output) : item.output
+        h.result(item.call_id, out)
+      }
+    },
+    done: () => h.done({ id: meta.id ?? null, cwd: meta.cwd ?? null, version: meta.version ?? null, model: meta.model ?? null, started: meta.started ?? null }),
+    prune: (head, tail) => h.prune(head, tail),
   }
-  return h.done({ id: meta.id ?? null, cwd: meta.cwd ?? null, version: meta.version ?? null, model: meta.model ?? null, started: meta.started ?? null })
+}
+
+export const READERS = { "claude-code": claudeCodeReader, codex: codexReader }
+
+export function readClaudeCode(file) {
+  const reader = claudeCodeReader()
+  readRecords(file, (record) => reader.push(record))
+  return reader.done()
+}
+
+export function readCodex(file) {
+  const reader = codexReader()
+  readRecords(file, (record) => reader.push(record))
+  return reader.done()
 }
 
 // ghost (OpenCode with the ghost jobs): its own session event log, never OpenCode's database.
@@ -121,7 +184,21 @@ export function readGhost(eventsDir, session) {
 
 // Which tool wrote a session file, from its first records.
 export function detectTool(file) {
-  for (const record of lines(file).slice(0, 20)) {
+  const first = []
+  const fd = fs.openSync(file, "r")
+  let head
+  try {
+    const buffer = Buffer.alloc(1024 * 1024)
+    head = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8")
+  } finally {
+    fs.closeSync(fd)
+  }
+  for (const line of head.split("\n").slice(0, 40)) {
+    try {
+      first.push(JSON.parse(line))
+    } catch {}
+  }
+  for (const record of first.slice(0, 20)) {
     if (record.type === "session_meta" || record.type === "response_item") return "codex"
     if ((record.type === "user" || record.type === "assistant") && record.sessionId) return "claude-code"
   }

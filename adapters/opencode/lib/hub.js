@@ -11,6 +11,8 @@ import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
 import { serverMap } from "./servers.js"
+import path from "node:path"
+import { startMirror } from "./mirror.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
 export const VERSION = "0.2.0"
@@ -54,6 +56,12 @@ function createHub(options, { applySteer, tool, forget }) {
       return Boolean(socket && socket !== control?.engineSocket && (await isLive(socket)))
     },
   }
+  // The Claude Code and Codex sessions ghost mirrors (lib/mirror.js): one per process, kept in step by
+  // the process that holds the control socket.
+  hub.mirror = null
+  let mirrorWatch = null
+  let engine = null
+  hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
   hub.translator = createTranslator({
     log,
     sessionInfo: async (sessionID) => {
@@ -126,10 +134,9 @@ function createHub(options, { applySteer, tool, forget }) {
   const startControl = async () => {
     const paths = options.control === false || !options.events ? null : controlPaths(options.controlEnv ?? process.env)
     if (!paths) return
-    const engine = createOpenCodeEngine({ hub })
     let serving = null
     const forward = (...args) => serving.forward(...args)
-    const protocol = createControl({ engine, eventsDir: options.events, version: VERSION, forward })
+    const protocol = createControl({ engine: hub.engine(), eventsDir: options.events, version: VERSION, forward, mirror: hub.mirror })
     try {
       control = await startControlServer({ paths, control: protocol })
       serving = { forward: makeForwarder({ eventsDir: options.events, enginesDir: paths.engines, ownSocket: control.engineSocket }) }
@@ -143,8 +150,18 @@ function createHub(options, { applySteer, tool, forget }) {
   hub.attach = async (instance) => {
     instances.push(instance)
     if (instances.length === 1) {
+      // GHOST_MIRROR=off where ghost runs turns it off too (the unit tests do, so they never read the tester's own sessions).
+      if (options.events && options.mirror !== false && process.env.GHOST_MIRROR !== "off" && !hub.mirror) {
+        try {
+          hub.mirror = startMirror({ options, log })
+        } catch (error) {
+          console.error(`ghost: sessions from Claude Code and Codex are off: ${error.message}`)
+        }
+      }
       controlStarted ??= startControl()
       await controlStarted
+      // Watched once the control socket is settled: only the process holding it keeps the mirror.
+      if (hub.mirror && !mirrorWatch) mirrorWatch = hub.mirror.watch({ active: () => !control || control.isPrimary() })
       subscribe()
     }
     return async () => {
@@ -155,6 +172,9 @@ function createHub(options, { applySteer, tool, forget }) {
         subscription?.abort()
         hub.fallover?.close()
         hub.guard?.close()
+        await mirrorWatch?.stop()
+        mirrorWatch = null
+        hub.mirror = null
         await control?.close()
         control = null
         controlStarted = null

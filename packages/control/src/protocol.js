@@ -18,6 +18,7 @@ export const PROTOCOL = "ghost-shift.control/1"
 export const METHODS = [
   "hello",
   "sessions.list",
+  "sessions.continue",
   "events.read",
   "events.follow",
   "session.start",
@@ -51,7 +52,9 @@ const sessionParam = (params) => {
 //           attachInfo(session) }
 // forward(session, method, params): hands a request for a session another ghost process runs to that
 //           process (the socket layer provides it); without it such requests answer not_found.
-export function createControl({ engine, eventsDir, version = "0", pid = process.pid, forward = null }) {
+// mirror:   the Claude Code and Codex sessions ghost mirrors (packages/transfer/src/mirror.js). They are in
+//           `sessions.list` already (each has its own event stream); `sessions.continue` opens one in ghost.
+export function createControl({ engine, eventsDir, version = "0", pid = process.pid, forward = null, mirror = null }) {
   const routed = async (session, method, params, local) => {
     if (await engine.owns(session)) return local()
     if (params.forwarded || !forward) throw new ControlError("not_found", `no running ghost has session ${session}`)
@@ -71,7 +74,40 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       methods: METHODS,
     }),
 
-    "sessions.list": async () => ({ sessions: listSessions(eventsDir) }),
+    // ghost's own sessions and the Claude Code and Codex sessions it mirrors (rows with `mirror`), newest
+    // first; a ghost session that continues a mirrored one says so in `continues`.
+    "sessions.list": async () => {
+      const sessions = listSessions(eventsDir)
+      if (mirror) for (const row of sessions) if (!row.mirror && row.session) row.continues = mirror.sourceOf(row.session) ?? undefined
+      return { sessions }
+    },
+
+    // Continues a mirrored session in ghost: a new session in ASK mode from its brief and history, linked
+    // to its source. One continued before answers with that session and how far the source has moved on
+    // since (`behind`); `bring: true` hands those newer turns to it as context; `again: true` forks anew.
+    "sessions.continue": async (params) => {
+      if (!mirror) throw new ControlError("unavailable", "this ghost keeps no mirror of other tools' sessions")
+      const key = typeof params.session === "string" ? params.session : params.ref
+      need(typeof key === "string" && key.length < 200, "params.session names a mirrored session from sessions.list")
+      need(params.folder === undefined || (typeof params.folder === "string" && path.isAbsolute(params.folder)), "params.folder is an absolute path")
+      const meta = mirror.get(key)
+      if (!meta) throw new ControlError("not_found", `no mirrored session ${key}`)
+      if (params.bring === true) {
+        const brought = await mirror.bringIn(key, { steer: (session, text) => engine.steer({ schema: STEER_SCHEMA, id: `st_${crypto.randomUUID()}`, session, kind: "message", text, from: "remote" }) })
+        if (!brought) throw new ControlError("not_found", `${key} has not been continued in ghost yet`)
+        return { session: brought.session, brought: brought.brought }
+      }
+      const folder = params.folder ?? (meta.folder && fs.statSync(meta.folder, { throwIfNoEntry: false })?.isDirectory() ? meta.folder : null)
+      need(folder, "the session's own folder is not on this computer: name one (params.folder)")
+      need(fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory(), `no folder ${folder}`)
+      const opened = await mirror.fork(key, {
+        folder,
+        again: params.again === true,
+        startSession: ({ folder: where, text, title }) => engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny" }),
+      })
+      if (opened.already) return { session: opened.already.session, continued: false, behind: opened.behind }
+      return { session: opened.session, continued: true, mode: "ask", bundle: opened.bundle }
+    },
 
     "events.read": async (params) => {
       const session = sessionParam(params)

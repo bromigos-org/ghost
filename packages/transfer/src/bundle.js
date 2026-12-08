@@ -20,16 +20,17 @@ export const HISTORY_NOTE =
 const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", ghost: "ghost" }
 
 // Masks secrets everywhere in a history: text, tool inputs and outputs. Longer limits than the event
-// stream's, so the history stays useful.
+// stream's, so the history stays useful. Safe to run twice (a mirrored history is scrubbed as it is read,
+// and again when a bundle is made from it): a text already cut is not cut again.
+const CUT = /… \[\d+ more characters cut\]$/
+const mask = (text, max) => (text == null ? text : CUT.test(text) ? redact(text, Number.MAX_SAFE_INTEGER) : redact(text, max))
+export const scrubTurn = (turn) => ({
+  ...turn,
+  text: mask(turn.text, LIMITS.turn),
+  tools: turn.tools.map((tool) => ({ ...tool, input: mask(tool.input, LIMITS.tool), output: tool.output == null ? null : mask(tool.output, LIMITS.tool) })),
+})
 export function scrub(history) {
-  return {
-    source: { ...history.source },
-    turns: history.turns.map((turn) => ({
-      ...turn,
-      text: redact(turn.text, LIMITS.turn),
-      tools: turn.tools.map((tool) => ({ ...tool, input: redact(tool.input, LIMITS.tool), output: tool.output == null ? null : redact(tool.output, LIMITS.tool) })),
-    })),
-  }
+  return { source: { ...history.source }, turns: history.turns.map(scrubTurn) }
 }
 
 const EDIT = /^(write|edit|multiedit|patch|apply_patch|str_replace|create|notebookedit)/i
@@ -163,7 +164,7 @@ export function bundleStore(root) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(company ?? "")) throw new Error(`bad company name: ${company}`)
     return path.join(root, company)
   }
-  return {
+  const store = {
     save(bundle) {
       fs.mkdirSync(dir(bundle.company), { recursive: true, mode: 0o700 })
       const file = path.join(dir(bundle.company), `${bundle.id}.json`)
@@ -180,8 +181,45 @@ export function bundleStore(root) {
     },
     list(company) {
       const folder = dir(company)
-      return fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)) : []
+      return fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => /^bnd_.*\.json$/.test(name)).map((name) => name.slice(0, -5)) : []
     },
+    // Which sessions from other tools this company has imported, and where to: { "<ref>": [{ to, bundle,
+    // session?, at }] }, kept in its own file per company. Bundles saved before the record was kept are
+    // read once for their source (`to` unknown).
+    imported(company) {
+      const file = importsFile(company)
+      try {
+        return JSON.parse(fs.readFileSync(file, "utf8"))
+      } catch (error) {
+        if (error.code !== "ENOENT") return {}
+      }
+      const found = {}
+      for (const id of store.list(company)) {
+        try {
+          const { source } = JSON.parse(fs.readFileSync(path.join(dir(company), `${id}.json`), "utf8"))
+          if ((source?.tool === "claude-code" || source?.tool === "codex") && source.id) (found[`${source.tool}:${source.id}`] ??= []).push({ to: null, bundle: id, at: null })
+        } catch {}
+      }
+      if (fs.existsSync(dir(company))) writeImports(company, found)
+      return found
+    },
+    markImported(company, ref, entry) {
+      const all = store.imported(company)
+      ;(all[ref] ??= []).push(entry)
+      writeImports(company, all)
+      return all
+    },
+  }
+  const writeImports = (company, all) => {
+    const file = importsFile(company)
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 })
+    fs.renameSync(`${file}.tmp`, file)
+  }
+  return store
+  function importsFile(company) {
+    dir(company)
+    return path.join(root, ".imported", `${company}.json`)
   }
 }
 

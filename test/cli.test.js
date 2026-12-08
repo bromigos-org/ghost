@@ -9,6 +9,7 @@ import path from "node:path"
 import tls from "node:tls"
 import { fileURLToPath } from "node:url"
 import { after, before, describe, it } from "node:test"
+import { sessionHome } from "../packages/transfer/test/fixtures.js"
 
 // Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
 const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
@@ -109,6 +110,23 @@ describe("ghost setup", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
     const pin = JSON.parse(fs.readFileSync(path.join(ROOT, "contract", "hosts.json"), "utf8")).pin
     assert.equal(result.stdout, `ghost ${pkg.version} (OpenCode ${pin} pinned)\n`)
+  })
+
+  it("says how many Claude Code and Codex sessions it found on this computer", async () => {
+    const { home, env } = clean()
+    const bare = await run(["setup"], env)
+    assert.match(bare.stdout, /^No Claude Code or Codex sessions found on this computer\.$/m)
+    sessionHome(home, { claude: 1, codex: 2 })
+    server.open = true
+    try {
+      const result = await run(["setup", "--gateway", url, "--no-key", "--no-doctor"], env)
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /^Found 1 Claude Code session and 2 Codex sessions on this computer; ghost lists them with its own and keeps them current while it runs\.$/m)
+      const moved = await run(["setup", "--gateway", url, "--no-key", "--no-doctor"], { ...env, CODEX_HOME: path.join(home, "nowhere") })
+      assert.match(moved.stdout, /^Found 1 Claude Code session on this computer/m, "CODEX_HOME is honoured")
+    } finally {
+      server.open = false
+    }
   })
 
   it("explains its options", async () => {

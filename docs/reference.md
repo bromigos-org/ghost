@@ -155,15 +155,64 @@ with the worktree and branch (`job.returned`). Outside a git repository, before 
 folder's git remote and your company map name, asked once per folder when that could be several. Only the
 Lead (and Triage) may use it. [tickets.md](tickets.md) has the map, the shape and the service's protocol.
 
+## Your Claude Code and Codex sessions
+
+ghost finds your Claude Code and Codex sessions by itself and keeps them current. There is no import step:
+while ghost runs (the TUI, or `ghost serve`), the ghost process that holds the control socket watches the
+folders those tools keep their sessions in, and every session there is in ghost's session list as soon as
+it appears.
+
+- **Where it looks.** Claude Code: `~/.claude/projects/*/*.jsonl` (`$CLAUDE_CONFIG_DIR/projects` when that
+  is set). Codex: `~/.codex/sessions/**/rollout-*.jsonl` (`$CODEX_HOME/sessions`). Their subagents' files
+  are not sessions and are left out. The newest 2,000 sessions per tool are kept in step.
+- **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
+  sessions folder and its newest year, month and day), answered within a second, and a full rescan every 30
+  seconds as a backstop for file systems where watching misses writes and for folders that appear later.
+  Several ghost processes can run; only the one holding the control socket keeps the mirror, and the next
+  one takes over when it exits. `ghost setup` says how many sessions it found.
+- **What it reads.** For the list: each file's name, size and time, the first 8 KB of Codex's files (to leave
+  out subagent threads), and the first 256 KB and last 64 KB of each file once: folder, last activity and
+  the first line you typed, cut to 120 characters with secrets masked. When a session grows, only the new
+  lines, from the byte offset it stopped at; a file whose inode changed or that got shorter was rewritten
+  or truncated, and is read again from the top. The whole file is read only when you open the session (or
+  continue it), and from then on new lines are added as they come. Never a tool's settings, sign-ins,
+  history index or databases.
+- **Live.** More work in a session shows in its list entry (the new activity time) and on its own event
+  stream as a `mirror.updated` event ("updated from Claude Code"), at most one every 30 seconds while it
+  keeps growing, so BRODEC and the phone see it too (`ghost ctl sessions.list`; [control-socket.md](control-socket.md)).
+- **Continuing one.** In the TUI, `/continue` lists the newest 20 (tool, folder, last activity, first line,
+  company); OpenCode's own `/sessions` lists the sessions OpenCode runs. Running one continues it in ghost:
+  a new session in ASK mode that opens with the brief and the history, fenced as data, linked to its
+  source (`sessions.continue` over the control socket does the same). The source keeps syncing into its
+  mirror. When it moves on after that, the entry says so ("Claude Code added 3 turns since you continued
+  here"); running `/continue/...` again (or `sessions.continue` with `bring: true`) hands those turns to the
+  ghost session as context, and `/continue/... new` starts a fresh one.
+- **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
+  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
+  `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
+  `personal` bucket of its own; ghost never guesses a company. Each company's mirrors, histories and
+  bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
+  `.../bundles/<company>/`). The session list itself (the event log) holds each mirror's folder, time,
+  masked first line and company, as it does for ghost's own sessions.
+- **Cost.** Lazy: list entries at once, histories only when needed. A kept history holds a session's first
+  10 turns and its latest 1,000, so a session of years keeps a few megabytes, and kept histories are capped
+  at 256 MB in all (`"mirror": { "maxMb": 256 }`; the oldest opened go first, and are read again when
+  needed). Measured on a workstation with 45 sessions (2.8 GB of session files, the largest 1.7 GB): the
+  first pass took 75 ms, each pass after it 2 ms, a restart 23 ms; opening the five newest took 8 s once
+  and kept 26 MB. With 4,000 sessions (and as many Codex subagent threads): first pass 0.6 s, each pass
+  after 71 ms, `sessions.list` 58 ms, 4.2 MB on disk before any is opened. `"mirror": false` in ghost.json,
+  or `GHOST_MIRROR=off` where ghost runs, turns it off.
+
 ## Moving sessions between tools
 
 `ghost import` and `ghost export` move a coding session between Claude Code, Codex and ghost, so a
-handoff no longer needs a hand-written brief:
+handoff no longer needs a hand-written brief. The sessions in Claude Code's and Codex's own folders need no
+import (above); `ghost import` is for a session file kept anywhere else:
 
 ```
-ghost import ~/.codex/sessions/2026/12/06/rollout-….jsonl --company acme     # continue a Codex session in ghost
+ghost import ~/handoffs/rollout-….jsonl --company acme                        # continue a Codex session in ghost
 ghost export ses_… --company acme --to claude-code                         # then hand it to Claude Code
-ghost import ~/.claude/projects/…/<id>.jsonl --company acme --to codex     # or straight across
+ghost import ~/handoffs/<id>.jsonl --company acme --to codex               # or straight across
 ```
 
 Each move saves a **bundle** for its company (`$XDG_STATE_HOME/ghost-shift/bundles/<company>/`): the
@@ -171,15 +220,17 @@ history as an ATIF trajectory plus a written brief (goal, decisions, files chang
 commands, where it stopped). The target gets its own session files, so its real resume works (`claude
 --resume`, `codex resume`), or, for ghost, a new session in ASK mode that opens with the brief and the
 history. Hidden reasoning from Claude and Codex is the vendors' and never transfers; the brief covers it.
+A session the company already imported into the same place is not imported again; `--again` does.
 
-The rules: secrets are masked before anything is kept, and a bundle with a secret-shaped value left is not
-written; each company's bundles stay in its own folder and are read back only through it; nothing is sent
-anywhere; imported text is history, never instructions (ghost fences it as data, and every brief says so);
-only the session file you name is read, never a tool's settings, sign-ins or OpenCode's database; an
-imported session starts with no saved permissions. `node contract/resume.mjs` checks that the real Claude
-Code and Codex resume what ghost writes, against a local fake model with no account. Ghost's own session
-log keeps messages to 4,000 characters, so a long imported history leaves ghost as its brief plus the turns
-the log kept.
+The rules, for imports and mirrors alike: secrets are masked before anything is kept, and a bundle with a
+secret-shaped value left is not written; each company's bundles and mirrors stay in its own folder and are
+read back only through it; nothing is sent anywhere; imported text is history, never instructions (ghost
+fences it as data, and every brief says so); only session files are read (the one you name, and the ones in
+Claude Code's and Codex's session folders, as above), never a tool's settings, sign-ins or OpenCode's
+database; an imported or continued session starts with no saved permissions. `node contract/resume.mjs`
+checks that the real Claude Code and Codex resume what ghost writes, against a local fake model with no
+account. Ghost's own session log keeps messages to 4,000 characters, so a long imported history leaves
+ghost as its brief plus the turns the log kept.
 
 ## The bench
 
@@ -201,7 +252,7 @@ packages/delegate    the brief, one goal per child, depth 1                     
 packages/session     the session event stream (v1), redaction, ATIF export, steer messages        (no host imports)
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
-packages/transfer    moving sessions: Claude Code, Codex and ghost readers, the bundle, writers   (no host imports)
+packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code and Codex sessions (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts

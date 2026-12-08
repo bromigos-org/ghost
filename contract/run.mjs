@@ -27,6 +27,8 @@
 //   7. when a plan runs out: for ChatGPT's, Anthropic's and Copilot's real 429 answers, the session's next
 //      turn runs on the next model of its chain with no human step, the switch is a `model.switched` event
 //      with its reason and reset time, and after the reset the session is back on its first model.
+//  10. Claude Code and Codex sessions in the sandbox home are found with no import step (sessions.list, the
+//      TUI's /continue commands); running one continues it in ghost; a turn added later shows up live.
 //   9. two servers: a second fake model is a named server ("desk", its own OpenCode provider); the Analyst
 //      runs there; when the desk stops answering mid-session, the session's next turn runs on the gateway
 //      with no human step (`model.switched`, reason server_down), and when the desk answers again a health
@@ -47,7 +49,9 @@ import { connect, controlPaths, request } from "../packages/control/src/index.js
 import { agentId, parseRung, qualify, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
 import { FANOUT_MS, LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
-import { codexFixture, OPENAI_KEY } from "../packages/transfer/test/fixtures.js"
+import { codexFixture, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
+import { mirrorSessionId } from "../packages/transfer/src/index.js"
+import { readEvents } from "../packages/session/src/index.js"
 import { CACHE, HARNESS, installHost } from "./host.mjs"
 
 // The fake gateway serves Ollama-style ids ("chatgpt-main:latest"), and the plugin's `models` map says
@@ -101,6 +105,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(project, { recursive: true })
   fs.writeFileSync(path.join(project, "fixture.txt"), "contract fixture marker\n")
+  // A Claude Code and a Codex session where those tools keep them, for ghost to find by itself (10).
+  const mirrored = sessionHome(home, { claude: 1, codex: 1, firstLine: (tool) => (tool === "codex" ? `Add a health check to the server. My key is ${OPENAI_KEY}.` : "Fix the footer link.") })
   fs.writeFileSync(path.join(project, "package.json"), `${JSON.stringify({ name: "contract-project", private: true, scripts: { test: "node -e \"process.exit(0)\"" } })}\n`)
   // Unix socket paths are short, so the runtime folder sits directly under a short temp root.
   const runtime = fs.mkdtempSync(path.join(os.tmpdir().length < 40 ? os.tmpdir() : "/tmp", "gs-rt-"))
@@ -161,6 +167,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
           fallover: { minRetryMs: 5000, probeMs: 1000, chains: SERVER_CHAINS },
           tickets: tickets.config,
           mcpReadOnly: { probe: ["search"] },
+          company: "contract",
+          mirror: { intervalMs: 2000 },
           servers: { gateway: { provider: "lab", url: model.url, keyEnv: "GHOST_GATEWAY_KEY" }, desk: { provider: "ghost-desk", url: desk.server.url, keyEnv: "GHOST_SERVER_DESK_KEY" } },
         },
       },
@@ -269,6 +277,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 5. A Codex session imported into ghost continues there, then goes out to Claude Code.
     await importChecks({ check, project, eventsDir, runtime, sandbox })
+
+    // 10. Claude Code and Codex sessions found and kept current with no import step; one continued in ghost.
+    await mirrorChecks({ check, api, eventsDir, runtime, mirrored, log })
 
     // 6. The loop guard and claim checks.
     await guardChecks({ check, project, runtime })
@@ -484,6 +495,36 @@ async function importChecks({ check, project, eventsDir, runtime, sandbox }) {
     body.includes("Brief for a session moved from ghost") && body.includes("Add a health check") && body.includes("IMPORT-CONTINUED") && !body.includes(OPENAI_KEY) && leftoverSecrets(JSON.parse(body.split("\n")[0])).length === 0,
     out.file.slice(sandbox.length),
   )
+}
+
+async function mirrorChecks({ check, api, eventsDir, runtime, mirrored, log }) {
+  const paths = controlPaths({ XDG_RUNTIME_DIR: runtime })
+  const claude = mirrorSessionId("claude-code", "6f0c0000-0000-4000-8000-000000000001")
+  const codex = mirrorSessionId("codex", "0193f0a0-0000-7000-8000-000000000001")
+  const rows = await until("the mirrored sessions in sessions.list", async () => {
+    const list = (await request(paths.control, "sessions.list")).result?.sessions ?? []
+    const mirrors = list.filter((row) => row.mirror)
+    return mirrors.length === 2 ? mirrors : null
+  }, { timeout: 15_000 }).catch(() => [])
+  check(
+    "ghost finds the Claude Code and Codex sessions by itself: in sessions.list with their own streams, secrets masked",
+    rows.length === 2 && rows.some((row) => row.session === codex && row.title === "Add a health check to the server. My key is [secret].") && rows.every((row) => row.mirror.company === "contract") && !JSON.stringify(rows).includes(OPENAI_KEY),
+    rows.map((row) => `${row.mirror?.from}:${row.mirror?.company}`).join(", "),
+  )
+  const commands = ((await api("GET", "/api/command").catch(() => null))?.data ?? []).filter((command) => command.name?.startsWith("continue/"))
+  check("the TUI lists them as /continue commands", commands.length === 2 && commands.some((command) => command.name === "continue/codex-00000001" && /^Codex · \/work\/app-0 · /.test(command.description ?? "")), commands.map((command) => command.name).join(", "))
+
+  const host = await api("POST", "/api/session", { agent: "lead", title: "contract: continue" })
+  const hostID = host.data?.id ?? host.id
+  await api("POST", `/api/session/${hostID}/command`, { name: "continue/codex-00000001", text: "" }).catch((error) => log(`command: ${error.message}`))
+  const continued = await until("the fork", async () => readEvents(eventsDir, codex).events.find((event) => event.type === "mirror.continued"), { timeout: 30_000 }).catch(() => null)
+  const fork = continued?.data.session
+  const answered = fork ? await until("the fork's answer", async () => readGhost(eventsDir, fork).turns.find((turn) => turn.role === "assistant" && turn.text.includes("IMPORT-CONTINUED")), { timeout: 30_000 }).catch(() => null) : null
+  check("running one continues it in ghost, in ASK mode, from its brief, linked to its source", Boolean(fork && answered), fork ?? "no mirror.continued")
+
+  fs.appendFileSync(mirrored.claude[0], `${JSON.stringify({ sessionId: "6f0c0000-0000-4000-8000-000000000001", cwd: "/work/site-0", type: "user", isSidechain: false, timestamp: "2026-12-06T19:00:00.000Z", message: { role: "user", content: `and the header, token=${OPENAI_KEY}` } })}\n`)
+  const update = await until("the update from Claude Code", async () => readEvents(eventsDir, claude).events.find((event) => event.type === "mirror.updated"), { timeout: 20_000 }).catch(() => null)
+  check("more work in Claude Code shows up while ghost runs, as a mirror.updated event with the new time", update?.data.updated === "2026-12-06T19:00:00.000Z" && update?.data.added === 1, JSON.stringify(update?.data ?? null))
 }
 
 // A ticket service that speaks ghost-shift.tickets/1, with a one-company map, keeping what it was sent.
