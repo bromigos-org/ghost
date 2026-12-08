@@ -170,6 +170,7 @@ ghost is a layer on OpenCode, not a fork: everything OpenCode does, ghost does. 
 | --- | --- |
 | 🧭 **Models** | 21 jobs, each with a chain of roles you map to your own models and plans |
 | 🔀 **Usage limits** | Moves to the next plan by itself, and back after the reset |
+| 🖥️ **Your computers** | Jobs spread over several machines' models; one goes off, the session moves to another and back |
 | 🌀 **Loops** | Redirect, then a stronger model, then a pause for you |
 | ✅ **Claims** | "Tests pass" checked against the checks really run |
 | 🚚 **Other tools** | Sessions move to and from Claude Code and Codex |
@@ -199,8 +200,9 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | --- | --- |
 | The gateway | `ghost setup` writes `gateway`. `GHOST_GATEWAY_URL` and `GHOST_GATEWAY_KEY` override it for one shell |
 | A private certificate authority | `ghost setup --ca /path/to/ca.pem` |
-| Which model plays each role | `models`. A role with no entry is asked for by its own name |
-| Plan fallback | `fallover`. `false` turns it off |
+| More servers of your own, no gateway needed | `ghost setup --server desk --url http://desk:11434/v1`, or `ghost setup --scan` to find Ollama, LM Studio and vLLM on your network, writes `servers`. Keys stay in your keyring |
+| Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |
+| Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `false` turns it off |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
@@ -233,7 +235,9 @@ No. ghost keeps its own OpenCode build, settings and session database. Your Open
 <summary><b>Which models work?</b></summary>
 
 Anything behind an OpenAI-compatible endpoint: Ollama, LiteLLM, vLLM, or a provider's API. ChatGPT and
-Copilot plans work through a gateway that signs in to them, such as LiteLLM.
+Copilot plans work through a gateway that signs in to them, such as LiteLLM. Several at once, too: name each of your
+computers' servers in `servers` and put roles on them, with no gateway in between
+([two computers, no gateway](docs/first-session.md#two-computers-no-gateway)).
 </details>
 
 <details>

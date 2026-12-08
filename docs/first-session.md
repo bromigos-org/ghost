@@ -76,9 +76,10 @@ they are skipped.
 
 ## 3. Connect a model
 
-ghost talks to one OpenAI-compatible endpoint, a *gateway*. `ghost setup` connects it once: it checks the
-gateway answers, keeps its address in `~/.config/ghost-shift/ghost.json`, and keeps a key, if there is one,
-in your login keyring, never in that file.
+ghost talks to OpenAI-compatible endpoints: a *gateway*, and as many of your own model servers as you
+name (see [two computers, no gateway](#two-computers-no-gateway) below). `ghost setup` connects the gateway
+once: it checks the gateway answers, keeps its address in `~/.config/ghost-shift/ghost.json`, and keeps a
+key, if there is one, in your login keyring, never in that file.
 
 **On bromigOS with a lab.** If your lab's gateway key is in Vault, `bromigos ghost setup` does this step
 for you: it reads the key with your own Vault login (log in to Vault first), fetches OpenCode and runs
@@ -151,6 +152,94 @@ kept, for one shell.
 a gateway that signs in to it (LiteLLM has sign-in providers for both), with the `chatgpt-` or `copilot-`
 roles mapped to the models it serves. Claude plans will come through the `CC:` rungs on your own Claude
 Code sign-in, never through a gateway; until that engine ships they are skipped.
+
+### Two computers, no gateway
+
+Say Ollama runs on your desktop with a big coding model and on your laptop with a small one, and nothing
+sits in between. Name each computer's server once, put roles on them, and ghost sends each job to the right
+machine; when one is off, its sessions move to the other and come back when it is on again.
+
+Each Ollama has to listen on the network, not only on itself: start it with `OLLAMA_HOST=0.0.0.0`
+(and the larger context from above). In LM Studio, turn on *Serve on Local Network*; vLLM listens on every
+address by default.
+
+`ghost setup --scan` finds them. It asks mDNS, this computer and each `--host` you name, only on your own
+network, shows what each serves and asks a name for each (Enter takes the one shown, `-` skips):
+
+```sh
+ghost setup --scan --host desk --host laptop
+```
+
+Name each computer the way your network knows it: its host name, its mDNS name (the host name with
+`.local` after it, on most home networks), or its address, with `:port` when the server is not on its
+usual one.
+
+This walk ran it with `--no-mdns` against two stand-in servers on one computer, named by their ports, so
+the output shows those where two computers would show `desk` and `laptop`:
+
+```
+Looking for Ollama, LM Studio and vLLM on your own network (this computer, 127.0.0.1:47821, 127.0.0.1:47822)...
+found 2:
+  1. Ollama on 127.0.0.1, http://127.0.0.1:47821/v1: 2 models (qwen3-coder:30b, qwen3:8b)
+  2. Ollama on 127.0.0.1, http://127.0.0.1:47822/v1: 1 model (qwen3:4b-instruct)
+Keep 1 as [ollama-127-0-0-1] (a name, Enter for the one shown, - to skip): desk
+Keep 2 as [ollama-127-0-0-1] (a name, Enter for the one shown, - to skip): laptop
+kept desk: http://127.0.0.1:47821/v1
+kept laptop: http://127.0.0.1:47822/v1
+Put a role on it in ghost.json "models", e.g.  "local-coder": "desk/qwen3-coder:30b"
+```
+
+Or add one by hand: `ghost setup --server desk --url http://desk:11434/v1` (Enter at the key
+question if it takes none, which is Ollama's default). Then say which computer plays each role, as
+`server/model`. A chain may name `server/model` rungs too:
+
+```json
+{
+  "servers": {
+    "desk": { "url": "http://desk:11434/v1", "key": "none" },
+    "laptop": { "url": "http://laptop:11434/v1", "key": "none" }
+  },
+  "models": {
+    "local": "laptop/qwen3:4b-instruct",
+    "local-coder": "desk/qwen3-coder:30b",
+    "chatgpt-main": "desk/qwen3:8b"
+  },
+  "fallover": { "chains": { "builder:quick": ["local-coder", "laptop/qwen3:4b-instruct"] } }
+}
+```
+
+`ghost doctor --models` shows each role's server and model and whether that server answers now, then each
+job with where it runs. With the laptop switched off (shortened):
+
+```
+gateway: not set (only roles on a named server can run)
+server desk: up, 2 models (http://127.0.0.1:47821/v1)
+server laptop: down (ECONNREFUSED at http://127.0.0.1:47822/v1); its roles are skipped until it answers
+child engines: none on this host (CC: rungs are skipped)
+
+ROLE                  SERVER   MODEL                 UP NOW
+local                 laptop   qwen3:4b-instruct     no
+local-coder           desk     qwen3-coder:30b       yes
+chatgpt-main          desk     qwen3:8b              yes
+chatgpt-previous      gateway  chatgpt-previous      no gateway set
+...
+
+JOB             LIVE MODEL            VIA   STRICT  CHAIN
+@lead           desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > chatgpt-previous > local (laptop/qwen3:4b-instruct)
+@scout          unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small
+@researcher     desk/qwen3:8b         desk          local (laptop/qwen3:4b-instruct) > chatgpt-small > chatgpt-main (desk/qwen3:8b)
+@builder:quick  desk/qwen3-coder:30b  desk          local-coder (desk/qwen3-coder:30b) > laptop/qwen3:4b-instruct
+@builder        desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main
+...
+```
+
+The Researcher's first choice is the laptop, so it runs on the desk until the laptop is back; the Scout's
+chain has nothing else of yours, so it waits. A session already running on the laptop when it goes off
+moves to the next rung of its chain on the desk by itself, with its history, and says so in its timeline
+(`model.switched`, reason `server_down`). ghost asks the laptop again every 30 seconds; when it answers,
+the session moves back (`server_up`). Each server is its own provider in OpenCode's settings, and a key,
+if a server takes one, is kept in your keyring like the gateway's, never in `ghost.json`. A gateway can
+be added later; roles with no `server/` prefix run there.
 
 ## 4. The first job
 

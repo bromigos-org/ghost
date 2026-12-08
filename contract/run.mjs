@@ -27,6 +27,10 @@
 //   7. when a plan runs out: for ChatGPT's, Anthropic's and Copilot's real 429 answers, the session's next
 //      turn runs on the next model of its chain with no human step, the switch is a `model.switched` event
 //      with its reason and reset time, and after the reset the session is back on its first model.
+//   9. two servers: a second fake model is a named server ("desk", its own OpenCode provider); the Analyst
+//      runs there; when the desk stops answering mid-session, the session's next turn runs on the gateway
+//      with no human step (`model.switched`, reason server_down), and when the desk answers again a health
+//      probe moves it back (server_up) and its next turn runs on the desk.
 // Prints one line per check, writes $XDG_CACHE_HOME/ghost-shift/contract/<channel>.json, and exits 1 on any
 // failure. With --output, a pass also appends `version=<version>` to that file (a step's GITHUB_OUTPUT).
 // "It typechecks" is not the bar; a real server running a real session is.
@@ -40,7 +44,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths, request } from "../packages/control/src/index.js"
-import { agentId, parseRung, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
+import { agentId, parseRung, qualify, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
 import { FANOUT_MS, LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
 import { codexFixture, OPENAI_KEY } from "../packages/transfer/test/fixtures.js"
@@ -50,6 +54,10 @@ import { CACHE, HARNESS, installHost } from "./host.mjs"
 // which plays each role, so every check below also proves the map reaches OpenCode's requests.
 const MODEL_MAP = Object.fromEntries(ROLES.map((role) => [role, `${role}:latest`]))
 const MODELS = [...new Set(resolveAll({ models: MODEL_MAP }).flatMap((row) => row.chain).filter((rung) => !rung.startsWith("CC:")).map((rung) => parseRung(rung, MODEL_MAP).model))]
+// The second server: the Analyst's first rung is the desk's own model, then the gateway's "local".
+const DESK_MODEL = "desk-analyst:latest"
+const SERVER_CHAINS = { analyst: [`desk/${DESK_MODEL}`, "local"] }
+const ROUTES = new Set([...MODELS, `desk/${DESK_MODEL}`])
 
 const freePort = () =>
   new Promise((resolve, reject) => {
@@ -99,6 +107,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
   const eventsDir = path.join(home, ".local", "state", "ghost-shift", "sessions")
 
   const model = await startFakeModel()
+  const desk = { port: await freePort() }
+  desk.server = await startFakeModel({ port: desk.port })
   const tickets = await startTicketService(sandbox)
   const config = {
     update: "disable",
@@ -115,8 +125,14 @@ export async function runContract(channel = "pin", { keep = false, log = console
     policies: [
       { action: "provider.use", resource: "*", effect: "deny" },
       { action: "provider.use", resource: "lab", effect: "allow" },
+      { action: "provider.use", resource: "ghost-desk", effect: "allow" },
     ],
     providers: {
+      "ghost-desk": {
+        name: "contract fake desk",
+        settings: { baseURL: desk.server.url, apiKey: "contract" },
+        models: { [DESK_MODEL]: { name: DESK_MODEL, package: "@opencode/ai/providers/openai-compatible", limit: { context: 128000, output: 8000 }, cost: { input: 0, output: 0, cache: { read: 0, write: 0 } } } },
+      },
       lab: {
         name: "contract fake gateway",
         settings: { baseURL: model.url, apiKey: "contract" },
@@ -135,7 +151,19 @@ export async function runContract(channel = "pin", { keep = false, log = console
     },
     plugins: [
       // A retry 5 s away counts as a plan limit here, so the rig need not wait an hour for a reset.
-      { package: path.join(HARNESS, "adapters", "opencode"), options: { provider: "lab", events: eventsDir, models: MODEL_MAP, fallover: { minRetryMs: 5000 }, tickets: tickets.config, mcpReadOnly: { probe: ["search"] } } },
+      // The desk's health probe runs every second here, so the rig need not wait 30 s for it.
+      {
+        package: path.join(HARNESS, "adapters", "opencode"),
+        options: {
+          provider: "lab",
+          events: eventsDir,
+          models: MODEL_MAP,
+          fallover: { minRetryMs: 5000, probeMs: 1000, chains: SERVER_CHAINS },
+          tickets: tickets.config,
+          mcpReadOnly: { probe: ["search"] },
+          servers: { gateway: { provider: "lab", url: model.url, keyEnv: "GHOST_GATEWAY_KEY" }, desk: { provider: "ghost-desk", url: desk.server.url, keyEnv: "GHOST_SERVER_DESK_KEY" } },
+        },
+      },
       { package: path.join(HARNESS, "opencode-layer"), options: {} },
     ],
   }
@@ -177,7 +205,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
   try {
     // 1. Agents.
-    const expected = resolveAll({ available: new Set(MODELS), models: MODEL_MAP }).filter((row) => !row.unavailable)
+    const expected = resolveAll({ available: ROUTES, models: MODEL_MAP, chains: SERVER_CHAINS, servers: ["desk"] }).filter((row) => !row.unavailable)
     const agents = await until("the harness's agents", async () => {
       const list = (await api("GET", "/api/agent")).data
       return list.some((agent) => agent.id === "lead") ? list : null
@@ -187,7 +215,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     check("every available job and lane is an agent", missing.length === 0, missing.length ? `missing: ${missing.join(", ")}` : `${expected.length} agents`)
     const wrongModel = expected.filter((row) => {
       const agent = byId.get(agentId(row.job, row.lane))
-      return agent && (agent.model?.id !== row.model || agent.model?.providerID !== "lab")
+      return agent && (agent.model?.id !== row.model || agent.model?.providerID !== (row.server === "desk" ? "ghost-desk" : "lab"))
     })
     check("each agent runs on its job's live model", wrongModel.length === 0, wrongModel.map((row) => row.job).join(", "))
     check(
@@ -251,6 +279,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
     //    and in a git repository, a Builder child works in a git worktree of its own.
     await worktreeChecks({ check, sandbox, project, home, runtime, model })
 
+    // 9. Two servers: the desk goes down mid-session and comes back.
+    await serverDownChecks({ check, api, model, desk, eventsDir, messagesText })
+
     // 7. When a plan runs out (last: a plan that is out changes every later pick until it resets).
     await falloverChecks({ check, api, model, eventsDir, messagesText })
   } catch (error) {
@@ -260,6 +291,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await Promise.race([new Promise((resolve) => server.once("exit", resolve)), sleep(5000)])
     if (server.exitCode === null) server.kill("SIGKILL")
     await model.close()
+    await desk.server.close()
     tickets.close()
   }
 
@@ -399,6 +431,42 @@ async function falloverChecks({ check, api, model, eventsDir, messagesText }) {
     const returned = await until(`the ${provider} session's next turn`, async () => model.requests.slice(again).find((r) => JSON.stringify(r.body.messages ?? "").includes("again") && r.body.tools?.length), { timeout: 30_000 }).catch(() => null)
     check(`${provider}: when the plan resets the session moves back to its first model`, back?.data.to === first && returned?.model === first, `${back ? `back to ${back.data.to}` : "no plan_reset"}, next turn on ${returned?.model ?? "nothing"}`)
   }
+}
+
+async function serverDownChecks({ check, api, model, desk, eventsDir, messagesText }) {
+  const events = (session) => {
+    const file = path.join(eventsDir, `${session}.jsonl`)
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []
+  }
+  const home = `desk/${DESK_MODEL}`
+  const fallback = resolve("analyst", { available: ROUTES, models: MODEL_MAP, chains: SERVER_CHAINS, servers: ["desk"], down: new Set(["desk"]) })
+  const session = await api("POST", "/api/session", { agent: "analyst", title: "contract: server down" })
+  const id = session.data?.id ?? session.id
+  await api("POST", `/api/session/${id}/prompt`, { text: "SERVERDOWN-PROBE first" })
+  const first = await until("the Analyst's first turn on the desk", async () => desk.server.requests.find((r) => JSON.stringify(r.body.messages ?? "").includes("SERVERDOWN-PROBE first") && r.body.tools?.length), { timeout: 30_000 }).catch(() => null)
+  check("the Analyst runs on the desk, its own server's provider", first?.model === DESK_MODEL, first ? `model ${first.model}` : "no request reached the desk")
+  await until("the first turn's answer", async () => ((await messagesText(id)) ?? "").includes("SERVERDOWN-DONE"), { timeout: 30_000 }).catch(() => false)
+
+  // The desk goes away mid-session; the next turn cannot reach it.
+  await desk.server.close()
+  const asked = model.requests.length
+  await api("POST", `/api/session/${id}/prompt`, { text: "SERVERDOWN-PROBE second" })
+  const moved = await until("the move off the desk", async () => events(id).find((e) => e.type === "model.switched" && e.data.reason === "server_down"), { timeout: 60_000 }).catch(() => null)
+  const ranOn = await until("a turn on the gateway", async () => model.requests.slice(asked).find((r) => JSON.stringify(r.body.messages ?? "").includes("SERVERDOWN-PROBE second") && r.body.tools?.length), { timeout: 30_000 }).catch(() => null)
+  check(
+    "when its server stops answering, the session's next turn runs on the next rung on another server, with no human step",
+    moved && moved.data.from === home && moved.data.to === qualify(fallback.server, fallback.model) && ranOn?.model === fallback.model,
+    moved ? `${moved.data.from} -> ${moved.data.to} (${moved.data.why}), then ${ranOn?.model ?? "nothing"}` : "no server_down switch",
+  )
+  const failure = events(id).find((e) => e.type === "model.switched" && e.data.reason === "server_down")
+  check("the timeline records the switch with reason server_down and the server", failure?.data.server === "desk" && failure?.actor === "engine")
+
+  // The desk answers again on the same address: a health probe sees it and the session moves back.
+  desk.server = await startFakeModel({ port: desk.port })
+  const back = await until("the move back to the desk", async () => events(id).find((e) => e.type === "model.switched" && e.data.reason === "server_up"), { timeout: 30_000 }).catch(() => null)
+  await api("POST", `/api/session/${id}/prompt`, { text: "SERVERDOWN-PROBE third" })
+  const again = await until("a turn on the desk again", async () => desk.server.requests.find((r) => JSON.stringify(r.body.messages ?? "").includes("SERVERDOWN-PROBE third") && r.body.tools?.length), { timeout: 30_000 }).catch(() => null)
+  check("when the server answers again a probe moves the session back, and its next turn runs there", back?.data.to === home && again?.model === DESK_MODEL, `${back ? `back to ${back.data.to}` : "no server_up"}, next turn on ${again?.model ?? "nothing"}`)
 }
 
 async function importChecks({ check, project, eventsDir, runtime, sandbox }) {

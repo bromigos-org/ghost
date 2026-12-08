@@ -48,6 +48,66 @@ Claude sign-in (Claude plans are never called through a gateway). That engine is
 then `doctor` shows those rungs as skipped and the job runs on its next rung. A **strict** job stops with
 "unavailable" at the end of its chain instead of dropping to a weaker model.
 
+**Several servers, no gateway.** ghost talks to the gateway `ghost setup --gateway` keeps, and to as many
+more OpenAI-compatible servers as you name in `ghost.json` `servers`: each of your computers' Ollama, LM
+Studio, vLLM or llama.cpp server. A role runs on one when its model is written `server/model`, and a
+`fallover` chain may name `server/model` rungs directly, so one chain can run across several computers:
+
+```json
+{
+  "servers": {
+    "desk": { "url": "http://desk:11434/v1", "key": "none" },
+    "laptop": { "url": "https://laptop:8443/v1", "key": "keyring", "ca": "/etc/ghost/lan-ca.pem" }
+  },
+  "models": {
+    "local": "laptop/qwen3:4b-instruct",
+    "local-coder": "desk/qwen3-coder:30b",
+    "chatgpt-main": "gpt-6.2-sol"
+  },
+  "fallover": { "chains": { "builder:quick": ["local-coder", "laptop/qwen3:4b-instruct"] } }
+}
+```
+
+A role with no `server/` prefix runs on the gateway, as before, so a `ghost.json` with no `servers` works
+exactly as it did; a slash only names a server when the part before it is one of yours, so gateway ids such
+as `openai/gpt-5` stay whole. A server's name is a lower-case word; `gateway` is the gateway's own. Each
+server is its own OpenCode provider in the settings ghost generates (`ghost-<name>`; the gateway keeps
+`lab`), listing the models its roles and chains ask it for. Its key is kept like the gateway's: `key` says
+where (`keyring`, `file` for `server-<name>.key` beside `ghost.json`, only you can read it, or `none`), the
+key itself never goes in `ghost.json` or in OpenCode's settings (they say `{env:GHOST_SERVER_<NAME>_KEY}`,
+which also overrides the kept key for one shell). `ca` trusts a private certificate authority for that
+server; with several, ghost hands OpenCode one bundle of them all. Your own servers' models are on no plan.
+
+Three ways to add one:
+
+- `ghost setup --server desk --url http://desk:11434/v1` checks it answers and keeps it. It asks for a
+  key; Enter means none (`--no-key` says so up front, `--key-stdin` pipes one in, `--ca` adds a CA).
+- `ghost setup --scan` looks for Ollama, LM Studio and vLLM on your own network: over mDNS, where a server
+  advertises itself (`_ollama._tcp`, `_lmstudio._tcp`, `_vllm._tcp`, `_openai._tcp`; none of the three does
+  out of the box), on this computer, and on each `--host desk` you name (on ports 11434, 1234 and 8000,
+  or the port you give: `--host desk:8000`). It shows what each serves and asks a name for each, Enter
+  for the one it offers, `-` to skip. Only loopback, private (10/8, 172.16/12, 192.168/16, IPv6 `fc00::/7`)
+  and link-local addresses are ever asked anything; a name that points elsewhere is skipped and said so, and
+  nothing goes to the internet. `--no-mdns` skips mDNS, `--json` prints what it found and keeps nothing.
+- Write it into `ghost.json` yourself.
+
+`ghost doctor --models` then shows every role's server and model and whether that server answers now, each
+server's state, and every job with the model and server it runs on now; a job whose first server is down
+shows where it runs instead.
+
+**When a server stops answering.** With named servers, a turn that fails because its server could not be
+reached (refused, timed out, or a 5xx once OpenCode's own retries are spent; OpenCode reports these as
+`provider.transport`, `provider.timeout` and its internal-error kind) marks that server down. The session
+moves to the next rung of its job's chain on a server that is up and carries on: same session, same
+history, no human step, and a `model.switched` event with reason `server_down` and the server. New work and
+the jobs' own picks skip the server too. Every 30 seconds (`fallover.probeMs`) ghost asks each down server's
+`/models`; when one answers, it is marked up and the sessions that left it move back (reason `server_up`).
+A job with no rung left on a server that is up is paused with a note, and carries on when one answers. A
+server that did not answer when ghost started starts out skipped and is probed the same way. It is the plan
+machinery with another reason ([`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js) `downFrom` and
+the book's `markDown` and `markUp`); with no named servers it is off, and a gateway that fails is left to
+OpenCode as before.
+
 **When a plan runs out.** When a model's answer says its plan is used up (a 429 or quota answer from
 OpenAI, ChatGPT, Anthropic or Copilot, as the engine reports it; never a guess), ghost marks that plan out
 until the reset time the answer gives, moves the session to the next rung of its job's chain that is on
@@ -143,6 +203,7 @@ packages/guard       the loop guard and claim checks, from the session event str
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
 packages/transfer    moving sessions: Claude Code, Codex and ghost readers, the bundle, writers   (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
+packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts
 opencode-layer       reliability behaviours for unattended runs on open models (its own README)
 bench                one measured run of a task, guard on or off, and the per-arm summary
@@ -180,7 +241,9 @@ and project, that the reliability layer's keep-going behaviour fires, and that t
 session started over it asks for its edit and its command, takes "always", a refused option, a question
 and DENY, and writes a gapless stream a reader can resume; and that for ChatGPT's, Anthropic's and
 Copilot's real usage-limit answers a Lead session moves to the next model by itself, records the switch
-with its reason and reset time, and moves back after the reset. The `CI` workflow runs it on GitHub's
+with its reason and reset time, and moves back after the reset; and that with a second fake model as a
+named server, a session on it moves to the gateway when that server stops answering mid-session
+(`server_down`) and back when a health probe sees it answer again (`server_up`). The `CI` workflow runs it on GitHub's
 hosted runners for all three builds on every pull request and every push to main; when `latest`
 passes on a newer version than `contract/hosts.json`'s pin, it says so in a notice and the run summary
 with the one-line change to make (no job token in this repository writes to it). A `dev` failure is a warning.

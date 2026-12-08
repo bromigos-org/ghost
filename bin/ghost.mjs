@@ -5,7 +5,12 @@
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
 //   ghost setup --gateway <url>         connect a gateway once: checks it, keeps the URL and key, shows the jobs
 //               [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]
-//   ghost doctor --models [--json]      every job and lane with the model it runs on now
+//   ghost setup --server <name> --url <url>   keep one more model server of your own, such as another
+//               [--key-stdin | --no-key] [--ca <file>]   computer's Ollama, under a name: "desk"
+//   ghost setup --scan [--host <name>]...   find Ollama, LM Studio and vLLM on your own network (mDNS, this
+//               [--no-mdns] [--json]         computer and the hosts you name) and keep the ones you name
+//   ghost doctor --models [--json]      every role's server and model and whether it is up, every job and
+//                                       lane with the model it runs on now
 //   ghost config                        print the OpenCode settings ghost runs with
 //   ghost --version                     ghost's version and the OpenCode version it pins
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
@@ -25,6 +30,13 @@
 // them (LITELLM_BASE_URL is read when nothing is set up). The key is only ever referenced as
 // {env:GHOST_GATEWAY_KEY} in OpenCode's settings file, never written into it. Any OpenAI-compatible server
 // works, Ollama's own included (http://localhost:11434/v1, any key).
+//
+// Servers: besides the gateway, ghost.json "servers" may name more OpenAI-compatible servers, such as each of
+// your computers' Ollama: { "servers": { "desk": { "url": "http://desk:11434/v1", "key": "none" } } }.
+// A role runs on one with "server/model" in "models" ({ "local-coder": "desk/qwen3-coder:30b" }); each is its
+// own OpenCode provider, its key kept like the gateway's and referenced as {env:GHOST_SERVER_DESK_KEY}. A
+// session whose server stops answering moves to the next rung of its chain on another server, and back when
+// the server answers again (packages/servers, adapters/opencode/lib/fallover.js).
 //
 // Your models: $XDG_CONFIG_HOME/ghost-shift/ghost.json says which of your models plays each job role, and
 // may set the plugin's other options: { "models": { "local": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
@@ -57,13 +69,15 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { transfer } from "../packages/transfer/src/cli.js"
-import { doctorModels, formatDoctor, parseRung, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
 import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/src/service.js"
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
 import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/index.js"
 import { mcpCommand } from "../packages/mcp/src/cli.js"
+import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
+import { scanCommand } from "../packages/servers/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -119,6 +133,16 @@ function gateway() {
 }
 const gatewayUrl = () => gateway().url
 
+// The named servers now (ghost.json "servers"), with their keys; each one's private CA is trusted here.
+let serversCache = null
+function namedServers() {
+  if (!serversCache) {
+    serversCache = resolveServers(userConfig(), { configFile: userConfigPath() })
+    for (const server of serversCache) if (server.ca && !trustCa(server.ca)) console.error(`ghost: this Node (${process.version}) cannot add server ${server.name}'s CA at run time; set NODE_EXTRA_CA_CERTS=${server.ca}`)
+  }
+  return serversCache
+}
+
 // Your ghost.json: which model plays each role, and the plugin's other options. Missing is fine.
 export const userConfigPath = () => path.join(configHome, "ghost-shift", "ghost.json")
 export function userConfig(file = userConfigPath()) {
@@ -140,21 +164,37 @@ export function userConfig(file = userConfigPath()) {
   if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
   const mcpProblems = validateMcp(config.mcp)
   if (mcpProblems.length) throw new Error(`${file}: ${mcpProblems.join("; ")}`)
+  const serverProblems = validateServers(config.servers)
+  if (serverProblems.length) throw new Error(`${file}: ${serverProblems.join("; ")}`)
   return config
 }
 
 // The OpenCode settings. `live`: the model ids the gateway serves, when it was checked; then the provider
-// lists only those, so no job is handed a model the gateway does not have.
-export function settings({ gateway = gatewayUrl(), live = null, user = userConfig() } = {}) {
+// lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
+// each server's list by name (null: it did not answer; missing: not asked).
+export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null } = {}) {
+  if (serverNames(user).length) return serverSettings({ gateway, user, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } })
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const available = live ? new Set(live) : null
   const wanted = [...new Set(resolveAll({ models, chains }).flatMap((row) => row.chain).filter((rung) => !rung.startsWith("CC:")).map((rung) => parseRung(rung, models).model))]
   const routes = wanted.filter((id) => served(id, available))
+  const config = baseSettings(user, { models, ...(live ? { available: routes } : {}) })
+  if (gateway) {
+    const lead = resolve("lead", { available: new Set(routes), models, chains })
+    if (!lead.unavailable) config.model = `lab/${lead.model}`
+    config.providers = { lab: openCodeProvider(DEFAULT_SERVER, gateway, routes) }
+  }
+  return config
+}
+
+// What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
+function baseSettings(user, extra) {
   const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
   const mcpReadOnly = readOnlyToolsOf(user)
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(live ? { available: routes } : {}) }
+  const { models, available, ...more } = extra
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(available ? { available } : {}), ...more }
   const config = {
     update: "disable",
     share: "disabled",
@@ -166,35 +206,76 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   }
   const mcp = opencodeMcp(user)
   if (mcp) config.mcp = mcp
-  if (gateway) {
-    const lead = resolve("lead", { available: new Set(routes), models, chains })
-    if (!lead.unavailable) config.model = `lab/${lead.model}`
-    config.providers = {
-      lab: {
-        name: "ghost gateway",
-        settings: { baseURL: gateway, apiKey: "{env:GHOST_GATEWAY_KEY}" },
-        models: Object.fromEntries(
-          routes.map((id) => [
-            id,
-            {
-              name: id,
-              package: "@opencode/ai/providers/openai-compatible",
-              limit: { context: 128000, output: 32000 },
-              cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-            },
-          ]),
-        ),
-      },
-    }
-  }
   return config
 }
 
-async function gatewayModels() {
+// With named servers: one OpenCode provider per server that has a URL (the gateway stays "lab"), each listing
+// the models its roles and chains ask it for: only those it serves when it answered, all of them when it was
+// not asked or did not answer, so a session can move back to it once it does. The plugin is told which
+// provider each server is, the models as "server/model", and which servers did not answer.
+function serverSettings({ gateway, user, lives }) {
+  const models = user.models ?? {}
+  const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
+  const names = serverNames(user)
+  const urls = { [DEFAULT_SERVER]: gateway || null, ...Object.fromEntries(names.map((name) => [name, (user.servers[name].url || "").trim().replace(/\/+$/, "")])) }
+  const wanted = new Map()
+  for (const rung of resolveAll({ models, chains, servers: names }).flatMap((row) => row.chain)) {
+    if (rung.startsWith("CC:")) continue
+    const { server, model } = parseRung(rung, models, names)
+    if (!wanted.has(server)) wanted.set(server, new Set())
+    wanted.get(server).add(model)
+  }
+  const providers = {}
+  const available = []
+  const down = []
+  for (const server of [DEFAULT_SERVER, ...names]) {
+    if (!urls[server]) continue
+    const listed = lives?.[server]
+    if (listed === null) down.push(server)
+    const ids = [...(wanted.get(server) ?? [])]
+    const routes = Array.isArray(listed) ? ids.filter((id) => served(id, new Set(listed))) : ids
+    providers[providerId(server)] = openCodeProvider(server, urls[server], routes)
+    available.push(...routes.map((id) => qualify(server, id)))
+  }
+  const config = baseSettings(user, {
+    models,
+    available,
+    servers: pluginServers({ gatewayUrl: urls[DEFAULT_SERVER], servers: names.map((name) => ({ name, url: urls[name] })) }),
+    ...(down.length ? { serversDown: down } : {}),
+  })
+  const lead = resolve("lead", { available: new Set(available), models, chains, servers: names, down: new Set(down) })
+  if (!lead.unavailable) config.model = `${providerId(lead.server)}/${lead.model}`
+  if (Object.keys(providers).length) config.providers = providers
+  return config
+}
+
+async function gatewayModels({ timeoutMs } = {}) {
   const { url, key, missingKey } = gateway()
-  const live = await listModels(url, key)
+  const live = await listModels(url, key, timeoutMs ? { timeoutMs } : {})
   if (missingKey && !live.models) live.error = `${live.error}; the key kept in the ${missingKey === "keyring" ? "login keyring" : "key file"} was not found, run ghost setup again`
-  return live
+  return url ? { ...live, url } : live
+}
+
+// What each named server serves now, all at once: { <name>: { url, checked, models | null, error? } }.
+async function serverModels({ timeoutMs = 4000 } = {}) {
+  const found = await Promise.all(
+    namedServers().map(async (server) => {
+      const live = await listModels(server.url, server.key, { timeoutMs })
+      if (server.missingKey && !live.models) live.error = `${live.error}; the key kept in the ${server.missingKey === "keyring" ? "login keyring" : "key file"} was not found, run ghost setup --server ${server.name} again`
+      return [server.name, { url: server.url, ...live }]
+    }),
+  )
+  return Object.fromEntries(found)
+}
+
+// Every server's model list for the OpenCode settings: { gateway: [...] | null, <name>: [...] | null }.
+async function allLives() {
+  const [gatewayLive, named] = await Promise.all([gatewayUrl() ? gatewayModels({ timeoutMs: serverNames(userConfig()).length ? 4000 : undefined }) : null, serverModels()])
+  return {
+    gateway: gatewayLive,
+    named,
+    lives: { ...(gatewayLive ? { [DEFAULT_SERVER]: gatewayLive.models } : {}), ...Object.fromEntries(Object.entries(named).map(([name, state]) => [name, state.models])) },
+  }
 }
 
 function option(args, name) {
@@ -205,32 +286,59 @@ function option(args, name) {
   return value
 }
 
+const SETUP_USAGE = [
+  "usage: ghost setup --gateway <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]",
+  "       ghost setup --server <name> --url <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]",
+  "       ghost setup --scan [--host <name>]... [--no-mdns] [--json]",
+].join("\n")
+
 async function setupCommand(args) {
-  const known = new Set(["--gateway", "--ca", "--store", "--key-stdin", "--no-key", "--no-doctor"])
-  const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !["--gateway", "--ca", "--store"].includes(args[i - 1]))
+  const valued = ["--gateway", "--server", "--url", "--ca", "--store", "--host"]
+  const known = new Set([...valued, "--key-stdin", "--no-key", "--no-doctor", "--scan", "--no-mdns", "--json"])
+  const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !valued.includes(args[i - 1]))
   const url = option(args, "--gateway")
-  if (!url || unknown.length) {
-    console.error(`usage: ghost setup --gateway <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]${unknown.length ? `\nghost: unknown option ${unknown[0]}` : ""}`)
+  const server = option(args, "--server")
+  const scanning = args.includes("--scan")
+  if (unknown.length || [url, server, scanning].filter(Boolean).length !== 1 || (server && !option(args, "--url"))) {
+    console.error(`${SETUP_USAGE}${unknown.length ? `\nghost: unknown option ${unknown[0]}` : ""}`)
     return 2
   }
+  const again = () => {
+    gatewayCache = null
+    serversCache = null
+    console.log("")
+    return main(["doctor", "--models"])
+  }
+  if (scanning) {
+    const { code, kept } = await scanCommand(args, { readConfig: () => userConfig(), writeConfig: writeUserConfig })
+    if (code || !kept.length || args.includes("--no-doctor") || args.includes("--json")) return code
+    return again()
+  }
+  if (server && (server === DEFAULT_SERVER || !SERVER_NAME.test(server))) {
+    console.error(`ghost: ${server === DEFAULT_SERVER ? `"${DEFAULT_SERVER}" is the gateway's own name (ghost setup --gateway)` : "a server's name is a lower-case word: letters, digits and hyphens, such as desk"}`)
+    return 2
+  }
+  const target = url ?? option(args, "--url")
   let key
   if (args.includes("--no-key")) key = ""
   else if (args.includes("--key-stdin")) key = await readAll(process.stdin)
-  else if (process.stdin.isTTY) key = await promptHidden(`Key for ${url} (not shown): `)
+  else if (process.stdin.isTTY) key = await promptHidden(server ? `Key for ${target} (not shown; Enter if it takes none): ` : `Key for ${target} (not shown): `)
   else key = await readAll(process.stdin)
-  const store = args.includes("--no-key") ? "none" : option(args, "--store") || defaultStore()
-  const saved = await setup({ url, key, ca: option(args, "--ca"), store, configFile: userConfigPath(), readConfig: () => userConfig() })
-  console.log(`gateway: ${saved.url} answers with ${saved.models.length} ${saved.models.length === 1 ? "model" : "models"}`)
+  // A server of your own (Ollama, LM Studio) usually takes no key: an empty one means none.
+  const none = args.includes("--no-key") || (server && !key)
+  const store = none ? "none" : option(args, "--store") || defaultStore()
+  const saved = await setup({ url: target, key, ca: option(args, "--ca"), store, configFile: userConfigPath(), readConfig: () => userConfig(), server })
+  console.log(`${server ? `server ${server}` : "gateway"}: ${saved.url} answers with ${saved.models.length} ${saved.models.length === 1 ? "model" : "models"}`)
   const shown = (file) => (file.startsWith(`${home}${path.sep}`) ? `~${file.slice(home.length)}` : file)
-  const where = { keyring: "the key in your login keyring", file: `the key in ${shown(path.join(path.dirname(userConfigPath()), "gateway.key"))} (only you can read it)`, none: "no key needed" }[saved.store]
+  const keyFile = path.join(path.dirname(userConfigPath()), server ? `server-${server}.key` : "gateway.key")
+  const where = { keyring: "the key in your login keyring", file: `the key in ${shown(keyFile)} (only you can read it)`, none: "no key needed" }[saved.store]
   console.log(`saved: the URL${saved.ca ? " and CA" : ""} in ${shown(userConfigPath())}; ${where}`)
+  if (server && saved.models.length) console.log(`Put a role on it in ghost.json "models", e.g.  "local-coder": "${server}/${saved.models[0]}"`)
   if (args.includes("--no-doctor")) return 0
-  console.log("")
-  gatewayCache = null
-  return main(["doctor", "--models"])
+  return again()
 }
 
-function prepareConfigHome(live) {
+function prepareConfigHome(lists) {
   const own = path.join(ROOT, "config")
   fs.mkdirSync(path.join(own, "opencode"), { recursive: true })
   if (fs.existsSync(configHome)) {
@@ -240,7 +348,7 @@ function prepareConfigHome(live) {
       if (!fs.existsSync(link)) fs.symlinkSync(path.join(configHome, name), link)
     }
   }
-  fs.writeFileSync(path.join(own, "opencode", "opencode.json"), `${JSON.stringify(settings({ live }), null, 2)}\n`)
+  fs.writeFileSync(path.join(own, "opencode", "opencode.json"), `${JSON.stringify(settings(lists ?? {}), null, 2)}\n`)
   return own
 }
 
@@ -252,11 +360,18 @@ async function main(argv) {
       return 2
     }
     const user = userConfig()
-    const report = doctorModels({ gateway: await gatewayModels(), engines: new Set(), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
+    const named = serverNames(user).length
+    const { gateway: gatewayState, named: servers } = named ? await allLives() : { gateway: await gatewayModels(), named: null }
+    const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, engines: new Set(), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
     console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report))
     return 0
   }
   if (command === "config") {
+    if (serverNames(userConfig()).length) {
+      const { lives } = await allLives()
+      console.log(JSON.stringify(settings({ lives }), null, 2))
+      return 0
+    }
     const live = await gatewayModels()
     console.log(JSON.stringify(settings({ live: live.models }), null, 2))
     return 0
@@ -336,17 +451,32 @@ function writeUserConfig(next) {
   fs.renameSync(`${userConfigPath()}.tmp`, userConfigPath())
 }
 
+// Node and OpenCode read one extra CA file: with several private CAs (the gateway's and servers'), one
+// bundle of them all in ghost's own folder.
+function caBundle(files) {
+  const bundle = path.join(ROOT, "servers-ca.pem")
+  fs.mkdirSync(ROOT, { recursive: true })
+  fs.writeFileSync(`${bundle}.tmp`, files.map((file) => fs.readFileSync(file, "utf8").trim()).join("\n") + "\n", { mode: 0o644 })
+  fs.renameSync(`${bundle}.tmp`, bundle)
+  return bundle
+}
+
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(argv, { session = true } = {}) {
   const host = opencodeHost()
   if (session && !gatewayUrl()) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is.")
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
-  const live = session && gatewayUrl() ? await gatewayModels() : { models: null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(live.models), OPENCODE_DB: path.join(ROOT, "ghost.db") }
+  // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
+  const named = namedServers()
+  const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
+  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(lists), OPENCODE_DB: path.join(ROOT, "ghost.db") }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"
-  if (ca && !env.NODE_EXTRA_CA_CERTS) env.NODE_EXTRA_CA_CERTS = ca
+  for (const server of named) env[keyEnv(server.name)] = server.key || env[keyEnv(server.name)] || "none"
+  const cas = [...new Set([env.NODE_EXTRA_CA_CERTS, ca, ...named.map((server) => server.ca)].filter(Boolean))]
+  if (named.some((server) => server.ca) && cas.length > 1) env.NODE_EXTRA_CA_CERTS = caBundle(cas)
+  else if (cas.length && !env.NODE_EXTRA_CA_CERTS) env.NODE_EXTRA_CA_CERTS = cas[0]
   const tickets = ticketsConfig(userConfig(), userConfigPath())
   if (tickets && !env.GHOST_TICKETS_KEY) {
     const { key: ticketsKey } = readTicketsKey(tickets, { configFile: userConfigPath() })

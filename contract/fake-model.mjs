@@ -79,6 +79,9 @@ export function script(body) {
 
   if (!hasTools) return { text: "Contract session" }
 
+  // A session on a server that goes down (run.mjs serverDownChecks): it answers on whichever server it is on.
+  if (all.includes("SERVERDOWN-PROBE")) return { text: "SERVERDOWN-DONE" }
+
   if (!system.includes("You are the Lead") && all.includes("FANOUT-CHILD")) {
     const child = FANOUT.find((entry) => system.includes(`You are the ${entry.job[0].toUpperCase()}${entry.job.slice(1)}`))
     return { text: child ? `${child.answer}: ${child.says}` : "FANOUT-OTHER", delayMs: FANOUT_MS }
@@ -282,7 +285,8 @@ export function startFakeModel({ port = 0 } = {}) {
         url: `http://127.0.0.1:${server.address().port}/v1`,
         requests,
         limit: (model, shape) => (shape ? limits.set(model, shape) : limits.delete(model)),
-        close: () => new Promise((r) => server.close(r)),
+        // Keep-alive connections are closed too, so a client sees the server go away at once.
+        close: () => new Promise((r) => (server.closeAllConnections?.(), server.close(r))),
       }),
     ),
   )

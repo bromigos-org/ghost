@@ -1,0 +1,72 @@
+{
+  "update": "disable",
+  "share": "disabled",
+  "experimental": {
+    "todo": true
+  },
+  "plugins": [
+    {
+      "package": "<HARNESS>/adapters/opencode",
+      "options": {
+        "provider": "lab",
+        "events": "<HOME>/xdg_state_home/ghost-shift/sessions",
+        "models": {
+          "local": "qwen3:8b"
+        },
+        "fallover": false,
+        "available": [
+          "chatgpt-main",
+          "qwen3:8b"
+        ]
+      }
+    },
+    {
+      "package": "<HARNESS>/opencode-layer",
+      "options": {}
+    }
+  ],
+  "model": "lab/chatgpt-main",
+  "providers": {
+    "lab": {
+      "name": "ghost gateway",
+      "settings": {
+        "baseURL": "<LIVE>",
+        "apiKey": "{env:GHOST_GATEWAY_KEY}"
+      },
+      "models": {
+        "chatgpt-main": {
+          "name": "chatgpt-main",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "qwen3:8b": {
+          "name": "qwen3:8b",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}

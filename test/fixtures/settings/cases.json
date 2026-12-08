@@ -1,0 +1,17 @@
+[
+  { "name": "no-gateway", "config": {} },
+  { "name": "gateway-down", "config": { "gateway": { "url": "http://127.0.0.1:9/v1", "key": "none" } } },
+  {
+    "name": "gateway-live",
+    "keyFile": true,
+    "config": {
+      "gateway": { "url": "<LIVE>", "key": "file" },
+      "models": { "local": "qwen3:8b", "local-coder": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
+      "fallover": { "chains": { "builder:quick": ["local-coder", "local"] }, "holdMs": 1000 },
+      "guard": { "escalate": false },
+      "delegation": { "maxChildren": 2, "worktrees": false },
+      "mcp": { "servers": { "docs": { "type": "remote", "url": "https://mcp.example.com/mcp" } } }
+    }
+  },
+  { "name": "fallover-off", "config": { "gateway": { "url": "<LIVE>", "key": "none" }, "fallover": false, "models": { "local": "qwen3:8b" } } }
+]

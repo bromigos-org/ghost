@@ -41,7 +41,8 @@ export function createOpenCodeEngine({ hub }) {
 
     async startSession({ folder, job, lane, model, mode, text, title, jobName, hardDenies = "deny" }) {
       const key = agentId(job, lane)
-      const row = hub.live().get(key)
+      // A plan that is out or a server that is down is skipped for a new session too.
+      const row = hub.fallover ? hub.fallover.current(job, lane, hub.live().get(key)) : hub.live().get(key)
       if (!row && !model) throw Object.assign(new Error(`the ${jobName} has no live model on this machine`), { code: "unavailable" })
       const policy = getJob(job).policy
       const asks = hardDenies === "ask" ? hardDenyAskRules(policy) : []
@@ -49,7 +50,7 @@ export function createOpenCodeEngine({ hub }) {
       const permissions = rules.length ? rules : undefined
       const created = await ctx().session.create({
         agent: key,
-        model: { providerID: hub.provider, id: model ?? row.model },
+        model: model ? (hub.servers?.on ? hub.servers.refOf(model) : { providerID: hub.provider, id: model }) : (hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }),
         title: (title ?? `${jobName}: ${text}`).slice(0, 80),
         location: { directory: folder },
         ...(permissions ? { permissions } : {}),

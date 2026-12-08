@@ -1,18 +1,24 @@
-// A session whose plan runs out moves to the next model of its job's chain, with no human step.
-// The rules are the core's (packages/jobs/src/plans.js); this file reads OpenCode 2's own
-// events and acts through its documented API:
-//   session.execution.failed   a turn ended on an error; OpenCode classes quota answers as "provider.quota"
+// A session whose plan runs out, or whose server stops answering, moves to the next model of its job's
+// chain, with no human step. The rules are the core's (packages/jobs/src/plans.js); this file reads
+// OpenCode 2's own events and acts through its documented API:
+//   session.execution.failed   a turn ended on an error; OpenCode classes quota answers as "provider.quota",
+//                              an unreachable host as "provider.transport", a 5xx as an internal error
 //   session.retry.scheduled    OpenCode will retry a rate-limited turn at `at`; a retry an hour away is a
-//                              plan limit, so the turn is interrupted and moved instead of waiting
+//                              plan limit, so the turn is interrupted and moved instead of waiting. A server
+//                              still down after `downAfterRetries` of OpenCode's own retries is moved too.
 //   ctx.session.switchModel    the session's next turn runs on the new model; its history stays
 //   ctx.session.prompt         the turn is asked again on the new model, so nobody has to say "go on"
-// Each move is a `model.switched` event (reason plan_limit) on the session's stream; when the plan's reset
-// time passes, the session moves back to its first choice (reason plan_reset).
+// Each move is a `model.switched` event on the session's stream: reason plan_limit, and plan_reset when the
+// plan's reset time passes and the session moves back to its first choice. With named servers (ghost.json
+// "servers"), reason server_down when its server did not answer, and server_up when a health probe of that
+// server (every `probeMs`) sees it answer again and the session moves back.
 
-import { createPlanBook, DEFAULTS, fromAgentId, getJob, limitFrom, pausedNote, resolve } from "../../../packages/jobs/src/index.js"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, pausedNote, qualify, resolve } from "../../../packages/jobs/src/index.js"
+import { probeServer, serverMap } from "./servers.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
 export const CONTINUE_TEXT = "Your previous model hit its plan limit, so this session moved to another model. Carry on from where you stopped."
+export const DOWN_TEXT = "Your previous model's server stopped answering, so this session moved to a model on another server. Carry on from where you stopped."
 const MAX_TIMER = 2 ** 31 - 1
 
 // A reset time as the owner reads it: "3:00 PM" in this machine's time zone (or `timeZone`), with the
@@ -25,62 +31,102 @@ export function clockTime(iso, timeZone, now = Date.now()) {
   return day(at) === day(new Date(now)) ? time : `${day(at)}, ${time}`
 }
 
-// options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone }
-export function createFallover({ ctx, provider, log, translator, liveModel = () => null, available = () => null, engines = () => new Set(), models = {}, options = {}, now = () => Date.now() }) {
+// options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone, probeMs,
+// downAfterRetries }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
+// (server) => Promise<boolean>, by default its /models; `onServers`: called when a server goes down or up.
+export function createFallover({
+  ctx,
+  provider,
+  log,
+  translator,
+  liveModel = () => null,
+  available = () => null,
+  engines = () => new Set(),
+  models = {},
+  options = {},
+  now = () => Date.now(),
+  servers = serverMap({}, provider),
+  down = [],
+  probe = null,
+  onServers = null,
+}) {
   const settings = { ...DEFAULTS, ...options }
-  const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models })
-  const moved = new Map() // session -> { job, lane, home, current }
+  const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
+  const moved = new Map() // session -> { job, lane, home, current, paused, why }
   const busy = new Set()
+  const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
   let timer = null
+  for (const server of servers.on ? down : []) book.markDown(server, now())
 
   const sessionOf = async (sessionID) => {
     const info = await ctx().session.get({ sessionID }).catch(() => null)
     return info?.data ?? info
   }
 
-  const pick = (job, lane) =>
-    resolve(job, { lane, available: available(), engines: engines(), chains: settings.chains ?? {}, models, exclude: book.excluded(chainFor(job, lane), now()) })
-  const chainFor = (job, lane) => resolve(job, { lane, available: available(), engines: engines(), chains: settings.chains ?? {}, models }).chain
+  const route = (job, lane, exclude) =>
+    resolve(job, { lane, available: available(), engines: engines(), chains: settings.chains ?? {}, models, servers: servers.names, ...(exclude ? { exclude } : {}) })
+  const chainFor = (job, lane) => route(job, lane).chain
+  const pick = (job, lane) => route(job, lane, book.excluded(chainFor(job, lane), now()))
+  const idOf = (row) => qualify(row.server, row.model)
+  const isHeld = (id) => book.isOut(book.planOf(id), now()) || book.isDown(book.serverOf(id))
 
-  async function onLimit(data, retrying) {
-    const sessionID = data.sessionID
+  // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
+  function reasonOf(data, retrying) {
     const error = data.error ?? {}
-    const limit = limitFrom({ kind: error.type, status: error.status, message: error.message, body: error.response?.body, retryAfterMs: error.retryAfterMs }, {
-      now: now(),
-      minRetryMs: settings.minRetryMs,
-    })
-    if (!limit || busy.has(sessionID)) return null
+    const reported = { kind: error.type, status: error.status, message: error.message, body: error.response?.body, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+    const limit = limitFrom(reported, { now: now(), minRetryMs: settings.minRetryMs })
+    if (limit) return { why: "plan_limit", limit }
+    if (!servers.on) return null
+    const gone = downFrom(reported)
+    // OpenCode retries a failed request itself; a server is down once those retries did not reach it.
+    if (!gone || (retrying && !((data.attempt ?? 0) >= settings.downAfterRetries))) return null
+    return { why: "server_down", gone }
+  }
+
+  async function onFailure(data, retrying) {
+    const sessionID = data.sessionID
+    const reason = reasonOf(data, retrying)
+    if (!reason || busy.has(sessionID)) return null
     const info = await sessionOf(sessionID)
     const agent = fromAgentId(String(info?.agent ?? ""))
     // A session started on its agent has no model of its own: it runs on the agent's live pick.
-    const from = moved.get(sessionID)?.current ?? info?.model?.id ?? liveModel(String(info?.agent ?? "")) ?? null
+    const from = moved.get(sessionID)?.current ?? servers.idOf(info?.model) ?? liveModel(String(info?.agent ?? "")) ?? null
     if (!agent || !from) return null
     busy.add(sessionID)
     try {
       const plan = book.planOf(from)
-      book.markOut(plan, limit.resets_at, now())
+      const server = book.serverOf(from)
+      if (reason.limit) book.markOut(plan, reason.limit.resets_at, now())
+      else if (!server) return null
+      else if (book.markDown(server, now())) onServers?.({ down: [server] })
       arm()
       const next = pick(agent.job, agent.lane)
       if (retrying) await ctx().session.interrupt({ sessionID }).catch(() => {})
       if (next.unavailable) {
-        const first = book.nextReset(now())
-        await log.emit(sessionID, "state.changed", { state: "blocked", why: "plan_limit" }, { actor: "ghost" })
-        await log.emit(sessionID, "note", { text: pausedNote(getJob(agent.job).name, clockTime(first?.resets_at, settings.timeZone, now())) }, { actor: "engine" })
-        moved.set(sessionID, { ...agent, home: moved.get(sessionID)?.home ?? from, current: from, paused: true })
+        await log.emit(sessionID, "state.changed", { state: "blocked", why: reason.why }, { actor: "ghost" })
+        const name = getJob(agent.job).name
+        const text = reason.limit ? pausedNote(name, clockTime(book.nextReset(now())?.resets_at, settings.timeZone, now())) : downNote(name, book.downServers(), settings.probeMs)
+        await log.emit(sessionID, "note", { text }, { actor: "engine" })
+        moved.set(sessionID, { ...agent, home: moved.get(sessionID)?.home ?? from, current: from, paused: true, why: reason.why })
         return { paused: true }
       }
-      await ctx().session.switchModel({ sessionID, model: { providerID: provider, id: next.model } })
+      const to = idOf(next)
+      await ctx().session.switchModel({ sessionID, model: servers.ref(next) })
       const home = moved.get(sessionID)?.home ?? from
-      moved.set(sessionID, { ...agent, home, current: next.model, paused: false })
+      moved.set(sessionID, { ...agent, home, current: to, paused: false, why: reason.why })
+      const { limit, gone } = reason
       await log.emit(
         sessionID,
         "model.switched",
-        { job: agent.job, lane: agent.lane ?? null, from, to: next.model, reason: "plan_limit", plan, provider: limit.provider, status: limit.status, resets_at: limit.resets_at, skipped: next.skipped },
+        limit
+          ? { job: agent.job, lane: agent.lane ?? null, from, to, reason: "plan_limit", plan, provider: limit.provider, status: limit.status, resets_at: limit.resets_at, skipped: next.skipped }
+          : { job: agent.job, lane: agent.lane ?? null, from, to, reason: "server_down", server, to_server: next.server, status: gone.status, why: gone.why, skipped: next.skipped },
         { actor: "engine" },
       )
-      translator?.expectMessage(sessionID, CONTINUE_TEXT, "ghost")
-      await ctx().session.prompt({ sessionID, text: CONTINUE_TEXT })
-      return { to: next.model }
+      const text = limit ? CONTINUE_TEXT : DOWN_TEXT
+      translator?.expectMessage(sessionID, text, "ghost")
+      await ctx().session.prompt({ sessionID, text })
+      return { to }
     } finally {
       busy.delete(sessionID)
     }
@@ -90,20 +136,34 @@ export function createFallover({ ctx, provider, log, translator, liveModel = () 
   async function restoreDue() {
     const done = []
     for (const [sessionID, entry] of moved) {
-      if (busy.has(sessionID) || book.isOut(book.planOf(entry.home), now())) continue
+      const back = entry.why === "server_down"
+      // A session paused because every server was down takes the first one that answers again.
+      const anyServer = back && entry.paused
+      if (busy.has(sessionID) || (isHeld(entry.home) && !anyServer)) continue
       const best = pick(entry.job, entry.lane)
-      if (best.unavailable || best.model !== entry.home) continue
+      if (best.unavailable) continue
+      const to = idOf(best)
+      const home = to === entry.home
+      if (!home && !anyServer) continue
       busy.add(sessionID)
       try {
-        await ctx().session.switchModel({ sessionID, model: { providerID: provider, id: entry.home } })
+        await ctx().session.switchModel({ sessionID, model: servers.ref(best) })
         await log.emit(
           sessionID,
           "model.switched",
-          { job: entry.job, lane: entry.lane ?? null, from: entry.current, to: entry.home, reason: "plan_reset", plan: book.planOf(entry.home), provider: null, status: null, resets_at: null, skipped: [] },
+          back
+            ? { job: entry.job, lane: entry.lane ?? null, from: entry.current, to, reason: "server_up", server: book.serverOf(to), skipped: best.skipped }
+            : { job: entry.job, lane: entry.lane ?? null, from: entry.current, to: entry.home, reason: "plan_reset", plan: book.planOf(entry.home), provider: null, status: null, resets_at: null, skipped: [] },
           { actor: "engine" },
         )
-        if (entry.paused) await ctx().session.prompt({ sessionID, text: CONTINUE_TEXT.replace("moved to another model", "is back on its first model") })
-        done.push(sessionID)
+        if (entry.paused) {
+          const text = back
+            ? `This session's server answers again, so it carries on ${home ? "on its first model" : `on ${to}`}. Carry on from where you stopped.`
+            : CONTINUE_TEXT.replace("moved to another model", "is back on its first model")
+          await ctx().session.prompt({ sessionID, text })
+        }
+        if (home) done.push(sessionID)
+        else moved.set(sessionID, { ...entry, current: to, paused: false })
       } catch {
         // The session is gone or busy; the next event tries again.
       } finally {
@@ -115,31 +175,55 @@ export function createFallover({ ctx, provider, log, translator, liveModel = () 
     return done
   }
 
+  // Ask each down server whether it answers again; those that do are marked up.
+  async function probeDown() {
+    const up = []
+    for (const server of book.downServers()) {
+      if (await Promise.resolve(probeOne(server)).catch(() => false)) {
+        book.markUp(server)
+        up.push(server)
+      }
+    }
+    if (up.length) onServers?.({ up })
+    return up
+  }
+
+  async function tick() {
+    if (book.downServers().size) await probeDown()
+    await restoreDue()
+  }
+
   function arm() {
     if (timer) clearTimeout(timer)
     timer = null
     const first = book.nextReset(now())
-    if (!first && ![...moved.values()].length) return
-    const wait = first ? Math.min(Math.max(first.until - now(), 0) + 1000, MAX_TIMER) : 60_000
-    timer = setTimeout(() => void restoreDue().catch(() => {}), wait)
+    const anyDown = book.downServers().size > 0
+    if (!first && !moved.size && !anyDown) return
+    let wait = first ? Math.min(Math.max(first.until - now(), 0) + 1000, MAX_TIMER) : 60_000
+    if (anyDown) wait = Math.min(wait, settings.probeMs)
+    timer = setTimeout(() => void tick().catch(() => {}), wait)
     timer.unref?.()
   }
+  arm()
 
   return {
     book,
     moved,
     models,
     settings,
-    // The live pick for new work while a plan is out: the row as it is when nothing in it is out.
+    servers,
+    // The live pick for new work while a plan is out or a server is down: the row as it is when nothing in
+    // it is held.
     current(job, lane, row) {
-      if (!row || !book.isOut(book.planOf(row.model), now())) return row
+      if (!row || !isHeld(qualify(row.server, row.model))) return row
       const next = pick(job, lane)
       return next.unavailable ? null : { ...row, ...next, job, lane: lane ?? row.lane }
     },
     restoreDue,
+    probeDown,
     async handle(event) {
-      if (event?.type === "session.execution.failed") return onLimit(event.data ?? {}, false)
-      if (event?.type === "session.retry.scheduled") return onLimit(event.data ?? {}, true)
+      if (event?.type === "session.execution.failed") return onFailure(event.data ?? {}, false)
+      if (event?.type === "session.retry.scheduled") return onFailure(event.data ?? {}, true)
       if (event?.type === "session.execution.succeeded" && moved.size) return restoreDue()
       return null
     },
