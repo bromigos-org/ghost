@@ -7,6 +7,10 @@
 // ghost starts a private `opencode serve` of its own on 127.0.0.1 (a random port and password, no plugins,
 // the same session database) when there is something to import, and stops it after a minute with nothing
 // to do. The running OpenCode sees what it imported at once: it is the same as `opencode session import`.
+// Two OpenCode processes on one database is what OpenCode's own CLI does too (`opencode session import
+// --standalone` beside a running TUI): its store is SQLite in WAL mode (journal_mode = WAL, busy_timeout =
+// 5000 ms), so writers take turns and readers see each commit. ghost re-imports (delete, then import) only
+// a session nobody has written in since its last import.
 //
 // Each session's id comes from its source (the same source, the same id), so importing twice is a no-op
 // (409). It holds a first message from ghost (where it came from, that its turns are history and not

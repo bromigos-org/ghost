@@ -50,7 +50,7 @@ import { connect, controlPaths, request } from "../packages/control/src/index.js
 import { agentId, parseRung, qualify, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
 import { FANOUT_MS, LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
-import { codexFixture, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
+import { codexFixture, GH_TOKEN, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
 import { mirrorSessionId } from "../packages/transfer/src/index.js"
 import { readEvents } from "../packages/session/src/index.js"
 import { CACHE, HARNESS, installHost } from "./host.mjs"
@@ -107,7 +107,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
   fs.mkdirSync(project, { recursive: true })
   fs.writeFileSync(path.join(project, "fixture.txt"), "contract fixture marker\n")
   // A Claude Code and a Codex session where those tools keep them, for ghost to find by itself (10).
-  const mirrored = sessionHome(home, { claude: 1, codex: 1, cwdOf: () => project, firstLine: (tool) => (tool === "codex" ? `Add a health check to the server. My key is ${OPENAI_KEY}.` : "Fix the footer link.") })
+  const mirrored = sessionHome(home, { claude: 1, codex: 1, cwdOf: () => project, firstLine: (tool) => (tool === "codex" ? `Add a health check to the server. My key is ${OPENAI_KEY}.` : `Fix the footer link. Use ${GH_TOKEN} for the API.`) })
   fs.writeFileSync(path.join(project, "package.json"), `${JSON.stringify({ name: "contract-project", private: true, scripts: { test: "node -e \"process.exit(0)\"" } })}\n`)
   // Unix socket paths are short, so the runtime folder sits directly under a short temp root.
   const runtime = fs.mkdtempSync(path.join(os.tmpdir().length < 40 ? os.tmpdir() : "/tmp", "gs-rt-"))
@@ -533,9 +533,23 @@ async function mirrorChecks({ check, api, eventsDir, runtime, mirrored, messages
   const answered = continued ? await until("the answer there", async () => ((await messagesText(native.id)) ?? "").includes("IMPORT-CONTINUED"), { timeout: 30_000 }).catch(() => false) : false
   check("writing in one continues it there, from its history, linked to its source", Boolean(continued?.data.session === native?.id && answered), continued?.data.session ?? "no mirror.continued")
 
-  fs.appendFileSync(mirrored.claude[0], `${JSON.stringify({ sessionId: "6f0c0000-0000-4000-8000-000000000001", type: "user", isSidechain: false, timestamp: "2026-12-06T19:00:00.000Z", message: { role: "user", content: `and the header, token=${OPENAI_KEY}` } })}\n`)
+  fs.appendFileSync(mirrored.claude[0], `${JSON.stringify({ sessionId: "6f0c0000-0000-4000-8000-000000000001", type: "user", isSidechain: false, timestamp: "2026-12-06T19:00:00.000Z", message: { role: "user", content: `and the header, token=${OPENAI_KEY} and ${GH_TOKEN}` } })}\n`)
   const update = await until("the update from Claude Code", async () => readEvents(eventsDir, claude).events.find((event) => event.type === "mirror.updated"), { timeout: 20_000 }).catch(() => null)
   check("more work in Claude Code shows up while ghost runs, as a mirror.updated event with the new time", update?.data.updated === "2026-12-06T19:00:00.000Z" && update?.data.added === 1, JSON.stringify(update?.data ?? null))
+
+  // What OpenCode stored, read back through its own export: the planted ghp_ token and sk- key (in the
+  // first line and in the turn added later, which was imported again since nobody wrote there) are masked.
+  const claudeNative = natives.find((row) => row.title.startsWith("Claude Code · "))
+  const exported = claudeNative ? await until("the later turn imported", async () => {
+    const all = ((await api("GET", "/api/session").catch(() => null))?.data ?? []).filter((row) => row.id === claudeNative.id || row.parentID === claudeNative.id || row.id === native?.id || row.parentID === native?.id)
+    const text = JSON.stringify(await Promise.all(all.map((row) => api("GET", `/api/experimental/session/${row.id}/export`).catch(() => null))))
+    return text.includes("and the header") ? text : null
+  }, { timeout: 30_000 }).catch(() => "") : ""
+  check(
+    "what OpenCode stored through the import API has the planted ghp_ token and sk- key masked, in the first line and in a turn added later",
+    exported.includes("and the header") && exported.includes("[secret]") && !exported.includes(OPENAI_KEY) && !exported.includes(GH_TOKEN) && !exported.includes("ghp_") && !exported.includes("sk-proj-"),
+    exported ? `${(exported.match(/\[secret\]/g) ?? []).length} masked` : "no export",
+  )
 }
 
 // A ticket service that speaks ghost-shift.tickets/1, with a one-company map, keeping what it was sent.
