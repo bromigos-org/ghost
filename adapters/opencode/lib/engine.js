@@ -63,6 +63,31 @@ export function createOpenCodeEngine({ hub }) {
       return { session, job, model: model ?? row.model, mode, hard_denies: asks.length ? "ask" : "deny" }
     },
 
+    // What a session of ghost's own that stands for a mirrored Claude Code or Codex one runs as: the Lead,
+    // on its live model, in ASK mode.
+    nativeSpec({ job = "lead", sourceModel = null } = {}) {
+      const key = agentId(job)
+      const row = hub.fallover ? hub.fallover.current(job, undefined, hub.live().get(key)) : hub.live().get(key)
+      const permissions = askRules(permissionRules(getJob(job).policy, { delegateTool: hub.tool }))
+      return {
+        agent: key,
+        model: row ? (hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }) : null,
+        permissions,
+        sourceModel,
+        metadata: { job, lane: null, mode: "ask", hardDenies: "deny", startedBy: "ghost" },
+      }
+    },
+
+    // A session's info, or null when it is gone.
+    async sessionInfo(session) {
+      const info = await ctx().session.get({ sessionID: session }).catch(() => null)
+      return info?.data ?? info ?? null
+    },
+
+    async retitle(session, title) {
+      await ctx().session.update({ sessionID: session, title })
+    },
+
     async steer(steer) {
       if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote")
       await hub.applySteer(steer)

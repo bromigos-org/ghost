@@ -1,0 +1,379 @@
+// Finding this computer's Claude Code and Codex sessions, for the mirror (mirror.js), which lists them next to
+// ghost's own and keeps them current.
+//
+// What it reads, and nothing more:
+//   Claude Code  <CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/*.jsonl          (its subagents' transcripts,
+//                <...>/projects/*/<session>/subagents/agent-*.jsonl            go under their session)
+//   Codex        <CODEX_HOME or ~/.codex>/sessions/**/rollout-*.jsonl          (its subagent threads go under
+//                                                                             their session)
+// The names, sizes and times of those files; the first 8 KB of each Codex file, to tell its subagent
+// threads and their sessions; the last 64 KB of a subagent transcript for its outcome, when its session's
+// brief is made; and for the sessions on the page being listed only, the first 256 KB and the last 64 KB of each
+// file: the folder, the last activity and the first line the person typed. Never a tool's settings,
+// sign-ins, history index or databases, and never a whole session file (that is the import, when the
+// person opens one). Nothing is sent anywhere. The first line is cut short and goes through the same
+// secret masks as every imported text (packages/session's redact).
+//
+// A listing is newest first and holds every session (up to 20,000 per tool); subagent transcripts (Claude
+// Code's agent-*.jsonl, Codex's subagent threads) are not sessions of their own but are counted under their
+// session. A page holds 20 by default (200 at most), and `next_offset` says where the next starts.
+
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { redact } from "../../session/src/index.js"
+
+export const DISCOVER_LIMITS = { head: 256 * 1024, tail: 64 * 1024, probe: 8 * 1024, page: 20, maxPage: 200, files: 20000, first: 120 }
+export const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", ghost: "ghost" }
+const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+
+// Where each tool keeps its sessions, honouring the same overrides the tools themselves do.
+export function sessionRoots(env = process.env, home = os.homedir()) {
+  return {
+    "claude-code": path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects"),
+    codex: path.join(env.CODEX_HOME || path.join(home, ".codex"), "sessions"),
+  }
+}
+
+// A session's id from its file name: Claude Code names the file after the session, Codex ends the rollout's
+// name with it.
+export function idOfFile(file) {
+  return path.basename(file).match(UUID)?.[1]?.toLowerCase() ?? null
+}
+
+export const refOf = (tool, id) => `${tool}:${id}`
+export function parseRef(text) {
+  const match = /^(claude-code|codex):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
+  return match ? { tool: match[1].toLowerCase(), id: match[2].toLowerCase() } : null
+}
+
+const entries = (dir) => {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+}
+const statOf = (file) => {
+  try {
+    const stat = fs.statSync(file)
+    return stat.isFile() && stat.size > 0 ? stat : null
+  } catch {
+    return null
+  }
+}
+
+// The candidate files: names and stats only, links not followed. `tally` counts every file looked at and why
+// one is not a session of its own. Claude Code's subagents (<project>/<session>/subagents/agent-*.jsonl) go
+// to `children`, under their session's id.
+function claudeFiles(root, tally, children) {
+  const found = []
+  for (const project of entries(root)) {
+    if (!project.isDirectory()) continue
+    for (const entry of entries(path.join(root, project.name))) {
+      const file = path.join(root, project.name, entry.name)
+      if (entry.isDirectory() && idOfFile(`${entry.name}.jsonl`)) {
+        for (const agent of entries(path.join(file, "subagents"))) {
+          if (!agent.isFile() || !agent.name.endsWith(".jsonl")) continue
+          const child = path.join(file, "subagents", agent.name)
+          const stat = statOf(child)
+          tally.files++
+          if (!stat) {
+            tally.skipped.empty++
+            continue
+          }
+          const parent = entry.name.toLowerCase()
+          if (!children.has(parent)) children.set(parent, [])
+          children.get(parent).push({ tool: "claude-code", file: child, id: agent.name.slice(0, -6), parent, mtimeMs: stat.mtimeMs, size: stat.size })
+        }
+        continue
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue
+      tally.files++
+      if (!idOfFile(entry.name)) {
+        tally.skipped.name++
+        continue
+      }
+      const stat = statOf(file)
+      if (stat) found.push({ tool: "claude-code", file, id: idOfFile(entry.name), mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
+      else tally.skipped.empty++
+    }
+  }
+  return found
+}
+
+function codexFiles(root, tally, depth = 0, found = []) {
+  for (const entry of entries(root)) {
+    const file = path.join(root, entry.name)
+    if (entry.isDirectory() && depth < 4) codexFiles(file, tally, depth + 1, found)
+    else if (entry.isFile() && /^rollout-.*\.jsonl$/.test(entry.name)) {
+      tally.files++
+      if (!idOfFile(entry.name)) {
+        tally.skipped.name++
+        continue
+      }
+      const stat = statOf(file)
+      if (stat) found.push({ tool: "codex", file, id: idOfFile(entry.name), mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
+      else tally.skipped.empty++
+    }
+  }
+  return found
+}
+
+function readRange(file, start, length) {
+  const fd = fs.openSync(file, "r")
+  try {
+    const buffer = Buffer.alloc(length)
+    const read = fs.readSync(fd, buffer, 0, length, start)
+    return buffer.subarray(0, read).toString("utf8")
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+// Whole JSON records from a slice of a file: a cut line at either end is dropped.
+function records(text, { cutStart = false, cutEnd = false } = {}) {
+  const lines = text.split("\n")
+  if (cutStart) lines.shift()
+  if (cutEnd) lines.pop()
+  return lines.flatMap((line) => {
+    if (!line.trim()) return []
+    try {
+      return [JSON.parse(line)]
+    } catch {
+      return []
+    }
+  })
+}
+
+// A Codex subagent thread names its parent near the top of its first record: the parent's id, or "?" when
+// it says it is one without naming the parent.
+function codexParent(file) {
+  let head
+  try {
+    head = readRange(file, 0, DISCOVER_LIMITS.probe)
+  } catch {
+    return null
+  }
+  const named = /"parent_thread_id"\s*:\s*"([0-9a-f-]{36})"/i.exec(head)?.[1]
+  if (named) return named.toLowerCase()
+  return /"source"\s*:\s*\{\s*"subagent"/.test(head) ? "?" : null
+}
+
+const oneLine = (text, max = DISCOVER_LIMITS.first) => {
+  const line = String(text ?? "").replace(/\s+/g, " ").trim()
+  if (!line) return null
+  const masked = redact(line, Number.MAX_SAFE_INTEGER)
+  return masked.length > max ? `${masked.slice(0, max - 1)}…` : masked
+}
+
+// The first thing the person typed. Text the tools add themselves comes in tags (<command-name>,
+// <environment_context>, <system-reminder>...) or as AGENTS.md; a slash command with arguments reads as
+// "/name args".
+function typedLine(text) {
+  const trimmed = String(text ?? "").trim()
+  if (!trimmed) return null
+  const command = /<command-name>\s*([^<]+?)\s*<\/command-name>/.exec(trimmed)
+  if (command) {
+    // "/review 42" says what the session is about; a bare "/clear" does not.
+    const args = (/<command-args>([\s\S]*?)<\/command-args>/.exec(trimmed)?.[1] ?? "").trim()
+    return args ? `${command[1].startsWith("/") ? "" : "/"}${command[1]} ${args}` : null
+  }
+  if (trimmed.startsWith("<") || /^# AGENTS\.md instructions/i.test(trimmed) || /^Caveat: /.test(trimmed)) return null
+  return trimmed
+}
+
+const textOf = (content) =>
+  typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content
+          .filter((part) => part && (part.type === "text" || part.type === "input_text"))
+          .map((part) => part.text ?? "")
+          .join("\n")
+      : ""
+
+function claudeDetails(head, tail) {
+  let folder = null
+  let first = null
+  let summary = null
+  for (const record of head) {
+    if (record.type === "summary" && !summary) summary = record.summary
+    if ((record.type !== "user" && record.type !== "assistant") || record.isSidechain) continue
+    folder ??= record.cwd ?? null
+    if (record.type === "user" && !record.isMeta && first === null) first = typedLine(textOf(record.message?.content))
+    if (folder && first !== null) break
+  }
+  for (const record of tail) folder ??= record.isSidechain ? null : (record.cwd ?? null)
+  return { folder, first: first ?? summary ?? null }
+}
+
+function codexDetails(head, tail) {
+  let folder = null
+  let first = null
+  let subagent = false
+  for (const record of head) {
+    const item = record.payload ?? {}
+    if (record.type === "session_meta") {
+      folder = item.cwd ?? folder
+      subagent = Boolean(item.parent_thread_id || (item.source && typeof item.source === "object" && item.source.subagent))
+    } else if (record.type === "event_msg" && item.type === "user_message" && first === null) first = typedLine(item.message)
+    else if (record.type === "response_item" && item.type === "message" && item.role === "user" && first === null) first = typedLine(textOf(item.content))
+    if (folder && first !== null) break
+  }
+  for (const record of tail) if (record.type === "turn_context") folder ??= record.payload?.cwd ?? null
+  return { folder, first, subagent }
+}
+
+// The last activity: the newest timestamp in the file's tail, else the file's own time.
+function lastActivity(tail, mtimeMs) {
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const at = Date.parse(tail[i].timestamp ?? "")
+    if (Number.isFinite(at)) return new Date(at).toISOString()
+  }
+  return new Date(mtimeMs).toISOString()
+}
+
+// One discovery per process: rows are kept by file, size and time, so a listing asked for often (a desktop
+// app polling the control socket) reads only the files that changed.
+export function createDiscovery({ env = process.env, home = os.homedir() } = {}) {
+  const probes = new Map() // file -> { key, subagent }
+  const rows = new Map() // file -> { key, row }
+  const key = (candidate) => `${candidate.size}:${candidate.mtimeMs}`
+
+  const parentOf = (candidate) => {
+    if (candidate.tool !== "codex") return null
+    const seen = probes.get(candidate.file)
+    if (seen?.key === key(candidate)) return seen.parent
+    const parent = codexParent(candidate.file)
+    probes.set(candidate.file, { key: key(candidate), parent })
+    return parent
+  }
+
+  // Every session, newest first, and every subagent transcript under its session ({ ref -> [child] }).
+  // Codex's subagent threads are found by a look at their first 8 KB (kept by file, size and time, so each
+  // file is looked at once); one whose session is not on this computer is listed on its own, marked, so
+  // nothing found goes unlisted. At most `files` sessions per tool, newest first.
+  const candidates = () => {
+    const roots = sessionRoots(env, home)
+    const tallies = {}
+    const children = new Map()
+    const all = []
+    const tally = (tool) => (tallies[tool] = { files: 0, listed: 0, subagents: 0, skipped: { empty: 0, name: 0, over_cap: 0 } })
+    const claudeKids = new Map()
+    const claude = claudeFiles(roots["claude-code"], tally("claude-code"), claudeKids).sort((a, b) => b.mtimeMs - a.mtimeMs)
+    const codex = codexFiles(roots.codex, tally("codex")).sort((a, b) => b.mtimeMs - a.mtimeMs)
+    const codexKids = new Map()
+    const codexTop = []
+    for (const candidate of codex) {
+      const parent = parentOf(candidate)
+      if (!parent) codexTop.push(candidate)
+      else {
+        if (!codexKids.has(parent)) codexKids.set(parent, [])
+        codexKids.get(parent).push({ ...candidate, parent })
+      }
+    }
+    const codexIds = new Set(codexTop.map((candidate) => candidate.id))
+    for (const [parent, kids] of codexKids) if (!codexIds.has(parent)) for (const kid of kids) codexTop.push({ ...kid, orphan: true })
+    for (const [tool, list, kids] of [["claude-code", claude, claudeKids], ["codex", codexTop.sort((a, b) => b.mtimeMs - a.mtimeMs), codexKids]]) {
+      const listed = list.slice(0, DISCOVER_LIMITS.files)
+      tallies[tool].skipped.over_cap = list.length - listed.length
+      tallies[tool].listed = listed.length
+      const ids = new Set(listed.map((candidate) => candidate.id))
+      for (const [parent, group] of kids) {
+        if (!ids.has(parent)) continue
+        tallies[tool].subagents += group.length
+        children.set(refOf(tool, parent), group.sort((a, b) => b.mtimeMs - a.mtimeMs))
+      }
+      if (tool === "claude-code") for (const [parent, group] of kids) if (!ids.has(parent)) tallies[tool].skipped.orphan_subagent = (tallies[tool].skipped.orphan_subagent ?? 0) + group.length
+      all.push(...listed)
+    }
+    return { roots, all: all.sort((a, b) => b.mtimeMs - a.mtimeMs), children, tallies }
+  }
+
+  const describe = (candidate) => {
+    const cached = rows.get(candidate.file)
+    if (cached?.key === key(candidate)) return cached.row
+    const headLength = Math.min(candidate.size, DISCOVER_LIMITS.head)
+    const head = records(readRange(candidate.file, 0, headLength), { cutEnd: headLength < candidate.size })
+    const tailStart = Math.max(headLength, candidate.size - DISCOVER_LIMITS.tail)
+    const tail = tailStart < candidate.size ? records(readRange(candidate.file, tailStart, candidate.size - tailStart), { cutStart: true }) : head
+    const details = candidate.tool === "claude-code" ? claudeDetails(head, tail) : codexDetails(head, tail)
+    const row = {
+      ref: refOf(candidate.tool, candidate.id),
+      tool: candidate.tool,
+      id: candidate.id,
+      folder: details.folder,
+      updated: lastActivity(tail.length ? tail : head, candidate.mtimeMs),
+      first: oneLine(details.first),
+      file: candidate.file,
+    }
+    rows.set(candidate.file, { key: key(candidate), row })
+    return row
+  }
+
+  return {
+    // Every session file worth listing, newest first: { tool, file, id, mtimeMs, size, ino }.
+    scan: () => candidates().all,
+    // The same pass with the subagent transcripts by session and the counts: { all, children, tallies }.
+    scanAll: () => candidates(),
+    // A subagent transcript's last word: its final answer, masked and cut, from the last 64 KB only.
+    outcome(child) {
+      const start = Math.max(0, child.size - DISCOVER_LIMITS.tail)
+      const tail = records(readRange(child.file, start, child.size - start), { cutStart: start > 0 })
+      for (let i = tail.length - 1; i >= 0; i--) {
+        const record = tail[i]
+        const text =
+          record.type === "assistant" ? textOf(record.message?.content) : record.type === "response_item" && record.payload?.type === "message" && record.payload.role === "assistant" ? (record.payload.content ?? []).map((part) => part.text ?? "").join("\n") : ""
+        if (text.trim()) return { at: record.timestamp ?? null, text: oneLine(text, 200) }
+      }
+      return null
+    },
+    roots: () => sessionRoots(env, home),
+    // One file's row: folder, last activity and masked first line, from its head and tail only.
+    describe,
+    // { sessions, total, counts: { "claude-code", codex }, offset, next_offset, roots }
+    list({ limit = DISCOVER_LIMITS.page, offset = 0, tool = null } = {}) {
+      const size = Math.max(1, Math.min(Number.isInteger(limit) ? limit : DISCOVER_LIMITS.page, DISCOVER_LIMITS.maxPage))
+      const start = Math.max(0, Number.isInteger(offset) ? offset : 0)
+      const { roots, all, tallies } = candidates()
+      const counts = { "claude-code": 0, codex: 0 }
+      for (const candidate of all) counts[candidate.tool]++
+      const chosen = tool ? all.filter((candidate) => candidate.tool === tool) : all
+      const sessions = []
+      for (const candidate of chosen.slice(start, start + size)) {
+        try {
+          sessions.push(describe(candidate))
+        } catch {}
+      }
+      const next = start + size < chosen.length ? start + size : null
+      return { sessions, total: chosen.length, counts, tallies, offset: start, next_offset: next, roots }
+    },
+    // The file of one session by its ref ("codex:<id>"), only from the places discovery reads.
+    find(ref) {
+      const parsed = typeof ref === "string" ? parseRef(ref) : ref
+      if (!parsed) return null
+      const candidate = candidates().all.find((entry) => entry.tool === parsed.tool && entry.id === parsed.id)
+      return candidate ? describe(candidate) : null
+    },
+    // How many there are, by tool, with no session file read (Codex's first 8 KB aside): sessions, and the
+    // subagent transcripts under them.
+    counts() {
+      const { all, tallies } = candidates()
+      const counts = { "claude-code": 0, codex: 0, subagents: { "claude-code": tallies["claude-code"].subagents, codex: tallies.codex.subagents } }
+      for (const candidate of all) counts[candidate.tool]++
+      return counts
+    },
+  }
+}
+
+// One line for `ghost setup`.
+export function foundLine(counts) {
+  const claude = counts["claude-code"] ?? 0
+  const codex = counts.codex ?? 0
+  if (!claude && !codex) return "No Claude Code or Codex sessions found on this computer."
+  const parts = [claude && `${claude} Claude Code ${claude === 1 ? "session" : "sessions"}`, codex && `${codex} Codex ${codex === 1 ? "session" : "sessions"}`].filter(Boolean)
+  const kids = (counts.subagents?.["claude-code"] ?? 0) + (counts.subagents?.codex ?? 0)
+  const under = kids ? ` (and ${kids} subagent ${kids === 1 ? "transcript" : "transcripts"} under them)` : ""
+  return `Found ${parts.join(" and ")}${under} on this computer; ghost lists them with its own and keeps them current while it runs.`
+}

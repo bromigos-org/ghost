@@ -9,6 +9,10 @@
 //   ctx.provider.get         which gateway routes this OpenCode is configured with
 //   ctx.event.subscribe      the session's happenings, written to the core's session event stream (lib/translate.js)
 //   ctx.permission.hook("evaluate")  a read-only job's call to an MCP tool not listed read-only is denied
+//   session import API       the newest Claude Code and Codex sessions ghost mirrors, as real sessions with
+//                            their history in OpenCode's own list (lib/native.js, through a private
+//                            `opencode serve`: the plugin API has no import call); ctx.session.update retitles
+//                            them; the prompt hook puts what their tool added since before the person's message
 //   ctx.permission.get/reply, ctx.session.update/form, ctx.vcs.diff
 //                            the control socket's acts (lib/engine.js): answer a permission request or a
 //                            question, add a session-only rule, read the working diff
@@ -62,6 +66,11 @@ export const TOOL = "delegate"
 //              stops answering moves its sessions to another server (lib/fallover.js, reason server_down)
 //   serversDown: the servers that did not answer when ghost started; skipped until a probe sees them answer
 //   available: with servers, a model on a named server is listed as "<name>/<model>"
+//   mirror:    false turns off mirroring Claude Code and Codex sessions (so does GHOST_MIRROR=off);
+//              { maxMb, intervalMs, native } tunes it (native: how many are imported into OpenCode's list,
+//              default 20; 0 for none)
+//   company, companyFolders: which company a mirrored session's project belongs to (ghost.json; else
+//              GHOST_COMPANY, else "personal"; packages/transfer/src/mirror.js)
 export function liveRows(available, options = {}, down = null) {
   const names = serverMap(options).names
   const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}) })
@@ -177,9 +186,13 @@ export async function setup(ctx) {
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
 
   registrations.push(
-    await ctx.session.hook("prompt", (event) => {
+    await ctx.session.hook("prompt", async (event) => {
       const mentions = parseMentions(event.prompt?.text)
       if (mentions.length && typeof event.prompt.text === "string") event.prompt.text += addressNote(mentions)
+      // A session that stands for a mirrored Claude Code or Codex one: what its tool added since it was
+      // imported (or its whole history, if it was not), fenced as data, before the person's message.
+      const before = hub.mirror && event.sessionID && typeof event.prompt?.text === "string" ? await hub.mirror.pending(event.sessionID).catch((error) => (console.error(`ghost: ${error.message}`), null)) : null
+      if (before) event.prompt.text = `${before}\n\n${event.prompt.text}`
     }),
   )
 

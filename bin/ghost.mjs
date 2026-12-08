@@ -16,7 +16,9 @@
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
 //   ghost ctl <method> [json params]    call the control socket, e.g. `ghost ctl sessions.list`,
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
-//   ghost import <file> --company <c>   a Claude Code or Codex session into ghost (or --to claude-code|codex)
+//   ghost import <file> --company <c>   a Claude Code or Codex session file kept outside their usual folders
+//                                       into ghost (or --to claude-code|codex); the ones in those folders ghost
+//                                       finds by itself and keeps current (/sessions, `ghost ctl sessions.list`)
 //   ghost export <session> --company <c> --to claude-code|codex   a ghost session out, resumable there
 //   ghost bundles --company <c>         the company's saved session bundles
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
@@ -47,6 +49,13 @@
 // so it never changes the settings of an OpenCode you already have. Every other folder of your config
 // directory is linked into ghost's, so git, gh and other tools that read it work as usual.
 //
+// Your other tools' sessions: while ghost runs (the TUI or `ghost serve`), the process holding the control
+// socket watches Claude Code's and Codex's session folders (CLAUDE_CONFIG_DIR, CODEX_HOME honoured) and
+// mirrors every session there: listed at once, kept current as more work happens in it, the newest imported
+// into OpenCode's own session list with their history (adapters/opencode/lib/native.js) and continued there.
+// Subagent transcripts go under their session. Each belongs to a company: ghost.json "companyFolders" ({ "~/work/acme": "acme" }),
+// else GHOST_COMPANY, else ghost.json "company", else "personal" (packages/transfer/src/mirror.js).
+//
 // Control: while a session runs, ghost serves $XDG_RUNTIME_DIR/ghost-shift/control.sock (this user only):
 // list sessions, read and follow their events, start, steer, answer permission requests and questions.
 //
@@ -69,6 +78,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { transfer } from "../packages/transfer/src/cli.js"
+import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
 import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
@@ -162,6 +172,14 @@ export function userConfig(file = userConfigPath()) {
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
     throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once, a whole number of 1 or more`)
   if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
+  const COMPANY = /^[a-z0-9][a-z0-9-]*$/
+  if ("company" in config && !(typeof config.company === "string" && COMPANY.test(config.company)))
+    throw new Error(`${file}: "company" is a company name: lower-case letters, digits, hyphens`)
+  const folders = config.companyFolders ?? {}
+  if (typeof folders !== "object" || Array.isArray(folders) || Object.values(folders).some((name) => typeof name !== "string" || !COMPANY.test(name)))
+    throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
+  if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
+    throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
   const mcpProblems = validateMcp(config.mcp)
   if (mcpProblems.length) throw new Error(`${file}: ${mcpProblems.join("; ")}`)
   const serverProblems = validateServers(config.servers)
@@ -190,7 +208,7 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
 function baseSettings(user, extra) {
-  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation"].filter((key) => key in user).map((key) => [key, user[key]]))
+  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "company", "companyFolders", "mirror"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
   const mcpReadOnly = readOnlyToolsOf(user)
   const { models, available, ...more } = extra
@@ -299,15 +317,19 @@ async function setupCommand(args) {
   const url = option(args, "--gateway")
   const server = option(args, "--server")
   const scanning = args.includes("--scan")
+  // Bare `ghost setup`: the sessions ghost found here, then how to connect a model.
+  if (!args.length) console.log(sessionsFound())
   if (unknown.length || [url, server, scanning].filter(Boolean).length !== 1 || (server && !option(args, "--url"))) {
     console.error(`${SETUP_USAGE}${unknown.length ? `\nghost: unknown option ${unknown[0]}` : ""}`)
     return 2
   }
-  const again = () => {
+  const again = async () => {
     gatewayCache = null
     serversCache = null
     console.log("")
-    return main(["doctor", "--models"])
+    const code = await main(["doctor", "--models"])
+    console.log(`\n${sessionsFound()}`)
+    return code
   }
   if (scanning) {
     const { code, kept } = await scanCommand(args, { readConfig: () => userConfig(), writeConfig: writeUserConfig })
@@ -334,8 +356,19 @@ async function setupCommand(args) {
   const where = { keyring: "the key in your login keyring", file: `the key in ${shown(keyFile)} (only you can read it)`, none: "no key needed" }[saved.store]
   console.log(`saved: the URL${saved.ca ? " and CA" : ""} in ${shown(userConfigPath())}; ${where}`)
   if (server && saved.models.length) console.log(`Put a role on it in ghost.json "models", e.g.  "local-coder": "${server}/${saved.models[0]}"`)
-  if (args.includes("--no-doctor")) return 0
+  if (args.includes("--no-doctor")) return console.log(sessionsFound()), 0
   return again()
+}
+
+// How many Claude Code and Codex sessions this computer has, which ghost lists and keeps current by itself
+// (packages/transfer/src/discover.js: file names only, and the first 8 KB of Codex's, to tell its subagent
+// threads, which are counted under their session).
+function sessionsFound() {
+  try {
+    return foundLine(createDiscovery().counts())
+  } catch {
+    return "Could not look for Claude Code and Codex sessions on this computer."
+  }
 }
 
 function prepareConfigHome(lists) {
@@ -469,7 +502,7 @@ async function runHost(argv, { session = true } = {}) {
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(lists), OPENCODE_DB: path.join(ROOT, "ghost.db") }
+  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(lists), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"

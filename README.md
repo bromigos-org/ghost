@@ -81,8 +81,10 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 - 🌀 **Loop guard.** The same call three times, the same failure three times, or five turns going nowhere:
   ghost redirects the model, then moves it to a stronger one, then pauses for you.
 - ✅ **Checks the claims.** "The tests pass" is checked against the checks the session really ran.
-- 🚚 **Moves sessions between tools.** `ghost export` and `ghost import` carry a session between Claude
-  Code, Codex and ghost, with a written brief, ready to resume in the other tool.
+- 🚚 **Finds your Claude Code and Codex sessions by itself and keeps them current.** They are in ghost's
+  session list as soon as they exist, updated as more work happens in them, with no import step; continue
+  any of them in ghost with a written brief. `ghost export` hands a ghost session to Claude Code or Codex,
+  ready to resume there.
 - 🎫 **Tickets from the session.** With a ticket service you connect (off by default), the Lead files work
   it finds for later as a ticket in your company's tracker, written for the person who decides, and says
   which company and project it went to. `ghost ticket "<title>"` files one yourself ([docs/tickets.md](docs/tickets.md)).

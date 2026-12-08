@@ -6,7 +6,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { readEvents, readJsonl, sessionFileName } from "../../session/src/index.js"
 
-// Fold a session's events into its row for `sessions.list`.
+// Fold a session's events into its row for `sessions.list`. A Claude Code or Codex session ghost mirrors has
+// `mirror`: { from, ref, company, updated, turns, subagents, forks: [{ session, turns }], behind }.
 export function foldSession(events) {
   const row = { session: events[0]?.session ?? null, state: "idle", last_seq: 0, updated: null, pending: { permissions: [], questions: [] } }
   const permissions = new Map()
@@ -16,14 +17,21 @@ export function foldSession(events) {
     row.updated = event.at
     const data = event.data ?? {}
     if (event.type === "session.started") {
-      for (const key of ["job", "lane", "agent", "model", "parent", "folder", "title", "mode", "engine"]) if (data[key] !== undefined) row[key] = data[key]
+      for (const key of ["job", "lane", "agent", "model", "parent", "folder", "title", "mode", "engine", "mirror"]) if (data[key] !== undefined) row[key] = data[key]
+      if (row.mirror) row.mirror = { ...row.mirror, forks: [] }
     } else if (event.type === "state.changed") row.state = data.state
+    else if (event.type === "mirror.updated" && row.mirror) {
+      row.mirror = { ...row.mirror, updated: data.updated ?? row.mirror.updated, turns: data.turns ?? null, ...(data.subagents !== undefined ? { subagents: data.subagents } : {}), ...(data.company ? { company: data.company } : {}), behind: data.behind ?? null }
+    } else if (event.type === "mirror.continued" && row.mirror) row.mirror = { ...row.mirror, forks: [...row.mirror.forks, { session: data.session, turns: data.turns }], behind: null }
+    else if (event.type === "mirror.caught_up" && row.mirror) row.mirror = { ...row.mirror, forks: row.mirror.forks.map((fork) => (fork.session === data.session ? { ...fork, turns: data.turns } : fork)), behind: null }
     else if (event.type === "permission.asked") permissions.set(data.request_id, { request_id: data.request_id, summary: data.summary, category: data.category, options: data.options })
     else if (event.type === "permission.answered") permissions.delete(data.request_id)
     else if (event.type === "question.asked") questions.set(data.request_id, { request_id: data.request_id, title: data.title })
     else if (event.type === "question.answered") questions.delete(data.request_id)
     else if (event.type === "handoff.made") row.handed_off = data.to ?? true
   }
+  // A mirrored session's time is the last activity in its own tool, not when ghost noticed it.
+  if (row.mirror?.updated) row.updated = row.mirror.updated
   row.pending.permissions = [...permissions.values()]
   row.pending.questions = [...questions.values()]
   return row
