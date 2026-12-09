@@ -1,0 +1,177 @@
+# The pictures in ghost's README and docs. One [[media]] per file.
+# media.lock.json pins each file's sha256; when a picture or its page changes, update both.
+# path: the file. used_in: the pages that show it. shows: what the picture shows.
+# theme: light or dark. motion: animated, or still (shown when the reader prefers reduced motion).
+
+[[media]]
+path = "docs/media/doctor-dark-still.svg"
+used_in = ["README.md"]
+shows = "ghost doctor --models: every job with its live model, how it is reached and its chain of roles"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/doctor-dark.svg"
+used_in = ["README.md"]
+shows = "ghost doctor --models: every job with its live model, how it is reached and its chain of roles"
+theme = "dark"
+motion = "animated"
+
+[[media]]
+path = "docs/media/doctor-light-still.svg"
+used_in = ["README.md"]
+shows = "ghost doctor --models: every job with its live model, how it is reached and its chain of roles"
+theme = "light"
+motion = "still"
+
+[[media]]
+path = "docs/media/doctor-light.svg"
+used_in = ["README.md"]
+shows = "ghost doctor --models: every job with its live model, how it is reached and its chain of roles"
+theme = "light"
+motion = "animated"
+
+[[media]]
+path = "docs/media/fanout-dark-still.svg"
+used_in = ["README.md"]
+shows = "The Lead delegates to three roles at once; ghost ctl sessions.list shows them working"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/fanout-dark.svg"
+used_in = ["README.md"]
+shows = "The Lead delegates to three roles at once; ghost ctl sessions.list shows them working"
+theme = "dark"
+motion = "animated"
+
+[[media]]
+path = "docs/media/fanout-light-still.svg"
+used_in = ["README.md"]
+shows = "The Lead delegates to three roles at once; ghost ctl sessions.list shows them working"
+theme = "light"
+motion = "still"
+
+[[media]]
+path = "docs/media/fanout-light.svg"
+used_in = ["README.md"]
+shows = "The Lead delegates to three roles at once; ghost ctl sessions.list shows them working"
+theme = "light"
+motion = "animated"
+
+[[media]]
+path = "docs/media/ghost-mark.svg"
+used_in = ["README.md"]
+shows = "The ghost mark: a purple ghost with a terminal prompt for a face"
+
+[[media]]
+path = "docs/media/guard-dark-still.svg"
+used_in = ["README.md"]
+shows = "ghost steps in when the Builder repeats the same shell call three times"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/guard-dark.svg"
+used_in = ["README.md"]
+shows = "ghost steps in when the Builder repeats the same shell call three times"
+theme = "dark"
+motion = "animated"
+
+[[media]]
+path = "docs/media/guard-light-still.svg"
+used_in = ["README.md"]
+shows = "ghost steps in when the Builder repeats the same shell call three times"
+theme = "light"
+motion = "still"
+
+[[media]]
+path = "docs/media/guard-light.svg"
+used_in = ["README.md"]
+shows = "ghost steps in when the Builder repeats the same shell call three times"
+theme = "light"
+motion = "animated"
+
+[[media]]
+path = "docs/media/hero-dark-still.svg"
+used_in = ["README.md"]
+shows = "ghost setup connects to Ollama, then ghost run hands a question to the Scout on the local model"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/hero-dark.svg"
+used_in = ["README.md"]
+shows = "ghost setup connects to Ollama, then ghost run hands a question to the Scout on the local model"
+theme = "dark"
+motion = "animated"
+
+[[media]]
+path = "docs/media/hero-light-still.svg"
+used_in = ["README.md"]
+shows = "ghost setup connects to Ollama, then ghost run hands a question to the Scout on the local model"
+theme = "light"
+motion = "still"
+
+[[media]]
+path = "docs/media/hero-light.svg"
+used_in = ["README.md"]
+shows = "ghost setup connects to Ollama, then ghost run hands a question to the Scout on the local model"
+theme = "light"
+motion = "animated"
+
+[[media]]
+path = "docs/media/move-dark-still.svg"
+used_in = ["README.md"]
+shows = "ghost export and ghost import move a session between Codex and Claude Code"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/move-dark.svg"
+used_in = ["README.md"]
+shows = "ghost export and ghost import move a session between Codex and Claude Code"
+theme = "dark"
+motion = "animated"
+
+[[media]]
+path = "docs/media/move-light-still.svg"
+used_in = ["README.md"]
+shows = "ghost export and ghost import move a session between Codex and Claude Code"
+theme = "light"
+motion = "still"
+
+[[media]]
+path = "docs/media/move-light.svg"
+used_in = ["README.md"]
+shows = "ghost export and ghost import move a session between Codex and Claude Code"
+theme = "light"
+motion = "animated"
+
+[[media]]
+path = "docs/media/plan-dark-still.svg"
+used_in = ["README.md"]
+shows = "The Lead's plan hits its usage limit and the same turn finishes on the local model"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/plan-dark.svg"
+used_in = ["README.md"]
+shows = "The Lead's plan hits its usage limit and the same turn finishes on the local model"
+theme = "dark"
+motion = "animated"
+
+[[media]]
+path = "docs/media/plan-light-still.svg"
+used_in = ["README.md"]
+shows = "The Lead's plan hits its usage limit and the same turn finishes on the local model"
+theme = "light"
+motion = "still"
+
+[[media]]
+path = "docs/media/plan-light.svg"
+used_in = ["README.md"]
+shows = "The Lead's plan hits its usage limit and the same turn finishes on the local model"
+theme = "light"
+motion = "animated"
