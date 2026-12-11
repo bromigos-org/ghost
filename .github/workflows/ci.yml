@@ -8,7 +8,8 @@ name: CI
 #
 # macOS is not on this path: GitHub's hosted macOS runners are often all taken, and a job left waiting is
 # cancelled with no log, which held every pull request. macos.yml runs the macOS unit tests and installer
-# on each push to main and nightly, and keeps the issue "macOS CI is red" up to date.
+# on each push to main, nightly, and on a pull request that changes what differs on a Mac (the installer,
+# the launcher, the manifest, platform checks), and keeps the issue "macOS CI is red" up to date.
 #
 # GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
 
