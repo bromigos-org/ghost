@@ -313,6 +313,25 @@ Code and Codex sessions ghost mirrors (their own hooks register those). The log 
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
 
+## Your company's Dossiers
+
+Signed in (above), ghost reads and writes your company's Dossiers: the pages BRODEC shows on the company's
+Dossiers tab, kept in the same session store.
+
+```
+ghost dossiers                                   # the shelf, pinned first; words narrow it
+ghost dossier open "billing plan"                # one, as text: its notes, checklists, and what its live parts are
+ghost dossier write --title "Billing plan" plan.md          # a new one, for the company's members
+ghost dossier write "billing plan" - < notes.md             # its next version
+```
+
+ghost writes a document: its words are one note of Markdown (the widget `ghost`), laid out to read as a
+page. Writing to a Dossier that has other parts (a person's checklist, live numbers) changes only ghost's
+note and names the version it began from, so an edit made in between stands and two writers never overwrite
+each other (the store answers `409`, and ghost says to open it again). The Dossier is yours in BRODEC, made
+by your account. The company is `--company`, else `GHOST_COMPANY`, else ghost.json `company`. Live parts
+are read in BRODEC; ghost shows what they are, not their numbers.
+
 ## The bench
 
 `node bench/run.mjs --dir <checkout> --task-file <file> --model <gateway route> --arm guard|baseline` runs
