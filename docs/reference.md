@@ -293,7 +293,8 @@ in bromigos `ghosts.toml`) in ghost.json, and sign in:
 The sign-in for now is a personal access token with `ghosts:send` in `BROMIGOS_TOKEN` where ghost runs.
 While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
 soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
-the session's registration and its state (waiting, working, needs you, finished), as
+the session's registration and its state (waiting, working, needs you, finished: the lanes `idle`,
+`working`, `needs_you` and `done` BRODEC's boards group by), as
 `ghost:<machine>/<uuid>`: the machine a hash of `/etc/machine-id` (the same one `bromigos ghosts register`
 uses), the uuid derived from ghost's session id. The store keeps it under the account your token names,
 and only that account writes to it. Nothing you or the model said, no file and no folder goes up; the

@@ -107,9 +107,10 @@ test("a ghost session written in the local log lands in the session store under 
     const asked = store.requests.length
     await pass()
     assert.equal(store.requests.length, asked, "an unchanged log costs no request")
+    await log.emit("ses_01JGHOSTSESSION", "state.changed", { state: "blocked" })
     await log.emit("ses_01JGHOSTSESSION", "state.changed", { state: "done" })
-    assert.equal((await pass()).sent, 1)
-    assert.deepEqual(kept.events.map((event) => event.payload.lane ?? null), [null, "working", "done"])
+    assert.equal((await pass()).sent, 2)
+    assert.deepEqual(kept.events.map((event) => event.payload.lane ?? null), [null, "working", "needs_you", "done"], "the lanes BRODEC's boards group by")
 
     // Another account cannot write to it: the store refuses, and ghost stops sending it.
     fs.rmSync(cursorFile)

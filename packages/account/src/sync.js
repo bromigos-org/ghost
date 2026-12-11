@@ -9,7 +9,7 @@
 // register those):
 //   session.started -> session.registered { engine: "ghost", engine_session: <uuid>,
 //                                           endpoint: { adapter: "ghost", machine_id, pane_id: <session> } }
-//   state.changed   -> state.changed { lane: idle | working | blocked | done, plain }
+//   state.changed   -> state.changed { lane: idle | working | needs_you | done, plain } (LANES)
 // on the anchor ghost:<machine>/<uuid>, kind "interactive". The uuid is derived from ghost's session id, so
 // a session always lands on the same card. Ids and state only: the session's title goes up only with
 // "shareTitles": true, and nothing else of what was said or done ever does. The store puts your account on
@@ -29,11 +29,13 @@ export const ENGINE = "ghost"
 export const MAX_BATCH = 50 // the store's cap per batch
 export const MAX_BATCH_BYTES = 60 * 1024 // under the store's 64 KB
 export const MACHINE_FILE = "/etc/machine-id"
-const PLAIN = {
-  idle: "Waiting for you in ghost.",
-  working: "Working in ghost.",
-  blocked: "Needs you in ghost.",
-  done: "Finished in ghost.",
+// ghost's state as the store's lane, the words BRODEC's boards group by (working, needs_you, done), and
+// the sentence they print.
+export const LANES = {
+  idle: { lane: "idle", plain: "Waiting for you in ghost." },
+  working: { lane: "working", plain: "Working in ghost." },
+  blocked: { lane: "needs_you", plain: "Needs you in ghost: a question or a permission." },
+  done: { lane: "done", plain: "Finished in ghost." },
 }
 
 // What a ghost session offers on every screen, in the words they print.
@@ -99,12 +101,12 @@ export function storeEvents(events, { started, machine, shareTitles = false }) {
         source: { adapter: "interactive", key: `${ENGINE}/${machine}/${uuid}/registered` },
         payload: { engine: ENGINE, engine_session: uuid, endpoint: { adapter: ENGINE, machine_id: machine, pane_id: paneOf(started.session) } },
       })
-    } else if (event.type === "state.changed" && PLAIN[event.data?.state]) {
+    } else if (event.type === "state.changed" && LANES[event.data?.state]) {
       out.push({
         ...base,
         type: "state.changed",
         source: { adapter: "interactive", key: `${ENGINE}/${machine}/${uuid}/s${event.seq}` },
-        payload: { lane: event.data.state, plain: PLAIN[event.data.state] },
+        payload: { ...LANES[event.data.state] },
       })
     }
   }
