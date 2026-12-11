@@ -5,13 +5,20 @@
 //   store        your company's session store, the one BRODEC reads (the same address as `url` in
 //                bromigos ghosts.toml). GHOST_STORE_URL overrides it.
 //   shareTitles  send each session's title too (off: ids and state only).
-// The sign-in: BROMIGOS_TOKEN where ghost runs (a personal access token with ghosts:send), used alone.
+// The sign-in: `ghost login` (signin.js), kept until `ghost logout`; BROMIGOS_TOKEN where ghost runs (a
+// personal access token with ghosts:send) stands in for it, used alone.
 
+import os from "node:os"
 import path from "node:path"
+import { currentToken, keptSignIn } from "./signin.js"
 import { companyResolver } from "../../transfer/src/mirror.js"
 import { defaultStateDir, machineId, syncOnce, watchSync } from "./sync.js"
 
 export * from "./sync.js"
+export * from "./signin.js"
+
+// ghost.json's path, as bin/ghost.mjs has it; the sign-in is kept beside it.
+export const configFileOf = (env = process.env, home = os.homedir()) => path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "ghost-shift", "ghost.json")
 
 const trim = (url) => (url || "").trim().replace(/\/+$/, "")
 const URL_RE = /^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/
@@ -33,14 +40,15 @@ export function accountConfig(config, { env = process.env, where = "ghost.json" 
   return { store, shareTitles: saved?.shareTitles === true }
 }
 
-// The access token to send, or null when not signed in.
-export async function accessToken({ env = process.env } = {}) {
-  const pasted = (env.BROMIGOS_TOKEN || "").trim()
-  return pasted || null
+// The access token to send, or null when not signed in: BROMIGOS_TOKEN, else the kept sign-in, refreshed.
+export async function accessToken({ env = process.env, configFile = configFileOf(env), fetchImpl = fetch, now } = {}) {
+  const kept = keptSignIn({ configFile, env })
+  const got = await currentToken({ kept, lockFile: path.join(path.dirname(configFile), "sign-in.lock"), env, fetchImpl, ...(now ? { now } : {}) })
+  return got.token
 }
 
 // The sync for one ghost process, from the plugin's options ({ events, account, company, companyFolders }).
-export function createAccountSync(options, { env = process.env, fetchImpl = fetch, token = () => accessToken({ env }) } = {}) {
+export function createAccountSync(options, { env = process.env, fetchImpl = fetch, configFile, token = () => accessToken({ env, fetchImpl, ...(configFile ? { configFile } : {}) }) } = {}) {
   const account = options.account
   if (!account?.store || !options.events) return null
   const stateDir = path.dirname(options.events)

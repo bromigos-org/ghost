@@ -290,7 +290,16 @@ in bromigos `ghosts.toml`) in ghost.json, and sign in:
 { "account": { "store": "https://sessions.example.org" } }
 ```
 
-The sign-in for now is a personal access token with `ghosts:send` in `BROMIGOS_TOKEN` where ghost runs.
+`ghost login` signs in to your Bromigos account, the same one BRODEC and bromigOS use: it prints a page
+and a code, you approve them on any device (your phone too), and ghost keeps the sign-in in your login
+keyring (through `secret-tool`; else `sign-in.json` beside ghost.json, only you can read it; `--store`
+picks). It stays signed in until `ghost logout`: each access token is refreshed before it runs out, the
+rotated refresh token kept first, one ghost at a time; only a sign-in the account service no longer takes
+(you revoked it) signs it out, and `ghost whoami` says so. ghost asks for `lab:read` and `ghosts:send`,
+never `ghosts:answer` or `ghosts:share`: it does not answer your ghosts' questions or share outside your
+company. `BROMIGOS_TOKEN` where ghost runs (a personal access token) stands in for the sign-in, used alone,
+as in bromigOS. `ghost logout` tells the account service to forget the sign-in and forgets it here.
+
 While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
 soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
 the session's registration and its state (waiting, working, needs you, finished: the lanes `idle`,

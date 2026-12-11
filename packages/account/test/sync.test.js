@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -8,70 +7,7 @@ import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { companyResolver } from "../../transfer/src/mirror.js"
 import { accountConfig, batches, createAccountSync, machineId, sessionUuid, storeEvents, syncOnce, MAX_BATCH } from "../src/index.js"
 import { syncCommand } from "../src/cli.js"
-
-// The store's own rules for a device's events (agents sessions/sessions.py and agentlib/sessionids.py):
-// the anchor, the interactive key, and the registration's endpoint.
-const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-const MACHINE = "[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
-const ANCHOR_RE = new RegExp(`^ghost:${MACHINE}/${UUID}$`)
-const KEY_RE = new RegExp(`^(?:claude|codex|ghost)/${MACHINE}/${UUID}/[a-z0-9][a-z0-9._-]{0,40}$`)
-const PANE_RE = /^[A-Za-z0-9%][A-Za-z0-9._:%-]{0,63}$/
-const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
-
-// A stand-in for the session store's people's port: POST /v1/t/<company>/own/append with a person's token.
-// Like the store, it puts the token's account on every event, lets the first account own an anchor, keeps
-// one event per key, and is 404 for a company the account is not a member of.
-async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] } } = {}) {
-  const sessions = new Map() // anchor -> { company, opened_by, events: [] }
-  const keys = new Set()
-  const requests = []
-  const server = http.createServer((req, res) => {
-    let body = ""
-    req.on("data", (chunk) => (body += chunk))
-    req.on("end", () => {
-      const reply = (status, value) => {
-        res.writeHead(status, { "content-type": "application/json" })
-        res.end(JSON.stringify(value))
-      }
-      const sub = accounts[(req.headers.authorization ?? "").replace(/^Bearer /, "")]
-      requests.push({ url: req.url, sub })
-      if (!sub) return reply(401, { error: { code: "unauthorized", message: "unauthorized" } })
-      const match = /^\/v1\/t\/([a-z0-9-]+)\/own\/append$/.exec(req.url)
-      if (req.method !== "POST" || !match) return reply(404, { error: { code: "not_found", message: "not found" } })
-      if (!(members[match[1]] ?? []).includes(sub)) return reply(404, { error: { code: "not_found", message: "not found" } })
-      const batch = JSON.parse(body)
-      assert.equal(batch.schema, 1)
-      assert.ok(batch.events.length >= 1 && batch.events.length <= 50)
-      assert.ok(Buffer.byteLength(body) <= 64 * 1024)
-      const receipts = batch.events.map((event) => {
-        const anchor = event.session.anchor
-        assert.match(anchor, ANCHOR_RE)
-        assert.match(event.source.key, KEY_RE)
-        assert.equal(event.source.key.split("/").slice(0, 3).join("/"), `ghost/${anchor.slice("ghost:".length)}`, "the key names its own session")
-        assert.match(event.occurred_at, TIME_RE)
-        assert.equal(event.session.kind, "interactive")
-        if (!event.session.share_titles) assert.equal(event.session.title, undefined, "no task text without share_titles")
-        if (event.type === "session.registered") {
-          assert.equal(event.payload.engine, "ghost")
-          assert.equal(event.payload.engine_session, anchor.split("/").at(-1))
-          assert.match(event.payload.endpoint.pane_id, PANE_RE)
-        }
-        const kept = sessions.get(anchor)
-        if (kept && kept.opened_by !== sub) return { status: "refused", reason: "anchor_not_yours" }
-        if (keys.has(event.source.key)) return { status: "duplicate", session_id: `ses_${anchor}` }
-        keys.add(event.source.key)
-        const session = kept ?? { company: match[1], opened_by: sub, title: null, events: [] }
-        if (event.session.title) session.title = event.session.title
-        session.events.push({ type: event.type, payload: event.payload, actor: { kind: "person", id: sub } })
-        sessions.set(anchor, session)
-        return { status: "appended", session_id: `ses_${anchor}` }
-      })
-      reply(200, { receipts })
-    })
-  })
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
-  return { url: `http://127.0.0.1:${server.address().port}`, sessions, requests, close: () => new Promise((resolve) => server.close(resolve)) }
-}
+import { fakeStore, KEY_RE, PANE_RE, UUID } from "./fakes.mjs"
 
 function place() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-account-"))

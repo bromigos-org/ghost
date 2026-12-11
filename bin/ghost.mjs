@@ -23,6 +23,8 @@
 //   ghost bundles --company <c>         the company's saved session bundles
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
 //   ghost tickets setup|where           connect a ticket service and your company map; where this folder's go
+//   ghost login [--store keyring|file]  sign in to your Bromigos account (a code you approve on any device);
+//                                       kept until `ghost logout`. `ghost whoami` says who
 //   ghost sync [--json]                 send your ghost sessions to your company's session store now (BRODEC
 //                                       shows them); with ghost.json "account" and a sign-in it does this by itself
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
@@ -72,7 +74,7 @@
 // client connects them, negotiates the protocol, and signs in to remote ones (`ghost mcp auth <name>`).
 //
 // Your account (optional, off by default): with ghost.json "account" ({ "store": "https://sessions.example.org" })
-// and a sign-in (BROMIGOS_TOKEN), the process holding the control socket sends your ghost sessions' ids and
+// and a sign-in (`ghost login`, or BROMIGOS_TOKEN), the process holding the control socket sends your ghost sessions' ids and
 // state to your company's session store, where BRODEC shows them (packages/account). Nothing else leaves.
 //
 // System-wide install (bromigOS): when /usr/lib/ghost-shift/opencode/bin/opencode exists (or GHOST_OPENCODE
@@ -96,7 +98,7 @@ import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
 import { accountConfig } from "../packages/account/src/index.js"
-import { syncCommand } from "../packages/account/src/cli.js"
+import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -455,6 +457,9 @@ async function main(argv) {
     gateway()
     return syncCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateHome }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
+  if (command === "login") return loginCommand(rest, { configFile: userConfigPath() })
+  if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath() })
+  if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "mcp") {
     return mcpCommand(rest, {
       readConfig: () => userConfig(),

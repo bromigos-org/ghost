@@ -3,6 +3,7 @@
 
 import path from "node:path"
 import { accountConfig, createAccountSync } from "./index.js"
+import { currentToken, keptSignIn, signIn, signOut } from "./signin.js"
 
 export const SYNC_USAGE = "usage: ghost sync [--json]"
 
@@ -19,11 +20,11 @@ export async function syncCommand(args, { config, configFile, stateHome, env = p
   }
   const sync = createAccountSync(
     { events: path.join(stateHome, "ghost-shift", "sessions"), account, company: config.company ?? null, companyFolders: config.companyFolders ?? {} },
-    { env, fetchImpl, ...(token ? { token } : {}) },
+    { env, fetchImpl, configFile, ...(token ? { token } : {}) },
   )
   const result = await sync.pass()
   if (args.includes("--json")) log(JSON.stringify(result))
-  else if (result.error === "signed_out" && !result.message) error("ghost sync: not signed in to your Bromigos account (set BROMIGOS_TOKEN)")
+  else if (result.error === "signed_out" && !result.message) error("ghost sync: not signed in to your Bromigos account: run ghost login")
   else if (result.message) error(`ghost sync: ${result.message}`)
   else {
     const host = new URL(account.store).host
@@ -32,4 +33,76 @@ export async function syncCommand(args, { config, configFile, stateHome, env = p
     for (const refused of result.refused) log(`The store refused an event of ${refused.session}: ${refused.reason ?? "no reason given"}.`)
   }
   return result.error ? (result.error === "unreachable" ? 4 : 3) : 0
+}
+
+export const LOGIN_USAGE = "usage: ghost login [--store keyring|file] | ghost logout | ghost whoami [--json]"
+const lockOf = (configFile) => path.join(path.dirname(configFile), "sign-in.lock")
+
+// `ghost login`: sign in to your Bromigos account with a code you approve on any device; kept until `ghost logout`.
+export async function loginCommand(args, { configFile, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
+  const at = args.indexOf("--store")
+  const store = at >= 0 ? args[at + 1] : null
+  const rest = args.filter((arg, i) => !(i === at || i === at + 1))
+  if (rest.length || (at >= 0 && !["keyring", "file"].includes(store))) {
+    error(LOGIN_USAGE)
+    return 2
+  }
+  if ((env.BROMIGOS_TOKEN || "").trim()) error("ghost login: BROMIGOS_TOKEN is set here, so ghost uses that token, not this sign-in, until you unset it.")
+  const kept = keptSignIn({ configFile, store, env })
+  try {
+    const got = await signIn({
+      kept,
+      env,
+      fetchImpl,
+      ...(sleep ? { sleep } : {}),
+      show: ({ url, code, complete, narrow }) => {
+        log(`To sign in to your Bromigos account, open ${complete || url} on any device and approve the code ${code}.`)
+        if (narrow) log("This account service gives no session scopes yet, so ghost signs in but sends nothing to your store.")
+        log("Waiting for you to approve it…")
+      },
+    })
+    log(`Signed in as ${got.name || "your Bromigos account"}. ghost stays signed in on this computer until you run ghost logout (kept in ${kept.where === "keyring" ? "your login keyring" : "sign-in.json beside ghost.json, only you can read it"}).`)
+    return 0
+  } catch (failure) {
+    error(`ghost login: ${failure.message}`)
+    return failure.code === "unreachable" ? 4 : 3
+  }
+}
+
+export async function logoutCommand(args, { configFile, env = process.env, fetchImpl = fetch, log = console.log, error = console.error }) {
+  if (args.length) {
+    error(LOGIN_USAGE)
+    return 2
+  }
+  const gone = await signOut({ kept: keptSignIn({ configFile, env }), env, fetchImpl })
+  log(gone.was ? `Signed out${gone.name ? ` of ${gone.name}` : ""}. ghost works the same, and keeps your sessions on this computer.` : "ghost was not signed in.")
+  if ((env.BROMIGOS_TOKEN || "").trim()) error("BROMIGOS_TOKEN is still set here, and ghost uses it until you unset it.")
+  return 0
+}
+
+export async function whoamiCommand(args, { config, configFile, env = process.env, fetchImpl = fetch, log = console.log, error = console.error }) {
+  if (args.some((arg) => arg !== "--json")) {
+    error(LOGIN_USAGE)
+    return 2
+  }
+  const kept = keptSignIn({ configFile, env })
+  const got = await currentToken({ kept, lockFile: lockOf(configFile), env, fetchImpl })
+  const saved = got.from === "kept" ? kept.read() : null
+  const account = accountConfig(config, { env, where: configFile })
+  const state = {
+    signed_in: Boolean(got.token),
+    from: got.from ?? null,
+    name: got.name ?? null,
+    sub: got.sub ?? null,
+    kept_in: saved ? kept.where : null,
+    why: got.token ? null : got.why,
+    store: account?.store ?? null,
+  }
+  if (args.includes("--json")) log(JSON.stringify(state))
+  else if (!state.signed_in) log(got.why === "revoked" ? "Signed out: the account service no longer takes this sign-in. Run ghost login." : got.why === "unreachable" ? `Signed in, but ${got.message}; ghost tries again.` : "Not signed in. Run ghost login.")
+  else {
+    log(state.from === "environment" ? "Signed in with the token in BROMIGOS_TOKEN." : `Signed in as ${state.name || state.sub || "your Bromigos account"}.`)
+    log(state.store ? `Your ghost sessions go to ${new URL(state.store).host}.` : 'No session store set, so your sessions stay here. Put it in ghost.json: "account": { "store": "https://sessions.example.org" }')
+  }
+  return state.signed_in || got.why === "unreachable" ? 0 : 3
 }
