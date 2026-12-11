@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { measure, summarize } from "../measure.js"
-import { benchConfig, parseArgs } from "../run.mjs"
+import { ARMS, benchConfig, parseArgs } from "../run.mjs"
+import { createGuard } from "../../packages/guard/src/index.js"
 
 let seq = 0
 const ev = (type, data = {}) => ({ seq: ++seq, type, data })
@@ -56,5 +57,25 @@ test("the bench's settings: one gateway model, the guard on or off with no escal
   assert.deepEqual(on.plugins[0].options.guard, { escalate: false })
   assert.equal(on.plugins[0].options.fallover, false)
   assert.equal(benchConfig({ gateway: "g", model: "hive", events: "e", arm: "baseline" }).plugins[0].options.guard, false)
-  assert.throws(() => parseArgs(["--dir", ".", "--task-file", "t", "--model", "hive", "--arm", "other"]), /guard or baseline/)
+  assert.deepEqual(benchConfig({ gateway: "g", model: "hive", events: "e", arm: "stop_first" }).plugins[0].options.guard, { escalate: false, redirects: 0 })
+  assert.equal(parseArgs(["--dir", ".", "--task-file", "t", "--model", "hive", "--arm", "stop_first"]).arm, "stop_first")
+  assert.throws(() => parseArgs(["--dir", ".", "--task-file", "t", "--model", "hive", "--arm", "other"]), /--arm is baseline, guard, stop_first/)
+})
+
+test("the arms on one looping run: the guard redirects the first confirmed loop, stop_first stops there, baseline does nothing", () => {
+  const acts = (options, calls = 6) => {
+    if (options === false) return []
+    const guard = createGuard(options)
+    const out = []
+    let n = 0
+    const feed = (type, data, actor = "engine") => out.push(...guard.observe({ session: "s", seq: ++n, at: `t${n}`, type, data, actor }))
+    feed("session.started", { job: "builder", lane: "quick", model: "hive" })
+    for (let i = 0; i < calls; i++) feed("tool.started", { call: `c${i}`, tool: "shell", summary: "npm test" }, "agent")
+    return out.map((act) => act.action)
+  }
+  assert.deepEqual(acts(ARMS.baseline), [])
+  assert.deepEqual(acts(ARMS.guard), ["redirect", "stop"])
+  // The first confirmed loop (three identical calls): redirected in one arm, the end of the run in the other.
+  assert.deepEqual(acts(ARMS.guard, 3), ["redirect"])
+  assert.deepEqual(acts(ARMS.stop_first, 3), ["stop"])
 })
