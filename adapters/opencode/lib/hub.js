@@ -11,6 +11,7 @@ import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
 import { createTasks } from "./tasks.js"
+import { createReviews } from "./review.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
@@ -82,6 +83,10 @@ function createHub(options, { applySteer, tool, forget }) {
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
   const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
+
+  // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
+  hub.reviews = createReviews({ log, options: options.review ?? {} })
+  const offReviews = log.subscribe((event) => hub.reviews.seen(event))
 
   // A session whose plan runs out moves to the next model (lib/fallover.js); on unless `fallover: false`.
   const falloverOn = options.fallover !== false && options.fallover?.enabled !== false
@@ -192,6 +197,7 @@ function createHub(options, { applySteer, tool, forget }) {
       if (instances.length === 0) {
         subscription?.abort()
         offTasks()
+        offReviews()
         hub.fallover?.close()
         hub.guard?.close()
         offMade()

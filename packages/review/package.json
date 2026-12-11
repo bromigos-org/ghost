@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-review",
+  "version": "0.1.0",
+  "description": "The harness core's review sizing: light or heavy by size and risky paths, and the rule against faked tests. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

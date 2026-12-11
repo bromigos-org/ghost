@@ -40,6 +40,7 @@ export const EVENT_TYPES = [
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }
   "model.switched", // { job, lane, from, to, reason: plan_limit | plan_reset | stuck, plan, provider, status, resets_at, skipped }
   "run.guarded", // { kind: repeat_call | repeat_failure | no_progress, tool, count, action: redirect | escalate | stop, to }
+  "review.sized", // { depth: light | heavy, why, lines, files, risky, findings: [{ kind, path, line, why, rule }], verdict: rejected | to_review, branch }
   "claim.checked", // { claim, verdict: confirmed | unproven | contradicted, evidence: { command, exit_code, at } | null }
   "steer.received", // { steer }
   "note", // { text }

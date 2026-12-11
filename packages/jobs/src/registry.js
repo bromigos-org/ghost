@@ -151,7 +151,7 @@ export const JOBS = [
     when: "After a Builder finishes, before review.",
   }),
   job("reviewer", "Reviewer", {
-    purpose: "Gate review: approves unless a contract line fails, citing evidence; rejects faked or overfit tests.",
+    purpose: "Gate review: approves unless a contract line fails, citing evidence; rejects faked or overfit tests (rule test_faked). A light review reads the change and its tests; a heavy one also runs the checks.",
     chain: ["chatgpt-main", "copilot-gpt-main"],
     byWriterFamily: {
       claude: ["chatgpt-main", "copilot-gpt-main"],
@@ -161,14 +161,14 @@ export const JOBS = [
     firstPass: { model: LAB_SHORT, may: "reject" },
     strict: true,
     policy: "readOnlyRun",
-    when: "Every change, at most two rounds, then the Lead.",
+    when: "Every change, at most two rounds, then the Lead. Light for small changes, heavy for large or risky ones.",
   }),
   job("risk-reviewer", "Risk Reviewer", {
     purpose: "Second review on payments, sign-in, data deletion and other wide-impact paths.",
     chain: ["CC:opus-5.5", "chatgpt-deep"],
     strict: true,
     policy: "readOnly",
-    when: "High-risk paths only.",
+    when: "Heavy reviews: large changes and risky paths, which always go heavy.",
   }),
   job("verifier", "Verifier", {
     purpose: "Claim receipts: matches 'tests pass' or 'done' against the commands that actually ran.",
