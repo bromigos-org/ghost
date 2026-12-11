@@ -69,7 +69,26 @@ test("the report command reads row files and prints the comparison", () => {
     const out = JSON.parse(execFileSync(process.execPath, [REPORT, a, b], { encoding: "utf8" }))
     assert.deepEqual(out.lost, { baseline: ["c1", "c2"], guard: ["c2"] })
     assert.equal(out.arms.find((x) => x.arm === "stop_first").tokens_total, 660)
+    assert.deepEqual(out.arms.map(({ arm, passed, tokens_total }) => [arm, passed, tokens_total]), [
+      ["baseline", 2, 3300],
+      ["guard", 2, 2200],
+      ["stop_first", 1, 660],
+    ])
     assert.deepEqual(JSON.parse(execFileSync(process.execPath, [REPORT, "--arm", "guard", a, b], { encoding: "utf8" })).lost, { baseline: ["c1"], stop_first: [] })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the report command includes both comparison arms even when one has no scored rows", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-report-"))
+  try {
+    const file = path.join(dir, "rows.jsonl")
+    const partial = [row("baseline", "c1", true), row("guard", "c1", undefined), row("stop_first", "c1", false)]
+    fs.writeFileSync(file, partial.map((entry) => JSON.stringify(entry)).join("\n"))
+    const out = JSON.parse(execFileSync(process.execPath, [REPORT, file], { encoding: "utf8" }))
+    assert.deepEqual(out.lost, { baseline: ["c1"], guard: [] })
+    assert.deepEqual(out.arms.map(({ passed, tokens_total }) => [passed, tokens_total]), [[1, 110], [null, 110], [0, 110]])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

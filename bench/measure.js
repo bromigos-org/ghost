@@ -103,8 +103,8 @@ export function summarize(rows) {
 export function compare(rows, { arm = "stop_first" } = {}) {
   const passes = new Map()
   for (const row of rows) {
-    if (typeof row.pass !== "boolean" || row.case == null) continue
     if (!passes.has(row.arm)) passes.set(row.arm, new Map())
+    if (typeof row.pass !== "boolean" || row.case == null) continue
     const cases = passes.get(row.arm)
     cases.set(String(row.case), (cases.get(String(row.case)) ?? false) || row.pass)
   }

@@ -345,7 +345,9 @@ the model's words). It leaves the run's changes in the checkout for the caller's
 the run at the first confirmed loop, with no redirect. Each row names its case (`--case`, else the task
 file's name); once the caller's checks set each row's `pass`, `node bench/report.mjs <rows.jsonl>` prints the
 comparison (`compare`): each arm's passes and token totals, and the cases `stop_first` (or `--arm`) lost
-against every other arm, that is passed there in some run and in none of its own. We use it to compare setups
+against each other arm present in the report. A case counts as lost when the other arm passed it at least
+once and the judged arm has scored runs for it but zero passes. An arm with no comparable passes has an
+empty lost-case list. We use it to compare setups
 ([head-to-head-opencode-pi.md](head-to-head-opencode-pi.md)); run it only in a sandbox, as the model works in AUTO mode.
 
 ## Layout
