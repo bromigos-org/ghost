@@ -1,9 +1,13 @@
 // One bench run: a task in a checkout, run headless by the unmodified OpenCode with the ghost plugins on a
-// gateway model, with the loop guard on or off, measured from the session's own events.
+// gateway model, in one arm of the loop guard, measured from the session's own events.
 //
 //   GHOST_GATEWAY_URL=… GHOST_GATEWAY_KEY=… node bench/run.mjs --dir <checkout> --task-file <file>
-//       --model <gateway route> --arm guard|baseline [--minutes 30] [--steps 60] [--out row.json]
+//       --model <gateway route> --arm baseline|guard|stop_first [--minutes 30] [--steps 60] [--out row.json]
 //       [--host pin|latest|dev|<version>] [--tag <run tag>]
+//
+// The arms (ARMS): `baseline`, the guard off; `guard`, the guard as it ships (the first confirmed loop is
+// redirected, the next one stops the run); `stop_first`, the same detector stopping the run at the first
+// confirmed loop, with no redirect (guard option `redirects: 0`). Escalation is off in every arm.
 //
 // Writes one JSON row: { arm, model, tag, seconds, tokens, limit_hit, stuck, loops, steps, … } (measure.js)
 // and leaves the run's changes in the checkout for the caller's checks to score. Settings, sign-ins and the
@@ -23,11 +27,18 @@ import { measure } from "./measure.js"
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// Each arm's guard option for the ghost plugin: false is off.
+export const ARMS = {
+  baseline: false,
+  guard: { escalate: false },
+  stop_first: { escalate: false, redirects: 0 },
+}
+
 export function parseArgs(argv) {
   const args = { minutes: 30, steps: 60, host: "pin", tag: null, out: null }
   for (let i = 0; i < argv.length; i += 2) args[argv[i].replace(/^--/, "").replace(/-(\w)/g, (_, c) => c.toUpperCase())] = argv[i + 1]
   for (const need of ["dir", "taskFile", "model", "arm"]) if (!args[need]) throw new Error(`--${need.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is needed`)
-  if (!["guard", "baseline"].includes(args.arm)) throw new Error("--arm is guard or baseline")
+  if (!Object.hasOwn(ARMS, args.arm)) throw new Error(`--arm is ${Object.keys(ARMS).join(", ")}`)
   return { ...args, minutes: Number(args.minutes), steps: Number(args.steps), dir: path.resolve(args.dir) }
 }
 
@@ -52,7 +63,7 @@ export function benchConfig({ gateway, model, events, arm }) {
     plugins: [
       {
         package: path.join(HARNESS, "adapters", "opencode"),
-        options: { provider: "bench", events, fallover: false, guard: arm === "guard" ? { escalate: false } : false },
+        options: { provider: "bench", events, fallover: false, guard: ARMS[arm] ?? false },
       },
       { package: path.join(HARNESS, "opencode-layer"), options: {} },
     ],
