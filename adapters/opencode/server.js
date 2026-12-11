@@ -3,7 +3,8 @@
 // All the rules live in the core packages (packages/jobs, packages/delegate), which never import OpenCode.
 // This file only translates them into OpenCode's documented plugin API (server plugin docs, 2.4.x):
 //   ctx.agent.transform      one agent per job and Builder lane, with its live model, prompt and permissions
-//   ctx.tool.transform       the `delegate` tool, and `tasks`: the goal's shared task list (lib/tasks.js)
+//   ctx.tool.transform       the `delegate` tool (a review is sized to its change first, lib/review.js),
+//                            and `tasks`: the goal's shared task list (lib/tasks.js)
 //   ctx.session.create/prompt/get   a delegated job runs as a child session of the caller
 //   ctx.session.hook("prompt")      `@job` in the person's message is turned into a delegate instruction
 //   ctx.provider.get         which gateway routes this OpenCode is configured with
@@ -28,7 +29,7 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
-import { DELEGATE_INPUT, renderBrief, validateBrief } from "../../packages/delegate/src/index.js"
+import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { hubFor } from "./lib/hub.js"
 import { serverMap } from "./lib/servers.js"
@@ -63,6 +64,9 @@ export const TOOL = "delegate"
 //              of its own (default true, lib/worktree.js)
 //   tasks:     { claimMs }: how long a job's claim on a shared task lasts after its last activity (default
 //              10 minutes; lib/tasks.js)
+//   review:    { lightMaxLines, lightMaxFiles, riskyPaths }: when a review is light (default 150 changed
+//              lines and 6 files at most, no risky path) and extra risky paths (regular expressions);
+//              packages/review, lib/review.js
 //   servers:   named OpenAI-compatible servers besides the gateway, from ghost.json "servers":
 //              { "<name>": { provider, url, keyEnv } } (the gateway's own entry is "gateway", provider
 //              `provider`). A role mapped to "<name>/<model>" runs on that server's provider; a server that
@@ -170,7 +174,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (scout, researcher, planner, builder, tester, reviewer, ...). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once; the rest wait in line), and a job that writes code works in a git worktree of its own.",
         input: DELEGATE_INPUT,
         options: { codemode: false },
-        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers }),
+        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews }),
       })
       // The goal's shared task list: jobs claim a task before they work on it (lib/tasks.js).
       editor.add({
@@ -249,8 +253,19 @@ export async function applySteer(ctx, steer, { provider = "lab", log, servers = 
 
 export { STEER_SCHEMA }
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null, reviews = null, note = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
+  // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
+  // test is rejected before any reviewer is asked.
+  if (input?.job === "reviewer" && reviews && note === null && !validateBrief(input, { depth: caller?.parentID || caller?.metadata?.ghostShift?.depth ? 1 : 0, callerJob: fromAgentId(String(context.agent ?? ""))?.job ?? null }).length) {
+    const plan = await reviews.size({ folder: caller?.location?.directory ?? caller?.data?.location?.directory ?? null, branch: input.branch, caller: context.sessionID })
+    if (plan.reject) return { content: plan.reject }
+    const more = { children, worktrees, relay, servers, note: plan.note }
+    const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
+    if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
+    const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer" }, context, log, translator, fallover, more)
+    return { content: `A heavy review (${plan.sized.why.join("; ")}): the Reviewer runs the checks, and the Risk Reviewer reviews it too; both must approve.\n${first.content}\n${second.content}` }
+  }
   // A job in a worktree of its own is not OpenCode's child (lib/relay.js), so its depth is in its metadata.
   const depth = caller?.parentID || caller?.metadata?.ghostShift?.depth ? 1 : 0
   const callerJob = fromAgentId(String(context.agent ?? ""))?.job ?? null
@@ -296,7 +311,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})
-    const text = renderBrief(input) + (tree?.directory ? `\n${worktreeNote(tree)}` : "")
+    const text = renderBrief(input) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${worktreeNote(tree)}` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text })
     return childID

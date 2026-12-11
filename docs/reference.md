@@ -163,6 +163,27 @@ what (`tasks`), for the phone and the desktop.
 { "tasks": { "claimMs": 600000 } }
 ```
 
+**Reviews sized to the change.** When the Lead hands a change to the Reviewer, ghost reads its diff first:
+the brief's `branch` (the Builder's) against the Lead's HEAD, else the newest branch a job brought back,
+else the folder's uncommitted change. A small change gets a **light** review: the Reviewer reads the change
+and its tests and does not run the checks again. A change of more than `review.lightMaxLines` changed lines
+(150) or `review.lightMaxFiles` files (6), or one that touches a risky path (sign-in, permissions, payments,
+secrets, data migrations, deleting data, deployment and CI, and your own `review.riskyPaths`), gets a
+**heavy** review: the Reviewer runs the checks, and ghost starts the Risk Reviewer on the same brief; both
+must approve. Risky paths always go heavy.
+
+Both depths apply the rule against faked tests (`test_faked`: a test is weakened or faked, or a stand-in is
+more generous than the real thing). Before any reviewer is asked, ghost checks the diff for the cases that
+need no judgment: product code that answers exactly the input and answer its own new test checks
+(overfit), a test that cannot fail, a test switched off, and assertions removed. A hit rejects the change
+with the rule and each `path:line` cited, and no reviewer starts. Ask for the same review again and ghost
+starts it, with the findings in the reviewers' brief to confirm or dismiss. Each decision is a
+`review.sized` event.
+
+```json
+{ "review": { "lightMaxLines": 150, "lightMaxFiles": 6, "riskyPaths": ["(^|/)ledger/"] } }
+```
+
 **Tickets.** With a ticket service set up (`ghost tickets setup`; off by default), the Lead also has a
 `ticket` tool: one ticket per call, in the ticket standard's shape, to the company and project the
 folder's git remote and your company map name, asked once per folder when that could be several. Only the

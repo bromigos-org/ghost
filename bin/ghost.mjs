@@ -42,7 +42,8 @@
 //
 // Your models: $XDG_CONFIG_HOME/ghost-shift/ghost.json says which of your models plays each job role, and
 // may set the plugin's other options: { "models": { "local": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
-// "fallover": {...}, "guard": {...}, "delegation": { "maxChildren": 3, "worktrees": true }, "tasks": { "claimMs": 600000 } }.
+// "fallover": {...}, "guard": {...}, "delegation": { "maxChildren": 3, "worktrees": true }, "tasks": { "claimMs": 600000 },
+// "review": { "lightMaxLines": 150 } }.
 // `ghost doctor --models` shows the roles and what each job runs on.
 //
 // Isolation: ghost keeps its own OpenCode settings and session database under $XDG_DATA_HOME/ghost-shift,
@@ -175,6 +176,10 @@ export function userConfig(file = userConfigPath()) {
   const tasks = config.tasks ?? {}
   if (typeof tasks !== "object" || Array.isArray(tasks) || ("claimMs" in tasks && !(Number.isInteger(tasks.claimMs) && tasks.claimMs >= 1000)))
     throw new Error(`${file}: "tasks" is { "claimMs": <how long a job's claim lasts after its last activity, 1000 or more> }`)
+  const review = config.review ?? {}
+  const whole = (value) => Number.isInteger(value) && value >= 1
+  if (typeof review !== "object" || Array.isArray(review) || ("lightMaxLines" in review && !whole(review.lightMaxLines)) || ("lightMaxFiles" in review && !whole(review.lightMaxFiles)) || ("riskyPaths" in review && !(Array.isArray(review.riskyPaths) && review.riskyPaths.every((source) => { try { return typeof source === "string" && Boolean(new RegExp(source)) } catch { return false } }))))
+    throw new Error(`${file}: "review" is { "lightMaxLines": 150, "lightMaxFiles": 6, "riskyPaths": ["<regular expression>"] }`)
   const COMPANY = /^[a-z0-9][a-z0-9-]*$/
   if ("company" in config && !(typeof config.company === "string" && COMPANY.test(config.company)))
     throw new Error(`${file}: "company" is a company name: lower-case letters, digits, hyphens`)
@@ -211,7 +216,7 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
 function baseSettings(user, extra) {
-  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "company", "companyFolders", "mirror"].filter((key) => key in user).map((key) => [key, user[key]]))
+  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
   const mcpReadOnly = readOnlyToolsOf(user)
   const { models, available, ...more } = extra

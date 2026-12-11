@@ -135,6 +135,7 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `model.switched` | `job`, `lane`, `from`, `to` (model ids as in `model.picked`), `reason` (`plan_limit`: `from`'s plan ran out; `plan_reset`: back on the first choice; `stuck`: the loop guard moved it to a stronger model), `plan`, `provider`, `status`, `resets_at` (ISO, or null when the answer gave none), `skipped` |
 
 | `run.guarded` | `kind` (`repeat_call`, `repeat_failure`, `no_progress`), `tool` (null for `no_progress`), `count`, `action` (`redirect`, `escalate`, `stop`), `to` (the model when escalating, else null); an escalation also writes `model.switched` with reason `stuck`, and a stop writes `state.changed` `{ state: "blocked", why: "loop" }` and a `note` |
+| `review.sized` | `depth` (`light`, `heavy`), `why`, `lines`, `files`, `risky` (`[{ path, why }]`), `findings` (`[{ kind, path, line, why, rule }]`: ghost's faked-test check, rule `test_faked`), `verdict` (`rejected`: no reviewer started; `to_review`), `branch`: the Lead asked for a review and ghost sized it ([reference](reference.md)) |
 | `claim.checked` | `claim` (`tests pass`, `build passes`, `lint is clean`), `verdict` (`confirmed`, `unproven`: no such check ran after the last edit, `contradicted`: the last one failed), `evidence` (`command`, `exit_code`, `at`, or null) |
 
 A strict job with no rung left gets `state.changed` `{ state: "blocked", why: "plan_limit" }` and a `note`

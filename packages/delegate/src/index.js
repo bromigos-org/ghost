@@ -5,6 +5,8 @@ import { getJob, POLICIES } from "../../jobs/src/index.js"
 
 export const BRIEF_FIELDS = ["goal", "deliverable", "scope", "check", "stopWhen"]
 export const MAX_DEPTH = 1
+// The jobs a review's depth note goes to (adapters size the review: packages/review).
+export const REVIEW_JOBS = ["reviewer", "risk-reviewer"]
 
 const LABELS = { goal: "Goal", deliverable: "Deliverable", scope: "Scope", check: "Check", stopWhen: "Stop when" }
 
@@ -19,6 +21,7 @@ export const DELEGATE_INPUT = {
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
     check: { type: "string", description: "The exact check that proves the goal: a command, a test name, a file that must exist." },
     stopWhen: { type: "string", description: "When to stop even if not done: a time or turn limit, a blocker, or ESCALATE." },
+    branch: { type: "string", description: "Reviewer and Risk Reviewer only: the branch to review, as the job that wrote it named it. ghost sizes the review from its diff against this folder's HEAD; without it, the newest branch a job brought back, else this folder's uncommitted change." },
   },
   required: ["job", "goal", "deliverable", "scope", "check", "stopWhen"],
   additionalProperties: false,
@@ -40,6 +43,8 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
   for (const field of BRIEF_FIELDS) {
     if (typeof brief[field] !== "string" || brief[field].trim().length < 3) problems.push(`the brief needs a ${LABELS[field].toLowerCase()}`)
   }
+  if (brief.branch !== undefined && (!REVIEW_JOBS.includes(brief.job) || typeof brief.branch !== "string" || !/^[\w./-]+$/.test(brief.branch) || brief.branch.startsWith("-")))
+    problems.push("`branch` is for a review only: a branch name such as ghost/builder-1a2b3c")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
     problems.push("one goal per delegate call: split this into separate calls")
   return problems
