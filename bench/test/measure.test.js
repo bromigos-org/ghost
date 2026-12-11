@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { measure, summarize } from "../measure.js"
-import { ARMS, benchConfig, parseArgs } from "../run.mjs"
+import { ARMS, benchConfig, parseArgs, trace } from "../run.mjs"
 import { createGuard } from "../../packages/guard/src/index.js"
 
 let seq = 0
@@ -78,4 +78,19 @@ test("the arms on one looping run: the guard redirects the first confirmed loop,
   // The first confirmed loop (three identical calls): redirected in one arm, the end of the run in the other.
   assert.deepEqual(acts(ARMS.guard, 3), ["redirect"])
   assert.deepEqual(acts(ARMS.stop_first, 3), ["stop"])
+})
+
+test("the row's trace says how the run ended and what it was left waiting on, with no message text", () => {
+  const events = [
+    ...run(call("ls")),
+    ev("message.assistant", { text: "a secret plan" }),
+    ev("permission.asked", { request_id: "p1", tool: "edit", summary: "edit src/a.js", category: "edit" }),
+    ev("state.changed", { state: "blocked", why: "permission" }),
+  ]
+  const found = trace(events)
+  assert.deepEqual(found.state, { state: "blocked", why: "permission" })
+  assert.deepEqual(found.waiting_on, ["edit src/a.js"])
+  assert.equal(found.last.at(-1), "state.changed | blocked | permission")
+  assert.ok(found.last.includes("permission.asked | edit | edit | edit src/a.js"))
+  assert.ok(!found.last.some((line) => line.includes("secret")))
 })
