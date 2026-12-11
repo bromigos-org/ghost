@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-account",
+  "version": "0.1.0",
+  "description": "ghost and your Bromigos account: your ghost sessions synced to your company's session store, where BRODEC shows them. Off without an account; ghost works the same without one. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

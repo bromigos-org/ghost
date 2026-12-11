@@ -16,6 +16,7 @@ import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
+import { createAccountSync } from "../../../packages/account/src/index.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
 export const VERSION = "0.2.0"
@@ -66,6 +67,10 @@ function createHub(options, { applySteer, tool, forget }) {
   let offMade = () => {}
   let importer = null
   let engine = null
+  // Your ghost sessions in your company's session store, with ghost.json "account" and a sign-in
+  // (packages/account): only the process holding the control socket sends, after each change and every 30 s.
+  let accountWatch = null
+  let offAccount = () => {}
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
   hub.translator = createTranslator({
     log,
@@ -188,6 +193,17 @@ function createHub(options, { applySteer, tool, forget }) {
         mirrorWatch = hub.mirror.watch({ active })
         mirrorWatch.first.then(make)
       }
+      const account = options.account ? createAccountSync(options) : null
+      if (account && !accountWatch) {
+        accountWatch = account.watch({
+          active: () => !control || control.isPrimary(),
+          onResult: (result) => {
+            if (result?.message) console.error(`ghost: sessions to your account: ${result.message}`)
+          },
+          onError: (error) => console.error(`ghost: sessions to your account: ${error.message}`),
+        })
+        offAccount = log.subscribe(() => accountWatch?.nudge())
+      }
       subscribe()
     }
     return async () => {
@@ -201,6 +217,9 @@ function createHub(options, { applySteer, tool, forget }) {
         hub.fallover?.close()
         hub.guard?.close()
         offMade()
+        offAccount()
+        await accountWatch?.stop()
+        accountWatch = null
         importer?.stop()
         await mirrorWatch?.stop()
         mirrorWatch = null

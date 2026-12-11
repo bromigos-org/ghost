@@ -280,6 +280,39 @@ checks that the real Claude Code and Codex resume what ghost writes, against a l
 account. Ghost's own session log keeps messages to 4,000 characters, so a long imported history leaves
 ghost as its brief plus the turns the log kept.
 
+## Your sessions in BRODEC
+
+With your Bromigos account, your ghost sessions show in BRODEC beside your ghosts' work. It is off by
+default, and ghost works the same without it. Set your company's session store (the same address as `url`
+in bromigos `ghosts.toml`) in ghost.json, and sign in:
+
+```
+{ "account": { "store": "https://sessions.example.org" } }
+```
+
+`ghost login` signs in to your Bromigos account, the same one BRODEC and bromigOS use: it prints a page
+and a code, you approve them on any device (your phone too), and ghost keeps the sign-in in your login
+keyring (through `secret-tool`; else `sign-in.json` beside ghost.json, only you can read it; `--store`
+picks). It stays signed in until `ghost logout`: each access token is refreshed before it runs out, the
+rotated refresh token kept first, one ghost at a time; only a sign-in the account service no longer takes
+(you revoked it) signs it out, and `ghost whoami` says so. ghost asks for `lab:read` and `ghosts:send`,
+never `ghosts:answer` or `ghosts:share`: it does not answer your ghosts' questions or share outside your
+company. `BROMIGOS_TOKEN` where ghost runs (a personal access token) stands in for the sign-in, used alone,
+as in bromigOS. `ghost logout` tells the account service to forget the sign-in and forgets it here.
+
+While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
+soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
+the session's registration and its state (waiting, working, needs you, finished: the lanes `idle`,
+`working`, `needs_you` and `done` BRODEC's boards group by), as
+`ghost:<machine>/<uuid>`: the machine a hash of `/etc/machine-id` (the same one `bromigos ghosts register`
+uses), the uuid derived from ghost's session id. The store keeps it under the account your token names,
+and only that account writes to it. Nothing you or the model said, no file and no folder goes up; the
+title only with `"shareTitles": true`. A session goes to the company its folder belongs to
+(`companyFolders`, `GHOST_COMPANY`, `company`); a `personal` one stays on this computer, as do the Claude
+Code and Codex sessions ghost mirrors (their own hooks register those). The log on disk is the source, so
+nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
+keeps how far each session got).
+
 ## The bench
 
 `node bench/run.mjs --dir <checkout> --task-file <file> --model <gateway route> --arm guard|baseline` runs
@@ -298,6 +331,7 @@ the model's words). It leaves the run's changes in the checkout for the caller's
 packages/jobs        the job registry, model chains, prompt presets, @job addressing, doctor   (no host imports)
 packages/delegate    the brief, one goal per child, depth 1                                       (no host imports)
 packages/session     the session event stream (v1), redaction, ATIF export, steer messages        (no host imports)
+packages/account     your sessions to your company's session store, under your Bromigos account    (no host imports)
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code and Codex sessions (no host imports)

@@ -23,6 +23,10 @@
 //   ghost bundles --company <c>         the company's saved session bundles
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
 //   ghost tickets setup|where           connect a ticket service and your company map; where this folder's go
+//   ghost login [--store keyring|file]  sign in to your Bromigos account (a code you approve on any device);
+//                                       kept until `ghost logout`. `ghost whoami` says who
+//   ghost sync [--json]                 send your ghost sessions to your company's session store now (BRODEC
+//                                       shows them); with ghost.json "account" and a sign-in it does this by itself
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
 //                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
 //                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`
@@ -69,6 +73,10 @@
 // with, so every session in every folder has them; a project's own opencode.json may add more. OpenCode's MCP
 // client connects them, negotiates the protocol, and signs in to remote ones (`ghost mcp auth <name>`).
 //
+// Your account (optional, off by default): with ghost.json "account" ({ "store": "https://sessions.example.org" })
+// and a sign-in (`ghost login`, or BROMIGOS_TOKEN), the process holding the control socket sends your ghost sessions' ids and
+// state to your company's session store, where BRODEC shows them (packages/account). Nothing else leaves.
+//
 // System-wide install (bromigOS): when /usr/lib/ghost-shift/opencode/bin/opencode exists (or GHOST_OPENCODE
 // names a binary), ghost runs that OpenCode instead of fetching one into the user's home.
 
@@ -89,6 +97,8 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
+import { accountConfig } from "../packages/account/src/index.js"
+import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -188,6 +198,7 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  accountConfig(config, { where: file, env: {} })
   const mcpProblems = validateMcp(config.mcp)
   if (mcpProblems.length) throw new Error(`${file}: ${mcpProblems.join("; ")}`)
   const serverProblems = validateServers(config.servers)
@@ -218,9 +229,10 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
 function baseSettings(user, extra) {
   const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
+  const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)
   const { models, available, ...more } = extra
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(available ? { available } : {}), ...more }
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
   const config = {
     update: "disable",
     share: "disabled",
@@ -441,6 +453,13 @@ async function main(argv) {
       readKeyText: async ({ stdin, url }) => (stdin || !process.stdin.isTTY ? readAll(process.stdin) : promptHidden(`Key for ${url} (not shown): `)),
     })
   }
+  if (command === "sync") {
+    gateway()
+    return syncCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateHome }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
+  }
+  if (command === "login") return loginCommand(rest, { configFile: userConfigPath() })
+  if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath() })
+  if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "mcp") {
     return mcpCommand(rest, {
       readConfig: () => userConfig(),
