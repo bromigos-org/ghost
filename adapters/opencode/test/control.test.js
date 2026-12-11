@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { createControl } from "../../../packages/control/src/index.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
 import { createOpenCodeEngine } from "../lib/engine.js"
 import { askRules, hardDenyAskRules, isHardDeny, permissionRules } from "../lib/permissions.js"
@@ -207,4 +211,31 @@ test("an MCP server's question reaches the session calling its tool, typed, and 
   assert.deepEqual(urls.map((e) => e.session).sort(), [A, B])
   assert.equal(urls[0].data.url, "https://pay.example/approve?id=42")
   assert.deepEqual(urls[0].data.questions, [])
+})
+
+test("a remote start of a job with no live agent is refused, naming the job and what is missing, even with a model named", async () => {
+  const { engine, calls } = engineWith()
+  await assert.rejects(engine.startSession({ folder: "/w", job: "builder", lane: "quick", jobName: "Builder", model: "hive", mode: "auto", text: "fix it" }), (error) => {
+    assert.equal(error.code, "unavailable")
+    assert.match(error.message, /^the Builder \(quick lane\) has no live agent on this machine: none of its chain's roles \(local-coder, local, chatgpt-small, copilot-gpt-main\) maps to a model/)
+    assert.match(error.message, /Naming a model \(hive\) does not start a job without one\./)
+    assert.match(error.message, /ghost\.json "models"/)
+    return true
+  })
+  assert.ok(!calls.some((c) => c[0] === "create"), "no session is created")
+})
+
+test("BRODEC's control-socket reply carries the refusal: ok false, code unavailable, the same words", async (t) => {
+  const { engine } = engineWith()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-unavailable-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const control = createControl({ engine, eventsDir: dir, version: "t" })
+  const reply = await control.handle({ id: 7, method: "session.start", params: { folder: dir, job: "builder", lane: "quick", model: "hive", mode: "auto", text: "fix it" } })
+  assert.equal(reply.id, 7)
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.code, "unavailable")
+  assert.match(reply.error.message, /^the Builder \(quick lane\) has no live agent on this machine/)
+  // A job that is live still starts, with or without a model named.
+  const started = await control.handle({ id: 8, method: "session.start", params: { folder: dir, job: "builder", model: "other", mode: "auto", text: "fix it" } })
+  assert.equal(started.ok, true)
 })

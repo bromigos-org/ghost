@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { measure, summarize } from "../measure.js"
 import { ARMS, benchConfig, parseArgs, trace } from "../run.mjs"
 import { createGuard } from "../../packages/guard/src/index.js"
+import { liveRows } from "../../adapters/opencode/server.js"
 
 let seq = 0
 const ev = (type, data = {}) => ({ seq: ++seq, type, data })
@@ -93,4 +94,13 @@ test("the row's trace says how the run ended and what it was left waiting on, wi
   assert.equal(found.last.at(-1), "state.changed | blocked | permission")
   assert.ok(found.last.includes("permission.asked | edit | edit | edit src/a.js"))
   assert.ok(!found.last.some((line) => line.includes("secret")))
+})
+
+test("every role plays the bench model, so the Builder's quick lane has a live agent on a gateway that serves only it", () => {
+  const options = benchConfig({ gateway: "g", model: "hive", events: "e", arm: "guard" }).plugins[0].options
+  assert.ok(Object.values(options.models).every((model) => model === "hive"))
+  const live = liveRows(new Set(["hive"]), options)
+  assert.equal(live.get("builder-quick")?.model, "hive")
+  // Before the map, the same gateway left no job a live agent (b2's first run).
+  assert.equal(liveRows(new Set(["hive"]), { provider: "bench" }).size, 0)
 })

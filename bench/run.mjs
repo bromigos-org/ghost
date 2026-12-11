@@ -21,6 +21,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { controlPaths, request } from "../packages/control/src/index.js"
+import { ROLES } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { measure } from "./measure.js"
 
@@ -63,7 +64,10 @@ export function benchConfig({ gateway, model, events, arm }) {
     plugins: [
       {
         package: path.join(HARNESS, "adapters", "opencode"),
-        options: { provider: "bench", events, fallover: false, guard: ARMS[arm] ?? false },
+        // Every role a job's chain can name plays the one bench model, so each job has a live agent. Without
+        // this map no job had one (the chains name roles, and the bench serves only --model): b2's first run,
+        // 2026-12-11, ended every run "Agent not found" after 0 to 2 steps.
+        options: { provider: "bench", events, fallover: false, guard: ARMS[arm] ?? false, models: Object.fromEntries(ROLES.map((role) => [role, model])) },
       },
       { package: path.join(HARNESS, "opencode-layer"), options: {} },
     ],

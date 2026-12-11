@@ -34,7 +34,7 @@ Code: [`packages/control`](../packages/control) (protocol, socket, permission mo
 | `sessions.continue` | `session` (a mirrored session's id), `folder` (absolute; default its own), `again`, `bring` | continues it in ghost in ASK mode: `session`, `continued`, `mode`, `bundle`; one continued before answers with that `session` and `behind` (`added`, `note`); `bring: true` hands the source's newer turns to it as context: `brought` |
 | `events.read` | `session`, `after` (seq, default 0), `limit` (default 500, max 5000) | `events`, `last_seq`, `more` |
 | `events.follow` | `session`, `after` | `{following}`, then `{"id": <request id>, "event": {...}}` lines until the connection closes |
-| `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `text`, `title` | `session`, `job`, `model`, `mode`, `hard_denies` |
+| `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `text`, `title` | `session`, `job`, `model`, `mode`, `hard_denies`. A job with no live agent here is refused with `unavailable`, even when `model` is given, and the message names the job, the roles its chain needs and the ghost.json fix |
 | `steer` | `session`, `kind` (`message`, `stop`, `model`), `text`, `model`, `id` | `steer` (its id) |
 | `permission.reply` | `session`, `request_id`, `option` (an `options[].id` from the request), `message` | `option`, `reply`, `saved` |
 | `question.reply` | `session`, `request_id`, `answers` (`{<key>: "label"}` or a list where `multiple`), or `cancel: true` | `answered` or `cancelled` |
