@@ -10,11 +10,27 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
-import { agentId, getJob } from "../../../packages/jobs/src/index.js"
+import { agentId, chainFor, getJob } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
 
 const idOf = (value) => value?.id ?? value?.data?.id
+
+// Why a job cannot start here, in words a person can act on: which job, which roles its chain needs, and
+// that a model named in the request is not enough.
+export function unavailableText({ job, lane, jobName, model = null, down = false }) {
+  const name = `the ${jobName}${lane && lane !== "standard" ? ` (${lane} lane)` : ""}`
+  if (down) return `${name} cannot start now: every model in its chain is on a plan that ran out or a server that is down. ghost carries on when one is back.`
+  const roles = [...new Set(chainFor(job, lane ? { lane } : {}).filter((rung) => !rung.startsWith("CC:")))]
+  const engines = chainFor(job, lane ? { lane } : {}).filter((rung) => rung.startsWith("CC:"))
+  return [
+    `${name} has no live agent on this machine: none of its chain's roles (${roles.join(", ") || "none"}) maps to a model this ghost can reach${engines.length ? `, and the Claude Code rungs (${engines.join(", ")}) need the claude-code engine` : ""}.`,
+    model ? `Naming a model (${model}) does not start a job without one.` : null,
+    `Map one of those roles to a model in ghost.json "models", e.g. { "models": { "${roles[0] ?? "local"}": "<model id>" } }; ghost doctor --models shows what each job runs on.`,
+  ]
+    .filter(Boolean)
+    .join(" ")
+}
 
 export function createOpenCodeEngine({ hub }) {
   const ctx = () => hub.ctx()
@@ -43,7 +59,9 @@ export function createOpenCodeEngine({ hub }) {
       const key = agentId(job, lane)
       // A plan that is out or a server that is down is skipped for a new session too.
       const row = hub.fallover ? hub.fallover.current(job, lane, hub.live().get(key)) : hub.live().get(key)
-      if (!row && !model) throw Object.assign(new Error(`the ${jobName} has no live model on this machine`), { code: "unavailable" })
+      // No live agent, no session: naming a model does not register the job's agent, and a session on an agent
+      // OpenCode does not have runs a step or two and dies "Agent not found" (the bench's b2, 2026-12-11).
+      if (!row) throw Object.assign(new Error(unavailableText({ job, lane, jobName, model, down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
       const policy = getJob(job).policy
       const asks = hardDenies === "ask" ? hardDenyAskRules(policy) : []
       const rules = [...(mode === "ask" ? askRules(permissionRules(policy, { delegateTool: hub.tool })) : []), ...asks]
