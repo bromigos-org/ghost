@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-tasks",
+  "version": "0.1.0",
+  "description": "The harness core's shared task list: one list per goal, a claim per job that expires when the job goes quiet. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

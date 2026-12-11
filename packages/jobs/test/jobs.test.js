@@ -70,6 +70,8 @@ test("prompts: the job's own text plus its family preset", () => {
   assert.match(quick, /Builder \(quick lane\)/)
   assert.match(quick, /ESCALATE/)
   assert.match(systemPrompt("tester", "open"), /never product code/)
+  assert.match(lead, /shared task list with the tasks tool/)
+  assert.match(quick, /claim a task with the tasks tool before you start it/)
 })
 
 test("doctor lists every job and lane with its live model", () => {

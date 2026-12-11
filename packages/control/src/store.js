@@ -5,9 +5,11 @@
 import fs from "node:fs"
 import path from "node:path"
 import { readEvents, readJsonl, sessionFileName } from "../../session/src/index.js"
+import { foldTasks } from "../../tasks/src/index.js"
 
 // Fold a session's events into its row for `sessions.list`. A Claude Code or Codex session ghost mirrors has
-// `mirror`: { from, ref, company, updated, turns, subagents, forks: [{ session, turns }], behind }.
+// `mirror`: { from, ref, company, updated, turns, subagents, forks: [{ session, turns }], behind }. A session
+// whose goal has a shared task list has `tasks`: [{ id, title, state, holder: { session, job } | null, until }].
 export function foldSession(events) {
   const row = { session: events[0]?.session ?? null, state: "idle", last_seq: 0, updated: null, pending: { permissions: [], questions: [] } }
   const permissions = new Map()
@@ -32,6 +34,8 @@ export function foldSession(events) {
   }
   // A mirrored session's time is the last activity in its own tool, not when ghost noticed it.
   if (row.mirror?.updated) row.updated = row.mirror.updated
+  // The goal's shared task list: who holds what (packages/tasks). Only on a session that has one.
+  if (events.some((event) => String(event.type).startsWith("task."))) row.tasks = foldTasks(events)
   row.pending.permissions = [...permissions.values()]
   row.pending.questions = [...questions.values()]
   return row

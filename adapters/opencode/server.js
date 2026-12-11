@@ -3,7 +3,7 @@
 // All the rules live in the core packages (packages/jobs, packages/delegate), which never import OpenCode.
 // This file only translates them into OpenCode's documented plugin API (server plugin docs, 2.4.x):
 //   ctx.agent.transform      one agent per job and Builder lane, with its live model, prompt and permissions
-//   ctx.tool.transform       the `delegate` tool
+//   ctx.tool.transform       the `delegate` tool, and `tasks`: the goal's shared task list (lib/tasks.js)
 //   ctx.session.create/prompt/get   a delegated job runs as a child session of the caller
 //   ctx.session.hook("prompt")      `@job` in the person's message is turned into a delegate instruction
 //   ctx.provider.get         which gateway routes this OpenCode is configured with
@@ -33,6 +33,7 @@ import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js
 import { hubFor } from "./lib/hub.js"
 import { serverMap } from "./lib/servers.js"
 import { permissionRules, readOnlyGuard } from "./lib/permissions.js"
+import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 
@@ -60,6 +61,8 @@ export const TOOL = "delegate"
 //   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
 //              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
+//   tasks:     { claimMs }: how long a job's claim on a shared task lasts after its last activity (default
+//              10 minutes; lib/tasks.js)
 //   servers:   named OpenAI-compatible servers besides the gateway, from ghost.json "servers":
 //              { "<name>": { provider, url, keyEnv } } (the gateway's own entry is "gateway", provider
 //              `provider`). A role mapped to "<name>/<model>" runs on that server's provider; a server that
@@ -168,6 +171,14 @@ export async function setup(ctx) {
         input: DELEGATE_INPUT,
         options: { codemode: false },
         execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers }),
+      })
+      // The goal's shared task list: jobs claim a task before they work on it (lib/tasks.js).
+      editor.add({
+        name: TASKS_TOOL,
+        description: TASKS_DESCRIPTION,
+        input: TASKS_INPUT,
+        options: { codemode: false },
+        execute: (input, context) => hub.tasks.execute(ctx, input, context),
       })
       // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
       if (options.tickets)

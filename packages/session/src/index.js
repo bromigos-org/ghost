@@ -55,6 +55,11 @@ export const EVENT_TYPES = [
   "check.finished", // { call, kind: test | build | lint, command, ok, exit_code }
   "state.changed", // { state: idle | working | blocked | done, why? }
   "handoff.made", // { to, request?, bundle? }
+  // The goal's shared task list (packages/tasks), on the stream of the session that owns the goal (the Lead's).
+  "task.added", // { task, title, by }
+  "task.claimed", // { task, title, session, job, until }: the job in `session` holds it until `until`, renewed while it works
+  "task.released", // { task, title, session, job, why: released | expired }
+  "task.done", // { task, title, session, job, note }
   "ticket.filed", // { result: created | present | refused | failed, company, project, ref, url, title, ready, why }
   // A Claude Code or Codex session ghost mirrors (packages/transfer/src/mirror.js) has a stream of its own:
   // session.started carries `mirror: { from, ref, company, updated, turns, subagents }`, then these.
