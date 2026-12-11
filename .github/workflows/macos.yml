@@ -5,6 +5,12 @@ name: macOS
 # job was not acquired by Runner of type hosted"), which held every pull request. These run on each push
 # to main, nightly, and by hand.
 #
+# They also run on a pull request into main that changes what differs on a Mac: the installer, the
+# launcher, the package manifest, the code that asks which platform it is on, their tests, or this file
+# (ghost#17). Every other pull request keeps the Ubuntu path in ci.yml only, so a macOS queue holds just
+# the pull requests that could break macOS. Nothing here publishes: the installer job packs this commit
+# into a local tarball and installs it in a throwaway home.
+#
 # On main, the last job keeps one issue, "macOS CI is red", in step with the result: a red run (a job
 # failed, timed out or was cancelled, which includes never getting a runner) opens it with the run's link,
 # or comments on it when it is already open; a green run closes it.
@@ -15,6 +21,18 @@ name: macOS
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - install.sh
+      - "bin/**"
+      - package.json
+      - contract/host.mjs
+      - opencode-layer/lib/diagnostics.js
+      - test/install.test.js
+      - test/cli.test.js
+      - scripts/macos-ci-issue.sh
+      - .github/workflows/macos.yml
   schedule:
     - cron: "17 10 * * *" # nightly, 02:17 Pacific standard time
   workflow_dispatch:
@@ -22,10 +40,11 @@ on:
 permissions:
   contents: read
 
-# One run at a time per branch; a newer one waits rather than cancelling the one that has a runner.
+# One run at a time per branch; on main a newer one waits rather than cancelling the one that has a
+# runner. On a pull request only its newest push matters, so an older run is cancelled.
 concurrency:
   group: macos-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
