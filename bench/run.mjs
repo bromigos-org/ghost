@@ -78,6 +78,30 @@ const changedFiles = (dir) => {
   }
 }
 
+// How the run ended, for a reader of the row: the last events, one short line each (no message text, no
+// tool output), and what the session was left waiting on. The bench throws the session's log away, so a run
+// that stops early is explained by this alone.
+export function trace(events, { last = 15 } = {}) {
+  const sorted = [...events].sort((a, b) => a.seq - b.seq)
+  const line = (e) => {
+    const d = e.data ?? {}
+    const bits = [e.type, d.tool, d.state, d.why, d.outcome, d.reason, d.action, d.category, d.ok === false ? "failed" : null, d.error, d.summary, d.title]
+    return bits.filter((bit) => typeof bit === "string" && bit).map((bit) => bit.slice(0, 120)).join(" | ")
+  }
+  const pending = { permissions: new Map(), questions: new Map() }
+  for (const e of sorted) {
+    if (e.type === "permission.asked") pending.permissions.set(e.data.request_id, e.data.summary ?? e.data.tool ?? "")
+    if (e.type === "permission.answered") pending.permissions.delete(e.data.request_id)
+    if (e.type === "question.asked") pending.questions.set(e.data.request_id, e.data.title ?? "")
+    if (e.type === "question.answered") pending.questions.delete(e.data.request_id)
+  }
+  return {
+    state: sorted.filter((e) => e.type === "state.changed").at(-1)?.data ?? null,
+    waiting_on: [...pending.permissions.values(), ...pending.questions.values()].map((text) => String(text).slice(0, 120)),
+    last: sorted.slice(-last).map(line),
+  }
+}
+
 export async function runBench(args, { log = (line) => console.error(line) } = {}) {
   const gateway = process.env.GHOST_GATEWAY_URL
   if (!gateway || !process.env.GHOST_GATEWAY_KEY) throw new Error("set GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY")
@@ -147,7 +171,7 @@ export async function runBench(args, { log = (line) => console.error(line) } = {
     const all = await read()
     const info = await api(`/api/session/${session}`).catch(() => null)
     const tokens = info?.data?.tokens ?? info?.tokens ?? null
-    return { arm: args.arm, model: args.model, tag: args.tag, host: host.version, seconds: Math.round((Date.now() - started) / 1000), limit_hit: limitHit, tokens, ...measure(all, { limitHit, changedFiles: changedFiles(args.dir) }) }
+    return { arm: args.arm, model: args.model, tag: args.tag, host: host.version, seconds: Math.round((Date.now() - started) / 1000), limit_hit: limitHit, tokens, ...measure(all, { limitHit, changedFiles: changedFiles(args.dir) }), trace: trace(all) }
   } finally {
     server.kill("SIGTERM")
     await sleep(1000)
