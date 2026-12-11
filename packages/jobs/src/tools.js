@@ -33,6 +33,9 @@ export const TOOLS = {
   delegate: { readOnly: false, destructive: false, parallelSafe: true },
   // The host's own subagent tool, which every job is denied (work goes through delegate).
   subagent: { readOnly: false, destructive: false, parallelSafe: true },
+  // The goal's shared task list (packages/tasks): claims live with the session, and every change takes the
+  // list's lock, so jobs may use it at once.
+  tasks: { readOnly: true, destructive: false, parallelSafe: true },
   // Filing a ticket: an outside record, never two at once (the service dedupes on one request at a time).
   ticket: { readOnly: false, destructive: false, parallelSafe: false },
 }

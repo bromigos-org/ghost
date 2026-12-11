@@ -150,6 +150,19 @@ with the worktree and branch (`job.returned`). Outside a git repository, before 
 { "delegation": { "maxChildren": 3, "worktrees": true } }
 ```
 
+**The shared task list.** Every goal has one task list, shared by the Lead and every job it starts, and
+stored with the Lead's session (`$XDG_STATE_HOME/ghost-shift/sessions/<session>.tasks.json`). Through the
+`tasks` tool the Lead adds the pieces of a goal, and each job claims a task before it starts it, so two jobs
+never work the same one. A job holds one task at a time; asking again gives back the one it holds. A claim
+names the job and lasts `tasks.claimMs` (10 minutes by default) from the job's last activity: anything the
+job's session does renews it, and a claim whose job went quiet is given back for another job to take. Every
+change is a `task.*` event on the Lead's stream, and the session's row on the control socket lists who holds
+what (`tasks`), for the phone and the desktop.
+
+```json
+{ "tasks": { "claimMs": 600000 } }
+```
+
 **Tickets.** With a ticket service set up (`ghost tickets setup`; off by default), the Lead also has a
 `ticket` tool: one ticket per call, in the ticket standard's shape, to the company and project the
 folder's git remote and your company map name, asked once per folder when that could be several. Only the

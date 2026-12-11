@@ -10,6 +10,7 @@ import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
+import { createTasks } from "./tasks.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
@@ -77,6 +78,10 @@ function createHub(options, { applySteer, tool, forget }) {
   // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
+
+  // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
+  hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
+  const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
 
   // A session whose plan runs out moves to the next model (lib/fallover.js); on unless `fallover: false`.
   const falloverOn = options.fallover !== false && options.fallover?.enabled !== false
@@ -186,6 +191,7 @@ function createHub(options, { applySteer, tool, forget }) {
       if (index === 0) subscribe()
       if (instances.length === 0) {
         subscription?.abort()
+        offTasks()
         hub.fallover?.close()
         hub.guard?.close()
         offMade()

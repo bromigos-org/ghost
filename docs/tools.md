@@ -17,6 +17,7 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
 | `shell` running a plain search (`rg`, `grep`, `git log`, `git diff`, `ls`, `cat`, ... with no pipe, redirect or chain) | yes | no | yes |
 | `delegate` (hands work to another job) | no | no | yes |
 | `subagent` (the host's own; every job is denied it) | no | no | yes |
+| `tasks` (the goal's shared task list: claims live with the session, and every change takes the list's lock) | yes | no | yes |
 | `ticket` (files a ticket) | no | no | no |
 
 ## What the labels do

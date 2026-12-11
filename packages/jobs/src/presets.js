@@ -48,9 +48,11 @@ export function systemPrompt(jobId, family = "other", { lane } = {}) {
     lines.push(
       "You do not write code yourself. Hand each piece of work to one job with the delegate tool: one goal per call,",
       "and a brief with the goal, the deliverable, the scope, the exact check and when to stop.",
+      "When several jobs share one goal, put its pieces on the shared task list with the tasks tool and tell each job to claim its work there.",
     )
   } else {
     lines.push("You work on the one goal in your brief. You cannot hand work to other jobs; if the goal needs another job, say so in your answer.")
+    lines.push("When your brief sends you to the shared task list, claim a task with the tasks tool before you start it, work only on that task, and mark it done when its check passes.")
   }
   lines.push(...(FAMILY_PRESETS[family] ?? FAMILY_PRESETS.other))
   return lines.join("\n")
