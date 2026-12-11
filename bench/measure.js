@@ -95,3 +95,28 @@ export function summarize(rows) {
     }
   })
 }
+
+// The b1 comparison: each arm's summary (passes and token totals among it), and the cases one arm lost
+// against every other arm. A case is lost against an arm when that arm passed it in at least one run and
+// this arm, scored on it, passed it in none. Rows name their case in `case` (run.mjs --case); a row with no
+// case or no boolean `pass` is not scored here. By default the arm judged is the early-stop arm, stop_first.
+export function compare(rows, { arm = "stop_first" } = {}) {
+  const passes = new Map()
+  for (const row of rows) {
+    if (typeof row.pass !== "boolean" || row.case == null) continue
+    if (!passes.has(row.arm)) passes.set(row.arm, new Map())
+    const cases = passes.get(row.arm)
+    cases.set(String(row.case), (cases.get(String(row.case)) ?? false) || row.pass)
+  }
+  const mine = passes.get(arm) ?? new Map()
+  const lost = {}
+  for (const [other, cases] of passes) {
+    if (other === arm) continue
+    lost[other] = [...cases].filter(([id, passed]) => passed && mine.get(id) === false).map(([id]) => id).sort()
+  }
+  return {
+    arm,
+    arms: summarize(rows).map(({ arm, runs, scored, passed, tokens_total, tokens_median, stuck, guard_stops }) => ({ arm, runs, scored, passed, tokens_total, tokens_median, stuck, guard_stops })),
+    lost,
+  }
+}
