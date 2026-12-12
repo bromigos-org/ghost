@@ -3,17 +3,19 @@
 //
 //   GHOST_GATEWAY_URL=… GHOST_GATEWAY_KEY=… node bench/run.mjs --dir <checkout> --task-file <file>
 //       --model <gateway route> --arm baseline|guard|stop_first [--minutes 30] [--steps 60] [--out row.json]
-//       [--host pin|latest|dev|<version>] [--tag <run tag>]
+//       [--host pin|latest|dev|<version>] [--tag <run tag>] [--case <case id>]
 //
 // The arms (ARMS): `baseline`, the guard off; `guard`, the guard as it ships (the first confirmed loop is
 // redirected, the next one stops the run); `stop_first`, the same detector stopping the run at the first
 // confirmed loop, with no redirect (guard option `redirects: 0`). Escalation is off in every arm.
 //
-// Writes one JSON row: { arm, model, tag, seconds, tokens, limit_hit, stuck, loops, steps, … } (measure.js)
-// and leaves the run's changes in the checkout for the caller's checks to score. Settings, sign-ins and the
-// session database live in a throwaway home; nothing is written into the checkout but the run's own work.
-// The Builder runs in AUTO mode on its quick lane with the model pinned to --model, escalation off, so a
-// run never reaches a model it was not given. The caller sandboxes the machine (a lab shell).
+// Writes one JSON row: { arm, case, model, tag, seconds, tokens, limit_hit, stuck, loops, steps, … }
+// (measure.js) and leaves the run's changes in the checkout for the caller's checks to score (they set
+// `pass`; report.mjs compares the arms case by case). The case is --case, else the normalized task file
+// path. Settings, sign-ins and the session database live in a throwaway home; nothing is written
+// into the checkout but the run's own work. The Builder runs in AUTO mode on its quick lane with the model
+// pinned to --model, escalation off, so a run never reaches a model it was not given. The caller sandboxes
+// the machine (a lab shell).
 
 import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
@@ -40,7 +42,8 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 2) args[argv[i].replace(/^--/, "").replace(/-(\w)/g, (_, c) => c.toUpperCase())] = argv[i + 1]
   for (const need of ["dir", "taskFile", "model", "arm"]) if (!args[need]) throw new Error(`--${need.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is needed`)
   if (!Object.hasOwn(ARMS, args.arm)) throw new Error(`--arm is ${Object.keys(ARMS).join(", ")}`)
-  return { ...args, minutes: Number(args.minutes), steps: Number(args.steps), dir: path.resolve(args.dir) }
+  const kase = args.case ?? path.normalize(args.taskFile)
+  return { ...args, case: kase, minutes: Number(args.minutes), steps: Number(args.steps), dir: path.resolve(args.dir) }
 }
 
 export function benchConfig({ gateway, model, events, arm }) {
@@ -175,7 +178,7 @@ export async function runBench(args, { log = (line) => console.error(line) } = {
     const all = await read()
     const info = await api(`/api/session/${session}`).catch(() => null)
     const tokens = info?.data?.tokens ?? info?.tokens ?? null
-    return { arm: args.arm, model: args.model, tag: args.tag, host: host.version, seconds: Math.round((Date.now() - started) / 1000), limit_hit: limitHit, tokens, ...measure(all, { limitHit, changedFiles: changedFiles(args.dir) }), trace: trace(all) }
+    return { arm: args.arm, case: args.case, model: args.model, tag: args.tag, host: host.version, seconds: Math.round((Date.now() - started) / 1000), limit_hit: limitHit, tokens, ...measure(all, { limitHit, changedFiles: changedFiles(args.dir) }), trace: trace(all) }
   } finally {
     server.kill("SIGTERM")
     await sleep(1000)
