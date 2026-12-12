@@ -2,7 +2,7 @@
 
 A thin server plugin for OpenCode 2.4.3 that makes an unattended coding run on a local open model more reliable. It is meant for a headless run in a sandbox (`opencode run --standalone --format json --auto`), one ticket per run.
 
-The plugin is plain JavaScript ES modules with no dependencies. It makes no network calls. It writes nothing; it only reads files in the working tree. It never commits, pushes, opens pull requests, asks a person or starts another model. The only processes it starts are the local checkers of behaviour 6.
+The plugin is plain JavaScript ES modules with no dependencies outside this repository: the loop guard (behaviour 7) uses ghost's own rules in `../packages/guard`, so a copy of the layer needs that folder beside it. It makes no network calls. It writes nothing; it only reads files in the working tree. It never commits, pushes, opens pull requests, asks a person or starts another model. The only processes it starts are the local checkers of behaviour 6.
 
 ## What each behaviour does
 
@@ -14,8 +14,9 @@ The plugin is plain JavaScript ES modules with no dependencies. It makes no netw
 | `outputCap` | **Caps on tool output (A4).** Output over the cap keeps its beginning and end. One line in between says how much was left out and how to see it. Caps are in characters: 48,000 by default (about 12k tokens), 12,000 for `grep`, 10,000 for `glob` and 24,000 for `shell`. Shell keeps more of the end, where errors are. | `tool.execute.after` |
 | `commentCheck` | **Comment check (A5).** After an edit, write or patch, the plugin looks at the comments that call added. Some narrate the change ("added …", "now uses …", "was changed", "as requested"), and some only restate the line below them. Those are listed in one note per file, asking the model to remove or rewrite them. The edit is never blocked, and each comment is raised once per session. Doc comments, licence headers and linter or type-checker marks are left alone. | `tool.execute.before`, `tool.execute.after` |
 | `diagnostics` | **Diagnostics after edits (A6).** After an edit to a source file, the project's own fast checker runs, and its first errors are added to the result. Python gets a syntax check (compiled in memory, so no `.pyc` is written). `.js`, `.mjs` and `.cjs` files get `node --check`. TypeScript gets `node_modules/.bin/tsc --noEmit -p <dir>`, but only if that local `tsc` and a `tsconfig.json` are already there, and only errors in the edited files are shown. Each check has a hard time limit (10 s, or 30 s for tsc). When time runs out, the process group is killed. A missing checker means nothing happens, and nothing is installed. The same unchanged error list is not repeated. | `tool.execute.after` |
+| `loopGuard` | **Stop at the first loop (7).** ghost's loop guard (`packages/guard`), the detector the bench measured: the same tool call with the same input 3 times in a row, the same failure 3 times in a row, or 5 runs in a row with no tool use. With `mode: "stop_first"`, the default, the first confirmed loop ends the run: that call is refused, every later call is refused with the reason, and the session is interrupted. On the lab's model that lost no passes and used about 28% fewer tokens (the b2 bench, ghost#26; only 17 of its 30 cases could be scored). `mode: "redirect"` adds a change-of-approach note at the first loop and ends the run at the next; `mode: "off"` or `false` leaves loops alone. A run it stopped gets no todo reminder. | `tool.execute.before`, `tool.execute.after`, `session.execution.succeeded` event; `ctx.session.interrupt` |
 
-When a limit is reached, the plugin says so once on stderr, starting `opencode-layer:`. This happens when the todo reminders stop or a checker times out. Stdout is left to OpenCode's JSON events.
+When a limit is reached, the plugin says so once on stderr, starting `opencode-layer:`. The loop guard says so too ("loop guard (stop_first) stopped the run: …"), so the caller can tell its stop from any other end of the run. This happens when the todo reminders stop or a checker times out. Stdout is left to OpenCode's JSON events.
 
 Source citations (file:line in OpenCode 2.4.3, commit 5225062b) are in the comment at the top of each module and of `server.js`.
 
@@ -40,6 +41,7 @@ Every behaviour is on by default. Set one to `false` to turn it off, or pass an 
     "todoContinuation": { "maxInjections": 3, "maxIdleWithoutProgress": 2 },
     "outputCap": { "maxChars": 32000, "perTool": { "shell": { "maxChars": 16000 } } },
     "diagnostics": { "timeoutMs": 5000, "tscTimeoutMs": 20000 },
+    "loopGuard": { "mode": "redirect" },
     "debug": false
   }
 }
@@ -53,7 +55,7 @@ Every behaviour is on by default. Set one to `false` to turn it off, or pass an 
 cd harness/opencode-layer && nice -n 19 node --test test/*.test.js
 ```
 
-The tests run each behaviour against a small fake of the plugin host (`test/fake-host.js`), built from the shapes in OpenCode's source. A separate test (`test/static.test.js`) checks the plugin's code: no network modules, no `fetch`, no dynamic loading, child processes only in `lib/diagnostics.js`, no git push or commit, and no dependencies.
+The tests run each behaviour against a small fake of the plugin host (`test/fake-host.js`), built from the shapes in OpenCode's source. A separate test (`test/static.test.js`) checks the plugin's code: no network modules, no `fetch`, no dynamic loading, child processes only in `lib/diagnostics.js`, no git push or commit, and no dependencies outside this repository.
 
 ## ATTRIBUTION
 

@@ -7,7 +7,8 @@ const todos = (...items) => ({ todos: items.map(([content, status]) => ({ conten
 const todowrite = (input) => ({ output: input, content: "summary", metadata: { todos: input.todos } })
 
 async function setup(options) {
-  const host = fakeHost({ directory: tempDir(), options })
+  // The todo reminder alone: the loop guard (its own test) would stop a model repeating one call.
+  const host = fakeHost({ directory: tempDir(), options: { loopGuard: false, ...options } })
   await plugin.setup(host.ctx)
   return host
 }
@@ -99,7 +100,7 @@ test("the stop is said once in the run's output", async () => {
   const { createLayer } = await import("../lib/layer.js")
   const notices = []
   const sent = []
-  const layer = createLayer({ root: tempDir(), synthetic: async (input) => sent.push(input), notice: (text) => notices.push(text) })
+  const layer = createLayer({ options: { loopGuard: false }, root: tempDir(), synthetic: async (input) => sent.push(input), notice: (text) => notices.push(text) })
   const input = todos(["a", "pending"])
   await layer.toolAfter({ tool: "todowrite", sessionID: "s", id: "c1", status: "completed", input, result: todowrite(input) })
   for (let i = 0; i < 6; i++) await layer.idle({ sessionID: "s", background: [] })

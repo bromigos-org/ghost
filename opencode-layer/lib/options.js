@@ -20,6 +20,9 @@ export const DEFAULTS = Object.freeze({
   },
   commentCheck: { maxListed: 8 },
   diagnostics: { timeoutMs: 10_000, tscTimeoutMs: 30_000, maxLines: 12, maxFiles: 5 },
+  // ghost's loop guard (packages/guard): stop the run at the first confirmed loop. `mode` is stop_first,
+  // redirect or off; repeat, failures and idleRuns are its counts.
+  loopGuard: { mode: "stop_first" },
   // Tool names as OpenCode 2.4.3 registers them (core/src/tool/plugin/*.ts `export const name`).
   tools: {
     read: ["read"],
@@ -31,7 +34,7 @@ export const DEFAULTS = Object.freeze({
   },
 })
 
-const BEHAVIOURS = ["todoContinuation", "editRecovery", "readBeforeWrite", "outputCap", "commentCheck", "diagnostics"]
+const BEHAVIOURS = ["loopGuard", "todoContinuation", "editRecovery", "readBeforeWrite", "outputCap", "commentCheck", "diagnostics"]
 
 export function resolveOptions(raw) {
   const input = raw && typeof raw === "object" ? raw : {}
@@ -58,6 +61,11 @@ export function resolveOptions(raw) {
       for (const [tool, value] of Object.entries(overrides.perTool ?? {})) {
         merged.perTool[tool] = { ...(base.perTool[tool] ?? {}), ...(value ?? {}) }
       }
+    }
+    // The guard's mode `off` is the same as `loopGuard: false`; an unknown mode is the default's.
+    if (name === "loopGuard") {
+      if (!["stop_first", "redirect", "off"].includes(merged.mode)) merged.mode = base.mode
+      if (merged.mode === "off") merged.enabled = false
     }
     out[name] = merged
   }

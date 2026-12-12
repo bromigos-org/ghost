@@ -70,7 +70,8 @@ export function benchConfig({ gateway, model, events, arm }) {
         // 2026-12-11, ended every run "Agent not found" after 0 to 2 steps.
         options: { provider: "bench", events, fallover: false, guard: ARMS[arm] ?? false, models: Object.fromEntries(ROLES.map((role) => [role, model])) },
       },
-      { package: path.join(HARNESS, "opencode-layer"), options: {} },
+      // The loop guard is ghost's own plugin's here (its `guard` option); the layer's copy is for runs without it.
+      { package: path.join(HARNESS, "opencode-layer"), options: { loopGuard: false } },
     ],
   }
 }

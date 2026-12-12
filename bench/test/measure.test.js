@@ -57,7 +57,10 @@ test("the bench's settings: one gateway model, the guard on or off with no escal
   assert.equal(on.providers.bench.settings.apiKey, "{env:GHOST_GATEWAY_KEY}")
   assert.deepEqual(on.plugins[0].options.guard, { mode: "redirect", escalate: false })
   assert.equal(on.plugins[0].options.fallover, false)
-  assert.equal(benchConfig({ gateway: "g", model: "hive", events: "e", arm: "baseline" }).plugins[0].options.guard, false)
+  const baseline = benchConfig({ gateway: "g", model: "hive", events: "e", arm: "baseline" })
+  assert.equal(baseline.plugins[0].options.guard, false)
+  // The layer's own loop guard stays off in every arm, so the baseline has none and the others only ghost's.
+  for (const arm of ["baseline", "guard", "stop_first"]) assert.deepEqual(benchConfig({ gateway: "g", model: "hive", events: "e", arm }).plugins[1].options, { loopGuard: false })
   assert.deepEqual(benchConfig({ gateway: "g", model: "hive", events: "e", arm: "stop_first" }).plugins[0].options.guard, { mode: "stop_first", escalate: false })
   assert.equal(parseArgs(["--dir", ".", "--task-file", "t", "--model", "hive", "--arm", "stop_first"]).arm, "stop_first")
   assert.throws(() => parseArgs(["--dir", ".", "--task-file", "t", "--model", "hive", "--arm", "other"]), /--arm is baseline, guard, stop_first/)

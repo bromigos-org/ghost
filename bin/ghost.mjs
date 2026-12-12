@@ -247,7 +247,8 @@ function baseSettings(user, extra) {
     experimental: { todo: true },
     plugins: [
       { package: path.join(HARNESS, "adapters", "opencode"), options },
-      { package: path.join(HARNESS, "opencode-layer"), options: {} },
+      // The loop guard is ghost's own plugin's here (its `guard` option); the layer's copy is for runs without it.
+      { package: path.join(HARNESS, "opencode-layer"), options: { loopGuard: false } },
     ],
   }
   const mcp = opencodeMcp(user)

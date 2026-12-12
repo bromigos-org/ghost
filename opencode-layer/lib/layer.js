@@ -1,4 +1,4 @@
-// Composes the six behaviours into one handler per OpenCode hook, in a fixed order, and makes sure
+// Composes the seven behaviours into one handler per OpenCode hook, in a fixed order, and makes sure
 // a bug in the layer can never fail the run: every behaviour is wrapped, and only a deliberate
 // read-before-write refusal is allowed to reject a tool call.
 
@@ -6,18 +6,23 @@ import path from "node:path"
 import { commentCheck } from "./comment-check.js"
 import { diagnostics } from "./diagnostics.js"
 import { editRecovery } from "./edit-recovery.js"
+import { loopGuard } from "./loop-guard.js"
 import { resolveOptions } from "./options.js"
 import { outputCap } from "./output-cap.js"
 import { readBeforeWrite } from "./read-before-write.js"
 import { todoContinuation } from "./todo-continuation.js"
 import { createSessions, hasTool, MARK, resolveToolPath } from "./util.js"
 
-export function createLayer({ options: raw, root, synthetic, log, notice, run } = {}) {
+export function createLayer({ options: raw, root, synthetic, interrupt, log, notice, run } = {}) {
   const options = resolveOptions(raw)
   const noticed = new Set()
   const host = {
     root: path.resolve(root ?? process.cwd()),
     synthetic: synthetic ?? (async () => {}),
+    // Ends a session's run (ctx.session.interrupt); the loop guard's stop. A failure is the run's own end.
+    interrupt: async (sessionID) => {
+      if (interrupt) await Promise.resolve(interrupt(sessionID)).catch((error) => host.log("interrupt failed", { error: String(error) }))
+    },
     run,
     log: (message, fields) => {
       if (log) log(message, fields)
@@ -38,6 +43,8 @@ export function createLayer({ options: raw, root, synthetic, log, notice, run } 
   const add = (name, factory) => {
     if (options[name].enabled) parts.push({ name, ...factory(options[name], tools, host) })
   }
+  // The loop guard first: once it stops a run, no other behaviour acts on that session (below).
+  add("loopGuard", loopGuard)
   // Order matters in `after`: track first, cap the tool's own output, then add the layer's short notes.
   add("todoContinuation", todoContinuation)
   add("readBeforeWrite", readBeforeWrite)
@@ -111,6 +118,8 @@ export function createLayer({ options: raw, root, synthetic, log, notice, run } 
     async idle(event) {
       const state = sessions.get(event.sessionID)
       for (const part of parts) {
+        // A run the loop guard stopped is not started again (todo continuation would).
+        if (state.loopStopped) break
         if (part.idle) await guard(part, "idle", () => part.idle(event, state))
       }
     },

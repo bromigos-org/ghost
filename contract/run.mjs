@@ -174,7 +174,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
           servers: { gateway: { provider: "lab", url: model.url, keyEnv: "GHOST_GATEWAY_KEY" }, desk: { provider: "ghost-desk", url: desk.server.url, keyEnv: "GHOST_SERVER_DESK_KEY" } },
         },
       },
-      { package: path.join(HARNESS, "opencode-layer"), options: {} },
+      // The loop guard is ghost's own plugin's here (its `guard` option); the layer's copy is for runs without it.
+      { package: path.join(HARNESS, "opencode-layer"), options: { loopGuard: false } },
     ],
   }
   fs.writeFileSync(path.join(project, "opencode.json"), JSON.stringify(config, null, 2))
