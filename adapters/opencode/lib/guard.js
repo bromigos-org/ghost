@@ -4,7 +4,8 @@
 //   redirect   ctx.session.prompt: ghost's note joins the session's inbox, so the model reads it next
 //   escalate   ctx.session.switchModel to the first rung of the job's chain that is not the lab's own, not
 //              the current model and not on a plan that ran out; then the note
-//   stop       ctx.session.interrupt; the session is blocked with a plain note for the owner
+//   stop       ctx.session.interrupt; the session is blocked with a plain note for the owner (the default
+//              mode, stop_first, stops at the first confirmed loop; packages/guard GUARD_MODES)
 //   claim      ctx.session.prompt with what the session's own check runs show
 // Every act is an event: `run.guarded` and `claim.checked`, plus `model.switched` (reason "stuck") when
 // it escalates.
@@ -61,7 +62,10 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     await log.emit(session, "state.changed", { state: "blocked", why: "loop" }, { actor: "ghost" })
     const name = action.job ? getJob(action.job)?.name ?? "The session" : "The session"
     const what = { repeat_call: `kept making the same ${action.tool} call`, repeat_failure: `kept hitting the same ${action.tool} failure`, no_progress: "stopped making progress" }[action.kind]
-    await log.emit(session, "note", { text: `${name} is paused: it ${what}, and changing approach${options.escalate === false ? "" : " and a stronger model"} did not help. Look at the session and send it a new instruction to carry on.` }, { actor: "ghost" })
+    // In stop_first nothing was tried first; in redirect the note says what was.
+    const own = guard.settingsOf(session)
+    const tried = own.redirects === 0 && !own.escalate ? "" : `, and changing approach${own.escalate ? " and a stronger model" : ""} did not help`
+    await log.emit(session, "note", { text: `${name} is paused: it ${what}${tried}. Look at the session and send it a new instruction to carry on.` }, { actor: "ghost" })
   }
 
   async function drain() {
@@ -80,6 +84,8 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
 
   return {
     guard,
+    // One session's own mode (session.start's `guard`); an unknown mode throws.
+    setMode: (session, mode) => guard.setMode(session, mode),
     async idle() {
       while (draining) await draining
     },

@@ -23,8 +23,28 @@ function rig(options = {}) {
   return { runner, calls, emit, loop, events: (type) => sink.events.filter((e) => e.type === type) }
 }
 
-test("a loop is redirected, then escalated to a stronger model of the job's chain, then stopped", async () => {
+test("by default the first confirmed loop stops the run and pauses the session, with nothing tried first", async () => {
   const r = rig()
+  await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
+  await r.loop()
+  assert.deepEqual(r.events("run.guarded").map((e) => [e.data.kind, e.data.action, e.data.to]), [["repeat_call", "stop", null]])
+  assert.deepEqual(r.calls, [["interrupt"]], "no redirect, no model switch")
+  assert.deepEqual(r.events("state.changed").at(-1).data, { state: "blocked", why: "loop" })
+  assert.equal(r.events("note").at(-1).data.text, "Builder is paused: it kept making the same shell call. Look at the session and send it a new instruction to carry on.")
+})
+
+test("a session started in redirect mode keeps the old ladder while the install stops at the first loop", async () => {
+  const r = rig()
+  assert.equal(r.runner.setMode("s1", "redirect"), "redirect")
+  await r.emit("session.started", { job: null, model: "local" })
+  await r.loop()
+  await r.loop()
+  assert.deepEqual(r.events("run.guarded").map((e) => e.data.action), ["redirect", "stop"])
+  assert.match(r.events("note").at(-1).data.text, /, and changing approach and a stronger model did not help\./)
+})
+
+test("in redirect mode a loop is redirected, then escalated to a stronger model of the job's chain, then stopped", async () => {
+  const r = rig({ mode: "redirect" })
   await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
   await r.loop()
   assert.equal(r.calls[0][0], "prompt")
@@ -47,7 +67,7 @@ test("a loop is redirected, then escalated to a stronger model of the job's chai
 })
 
 test("with no stronger model the escalation is a stop", async () => {
-  const r = rig()
+  const r = rig({ mode: "redirect" })
   await r.emit("session.started", { job: null, model: "local" })
   await r.loop()
   await r.loop()
@@ -71,7 +91,7 @@ test("an unproven claim is recorded and the model is told to run the check; a co
 })
 
 test("guard options turn parts off", async () => {
-  const r = rig({ claims: false, escalate: false })
+  const r = rig({ mode: "redirect", claims: false, escalate: false })
   await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
   await r.emit("message.assistant", { text: "All tests pass." }, "agent")
   await r.loop()
@@ -79,4 +99,5 @@ test("guard options turn parts off", async () => {
   await r.runner.idle()
   assert.deepEqual(r.events("run.guarded").map((e) => e.data.action), ["redirect", "stop"])
   assert.equal(r.events("claim.checked").length, 0)
+  assert.match(r.events("note").at(-1).data.text, /, and changing approach did not help\./)
 })

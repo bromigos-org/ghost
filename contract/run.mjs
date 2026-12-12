@@ -21,7 +21,8 @@
 //      events after a seq gets exactly the rest, with gapless ids.
 //   5. a Codex session imported over the control socket continues in ghost from its brief, and goes out
 //      again as a Claude Code session file with the brief and the whole history and no secret.
-//   6. the loop guard: a Builder repeating the same shell call is told to change approach, and does; a
+//   6. the loop guard: a Builder repeating the same shell call is stopped and paused at the first confirmed
+//      loop (stop_first, the default); one started in redirect mode is told to change approach, and does; a
 //      Builder saying the tests pass without running them is told so, runs them, and the claim is confirmed;
 //   8. fan-out: one Lead reply with three delegate calls runs three jobs at once, each on its own model;
 //   7. when a plan runs out: for ChatGPT's, Anthropic's and Copilot's real 429 answers, the session's next
@@ -391,16 +392,25 @@ async function guardChecks({ check, project, runtime }) {
   const paths = controlPaths({ XDG_RUNTIME_DIR: runtime })
   const call = (method, params) => request(paths.control, method, params)
   const events = async (session) => (await call("events.read", { session, after: 0, limit: 5000 })).result?.events ?? []
-  const run = async (text, done) => {
-    const session = (await call("session.start", { folder: project, job: "builder", mode: "auto", text })).result?.session
-    const finished = await until(text, async () => (await events(session)).some((e) => e.type === "message.assistant" && e.data.text?.includes(done)), { timeout: 45_000 }).catch(() => false)
+  const answered = (done) => (e) => e.type === "message.assistant" && e.data.text?.includes(done)
+  const run = async (text, done, more = {}) => {
+    const session = (await call("session.start", { folder: project, job: "builder", mode: "auto", text, ...more })).result?.session
+    const finished = await until(text, async () => (await events(session)).some(typeof done === "function" ? done : answered(done)), { timeout: 45_000 }).catch(() => false)
     return { session, finished, all: await events(session) }
   }
-  const loop = await run("LOOP-PROBE: list the files", "LOOP-ESCAPED")
-  const guarded = loop.all.filter((e) => e.type === "run.guarded").map((e) => e.data)
-  const shells = loop.all.filter((e) => e.type === "tool.started" && e.data.tool === "shell").length
+  const loopOf = (all) => ({ guarded: all.filter((e) => e.type === "run.guarded").map((e) => e.data), shells: all.filter((e) => e.type === "tool.started" && e.data.tool === "shell").length })
+  const paused = (e) => e.type === "state.changed" && e.data.state === "blocked" && e.data.why === "loop"
+  const stopped = await run("LOOP-PROBE: list the files", paused)
+  const first = loopOf(stopped.all)
   check(
-    "a run repeating the same shell call is redirected after 3, and changes approach",
+    "a run repeating the same shell call is stopped at the first confirmed loop and paused for its owner (stop_first)",
+    stopped.finished && first.guarded.length === 1 && first.guarded[0].kind === "repeat_call" && first.guarded[0].action === "stop" && first.shells === 3 && !stopped.all.some(answered("LOOP-ESCAPED")),
+    `${first.shells} shell calls, ${JSON.stringify(first.guarded)}`,
+  )
+  const loop = await run("LOOP-PROBE: list the files", "LOOP-ESCAPED", { guard: "redirect" })
+  const { guarded, shells } = loopOf(loop.all)
+  check(
+    "in a session started in redirect mode, the same loop is redirected after 3, and changes approach",
     loop.finished && guarded.length === 1 && guarded[0].kind === "repeat_call" && guarded[0].action === "redirect" && guarded[0].count === 3 && shells === 3,
     `${shells} shell calls, ${JSON.stringify(guarded)}`,
   )

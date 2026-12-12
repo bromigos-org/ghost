@@ -296,11 +296,13 @@ PASS  chatgpt: when the plan resets the session moves back to its first model �
 plugin ([reference.md](reference.md)).
 
 **When a run goes in circles.** The loop guard watches the session's own events: the same tool call three
-times in a row, the same failure three times, or five runs with no tool and no message from you. The
-first time it tells the model to change approach, the second time it moves the job to a stronger model in
-its chain, the third time it pauses the session for you. It also checks the model's "the tests pass"
+times in a row, the same failure three times, or five runs with no tool and no message from you. By
+default it stops the run at the first such loop and pauses the session for you (`stop_first`). With
+`"guard": { "mode": "redirect" }` the first time it tells the model to change approach, the second time it
+moves the job to a stronger model in its chain, and the third time it pauses the session. It also checks the model's "the tests pass"
 against the checks the session really ran. In this walk the small local model searched for files with
-the same `glob` three times, and the guard stepped in (events read with `ghost ctl`, step 6):
+the same `glob` three times, and the guard stepped in; the walk was taken before `stop_first` was the
+default, so the guard redirected it (events read with `ghost ctl`, step 6):
 
 ```
 9  tool.started  agent  {"tool": "glob", ...}
@@ -311,11 +313,12 @@ the same `glob` three times, and the guard stepped in (events read with `ghost c
 The contract rig in step 1 also shows both halves on a real OpenCode:
 
 ```
-PASS  a run repeating the same shell call is redirected after 3, and changes approach — 3 shell calls, [{"kind":"repeat_call","tool":"shell","count":3,"action":"redirect","to":null}]
+PASS  a run repeating the same shell call is stopped at the first confirmed loop and paused for its owner (stop_first) — 3 shell calls, [{"kind":"repeat_call","tool":"shell","count":3,"action":"stop","to":null}]
+PASS  in a session started in redirect mode, the same loop is redirected after 3, and changes approach — 3 shell calls, [{"kind":"repeat_call","tool":"shell","count":3,"action":"redirect","to":null}]
 PASS  a claim that the tests pass with no test run is caught, the tests run, and the claim is then confirmed — unproven,confirmed
 ```
 
-The plugin's `guard` option sets the thresholds; `guard: false` turns it off.
+The plugin's `guard` option sets the mode and the thresholds; `guard: false` turns it off.
 
 **Your Claude Code and Codex sessions are already here.** ghost finds them by itself and keeps them
 current while it runs: `ghost setup` says how many it found, and the newest are in the TUI's `/sessions`
