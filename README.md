@@ -79,7 +79,8 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 - 🏠 **Local first.** Scouting, research, triage and first-pass checks run on your own models. Paid plans
   are kept for planning, hard builds and the final review.
 - 🌀 **Loop guard.** The same call three times, the same failure three times, or five turns going nowhere:
-  ghost redirects the model, then moves it to a stronger one, then pauses for you.
+  ghost stops the run there and pauses it for you, which on our bench lost no passes and saved about a
+  quarter of the tokens. `"guard": { "mode": "redirect" }` tries a new approach and a stronger model first.
 - ✅ **Checks the claims.** "The tests pass" is checked against the checks the session really ran.
 - 🚚 **Finds your Claude Code and Codex sessions by itself and keeps them current.** They are in ghost's
   session list as soon as they exist, updated as more work happens in them, with no import step; continue
@@ -194,7 +195,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
     "chatgpt-main": "gpt-6.2-sol"
   },
   "fallover": { "chains": { "builder:quick": ["local-coder", "local"] } },
-  "guard": { "escalate": false }
+  "guard": { "mode": "stop_first" }
 }
 ```
 
@@ -205,7 +206,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | More servers of your own, no gateway needed | `ghost setup --server desk --url http://desk:11434/v1`, or `ghost setup --scan` to find Ollama, LM Studio and vLLM on your network, writes `servers`. Keys stay in your keyring |
 | Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
-| Loop guard and claim checks | `guard`. `false` turns it off |
+| Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
 

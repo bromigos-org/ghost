@@ -5,9 +5,10 @@
 //       --model <gateway route> --arm baseline|guard|stop_first [--minutes 30] [--steps 60] [--out row.json]
 //       [--host pin|latest|dev|<version>] [--tag <run tag>]
 //
-// The arms (ARMS): `baseline`, the guard off; `guard`, the guard as it ships (the first confirmed loop is
-// redirected, the next one stops the run); `stop_first`, the same detector stopping the run at the first
-// confirmed loop, with no redirect (guard option `redirects: 0`). Escalation is off in every arm.
+// The arms (ARMS): `baseline`, the guard off; `guard`, the guard's `redirect` mode (the first confirmed loop
+// is redirected, the next one stops the run); `stop_first`, the same detector stopping the run at the first
+// confirmed loop, with no redirect: the guard's default mode since the b2 bench. Each arm names its mode, so
+// the arms keep their meaning whatever the default is. Escalation is off in every arm.
 //
 // Writes one JSON row: { arm, model, tag, seconds, tokens, limit_hit, stuck, loops, steps, … } (measure.js)
 // and leaves the run's changes in the checkout for the caller's checks to score. Settings, sign-ins and the
@@ -31,8 +32,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // Each arm's guard option for the ghost plugin: false is off.
 export const ARMS = {
   baseline: false,
-  guard: { escalate: false },
-  stop_first: { escalate: false, redirects: 0 },
+  guard: { mode: "redirect", escalate: false },
+  stop_first: { mode: "stop_first", escalate: false },
 }
 
 export function parseArgs(argv) {
@@ -69,7 +70,8 @@ export function benchConfig({ gateway, model, events, arm }) {
         // 2026-12-11, ended every run "Agent not found" after 0 to 2 steps.
         options: { provider: "bench", events, fallover: false, guard: ARMS[arm] ?? false, models: Object.fromEntries(ROLES.map((role) => [role, model])) },
       },
-      { package: path.join(HARNESS, "opencode-layer"), options: {} },
+      // The loop guard is ghost's own plugin's here (its `guard` option); the layer's copy is for runs without it.
+      { package: path.join(HARNESS, "opencode-layer"), options: { loopGuard: false } },
     ],
   }
 }

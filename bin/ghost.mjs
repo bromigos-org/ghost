@@ -101,6 +101,7 @@ import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
 import { accountConfig } from "../packages/account/src/index.js"
+import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 
@@ -190,6 +191,9 @@ export function userConfig(file = userConfigPath()) {
   const tasks = config.tasks ?? {}
   if (typeof tasks !== "object" || Array.isArray(tasks) || ("claimMs" in tasks && !(Number.isInteger(tasks.claimMs) && tasks.claimMs >= 1000)))
     throw new Error(`${file}: "tasks" is { "claimMs": <how long a job's claim lasts after its last activity, 1000 or more> }`)
+  const guard = config.guard ?? {}
+  if (!(guard === false || (typeof guard === "object" && !Array.isArray(guard) && (!("mode" in guard) || Object.hasOwn(GUARD_MODES, guard.mode)))))
+    throw new Error(`${file}: "guard" is false or { "mode": ${Object.keys(GUARD_MODES).map((mode) => `"${mode}"`).join(" | ")}, ... }; "stop_first" is the default`)
   const review = config.review ?? {}
   const whole = (value) => Number.isInteger(value) && value >= 1
   if (typeof review !== "object" || Array.isArray(review) || ("lightMaxLines" in review && !whole(review.lightMaxLines)) || ("lightMaxFiles" in review && !whole(review.lightMaxFiles)) || ("riskyPaths" in review && !(Array.isArray(review.riskyPaths) && review.riskyPaths.every((source) => { try { return typeof source === "string" && Boolean(new RegExp(source)) } catch { return false } }))))
@@ -243,7 +247,8 @@ function baseSettings(user, extra) {
     experimental: { todo: true },
     plugins: [
       { package: path.join(HARNESS, "adapters", "opencode"), options },
-      { package: path.join(HARNESS, "opencode-layer"), options: {} },
+      // The loop guard is ghost's own plugin's here (its `guard` option); the layer's copy is for runs without it.
+      { package: path.join(HARNESS, "opencode-layer"), options: { loopGuard: false } },
     ],
   }
   const mcp = opencodeMcp(user)

@@ -9,6 +9,7 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { GUARD_MODES } from "../../guard/src/index.js"
 import { getJob, JOB_IDS } from "../../jobs/src/index.js"
 import { EVENT_SCHEMA, STEER_SCHEMA, validateSteer } from "../../session/src/index.js"
 import { checkPermissionAnswer, checkQuestionAnswer } from "./permission.js"
@@ -141,7 +142,9 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       need(typeof params.text === "string" && params.text.trim(), "params.text is the first message")
       const hardDenies = params.hard_denies ?? "deny"
       need(HARD_DENIES.includes(hardDenies), "params.hard_denies is deny or ask")
-      return engine.startSession({ folder: params.folder, job, jobName: getJob(job).name, lane: params.lane, model: params.model, mode, text: params.text, title: params.title, hardDenies })
+      // The loop guard for this session alone (packages/guard GUARD_MODES); the install's own when not given.
+      need(params.guard === undefined || Object.hasOwn(GUARD_MODES, params.guard), `params.guard is one of ${Object.keys(GUARD_MODES).join(", ")}`)
+      return engine.startSession({ folder: params.folder, job, jobName: getJob(job).name, lane: params.lane, model: params.model, mode, text: params.text, title: params.title, hardDenies, guard: params.guard })
     },
 
     steer: async (params) => {

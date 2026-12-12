@@ -34,6 +34,7 @@ export function tempDir(prefix = "layer-") {
 export function fakeHost({ directory, options = {} } = {}) {
   const registered = { tool: [], session: [] }
   const synthetic = []
+  const interrupted = []
   let counter = 0
   const register = (domain) => async (name, callback) => {
     const entry = { name, callback }
@@ -60,6 +61,7 @@ export function fakeHost({ directory, options = {} } = {}) {
         synthetic.push(input)
         return { data: { id: `msg_${++counter}` } }
       },
+      interrupt: async ({ sessionID }) => void interrupted.push(sessionID),
     },
   }
 
@@ -124,7 +126,7 @@ export function fakeHost({ directory, options = {} } = {}) {
     return synthetic.length > before
   }
 
-  return { ctx, registered, synthetic, call, context, idle, subscribers: bus.count }
+  return { ctx, registered, synthetic, interrupted, call, context, idle, subscribers: bus.count }
 }
 
 export function textOf(result) {

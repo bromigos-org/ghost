@@ -122,14 +122,19 @@ models (through your gateway, keyed by `{env:GHOST_GATEWAY_KEY}` in your OpenCod
 
 **When a run loops or claims too much.** ghost watches each session's own events, never the model's
 words about itself. The same tool call with the same input 3 times in a row, the same failure 3 times in a
-row, or 5 runs in a row with no tool use and no person in between is a loop. The first loop in a session
-is redirected (ghost tells the model to change approach); the next moves it to a stronger model of its
-job's chain (`model.switched`, reason `stuck`), and a third stops the run and pauses the session with a
-note for the owner. When the model says the tests, the build or the lint pass, ghost checks that against
+row, or 5 runs in a row with no tool use and no person in between is a loop. By default (`mode:
+"stop_first"`) the first confirmed loop stops the run and pauses the session with a note for the owner.
+On the lab's model that lost no passes against the older ladder and used about 28% fewer tokens (the b2
+bench, ghost#26; only 17 of its 30 cases had a check that could score them). `mode: "redirect"` keeps the
+older ladder: the first loop is redirected (ghost tells the model to change approach), the next moves it
+to a stronger model of its job's chain (`model.switched`, reason `stuck`), and a third stops the run.
+`mode: "off"` counts loops and does nothing. One session can have its own mode: `session.start`'s `guard`
+on the control socket. When the model says the tests, the build or the lint pass, ghost checks that against
 the session's own check runs since its last edit; if none ran, or the last one failed, the model is told
 to run it and report the real result. Each act is a `run.guarded` or `claim.checked` event. The rules are
-in [`packages/guard`](../packages/guard/src/index.js); the plugin's `guard` option sets the counts, turns off
-escalation (`escalate: false`) or claim checks (`claims: false`), and `guard: false` turns it all off.
+in [`packages/guard`](../packages/guard/src/index.js); the plugin's `guard` option sets the mode and the
+counts, turns off escalation (`escalate: false`) or claim checks (`claims: false`), and `guard: false`
+turns it all off.
 
 **Delegation.** The Lead hands out work only through the `delegate` tool: one goal per call, and a brief
 with the goal, deliverable, scope, exact check and stop-when. The job runs in a session of its own on its

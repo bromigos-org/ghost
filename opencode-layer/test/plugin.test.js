@@ -29,7 +29,7 @@ test("no experimental hook names are used", async () => {
 })
 
 test("every behaviour can be switched off", async () => {
-  const off = { todoContinuation: false, editRecovery: false, readBeforeWrite: false, outputCap: false, commentCheck: false, diagnostics: false }
+  const off = { loopGuard: false, todoContinuation: false, editRecovery: false, readBeforeWrite: false, outputCap: false, commentCheck: false, diagnostics: false }
   const host = fakeHost({ directory: tempDir(), options: off })
   await plugin.setup(host.ctx)
   assert.equal(host.registered.tool.length + host.registered.session.length, 0)

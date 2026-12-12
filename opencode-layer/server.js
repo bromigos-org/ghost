@@ -15,6 +15,7 @@
 //                                           session.execution.succeeded marks idle (lib/idle-watch.js); this replaced
 //                                           the undocumented session hook "experimental.idle"
 //   ctx.session.synthetic(...)              packages/plugin/src/promise/session.ts:225-245 (protocol/src/groups/session.ts:458-488)
+//   ctx.session.interrupt({ sessionID })    the loop guard's stop (lib/loop-guard.js), as ghost's own plugin uses it
 
 import { createLayer } from "./lib/layer.js"
 import { createIdleWatch, runIdleWatch } from "./lib/idle-watch.js"
@@ -28,6 +29,7 @@ export default {
       options: ctx.options,
       root: ctx.location?.directory,
       synthetic: (input) => ctx.session.synthetic(input),
+      interrupt: (sessionID) => ctx.session.interrupt?.({ sessionID }),
     })
     const registrations = []
     if (layer.hooks.toolBefore) registrations.push(await ctx.tool.hook("execute.before", (event) => layer.toolBefore(event)))

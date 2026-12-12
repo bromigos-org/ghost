@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createControl } from "../../../packages/control/src/index.js"
+import { createGuard } from "../../../packages/guard/src/index.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
 import { createOpenCodeEngine } from "../lib/engine.js"
 import { askRules, hardDenyAskRules, isHardDeny, permissionRules } from "../lib/permissions.js"
@@ -112,7 +113,7 @@ test("hard_denies ask makes push and merge ask, only for jobs that may run comma
   })
 })
 
-function engineWith() {
+function engineWith({ guard } = {}) {
   const calls = []
   const memory = memorySink()
   const log = createEventLog({ sinks: [memory] })
@@ -130,7 +131,7 @@ function engineWith() {
     },
     vcs: { diff: async () => ({ data: [{ file: "a.txt", patch: "+a" }] }) },
   }
-  const hub = { translator, provider: "lab", tool: "delegate", ctx: () => ctx, ctxFor: () => ctx, live: () => new Map([["builder", { model: "chatgpt-main" }]]), ownedElsewhere: async () => false, applySteer: async () => {} }
+  const hub = { translator, provider: "lab", tool: "delegate", ctx: () => ctx, ctxFor: () => ctx, live: () => new Map([["builder", { model: "chatgpt-main" }]]), ownedElsewhere: async () => false, applySteer: async () => {}, guard: guard ?? null }
   return { engine: createOpenCodeEngine({ hub }), translator, calls, memory }
 }
 
@@ -238,4 +239,22 @@ test("BRODEC's control-socket reply carries the refusal: ok false, code unavaila
   // A job that is live still starts, with or without a model named.
   const started = await control.handle({ id: 8, method: "session.start", params: { folder: dir, job: "builder", model: "other", mode: "auto", text: "fix it" } })
   assert.equal(started.ok, true)
+})
+
+test("session.start's guard: the install's stop_first by default, one session's own mode when named, an unknown one refused", async (t) => {
+  const core = createGuard()
+  const { engine } = engineWith({ guard: { guard: core, setMode: (session, mode) => core.setMode(session, mode) } })
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-guard-mode-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const control = createControl({ engine, eventsDir: dir, version: "t" })
+  const start = (params) => control.handle({ id: 1, method: "session.start", params: { folder: dir, job: "builder", mode: "auto", text: "fix it", ...params } })
+  assert.equal((await start({})).result.guard, "stop_first")
+  const own = await start({ guard: "redirect" })
+  assert.equal(own.result.guard, "redirect")
+  assert.equal(core.settingsOf(own.result.session).mode, "redirect")
+  const refused = await start({ guard: "sometimes" })
+  assert.deepEqual([refused.ok, refused.error.code], [false, "bad_request"])
+  assert.match(refused.error.message, /params\.guard is one of stop_first, redirect, off/)
+  // With the guard off for the whole install, the reply says so.
+  assert.equal((await engineWith().engine.startSession({ folder: dir, job: "builder", jobName: "Builder", mode: "auto", text: "x", guard: "redirect" })).guard, "off")
 })

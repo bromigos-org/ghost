@@ -6,14 +6,37 @@
 //   repeat_call     the same tool with the same input `repeat` times in a row
 //   repeat_failure  the same tool failing with the same error `failures` times in a row
 //   no_progress     `idleRuns` runs in a row that used no tool, none of them started by a person
-// The first loop in a session is redirected (the model is told to change approach); the next one escalates
-// to a stronger model when one is free, else stops the run.
+// What a confirmed loop does is the guard's `mode` (GUARD_MODES):
+//   stop_first  the default: the run stops at the first confirmed loop and the session is paused for its
+//               owner. On the lab's model it lost no passes against the other two and used about 28% fewer
+//               tokens (the b2 bench, ghost#26; 17 of its 30 cases could be scored).
+//   redirect    the first loop is redirected (the model is told to change approach); the next one escalates
+//               to a stronger model when one is free, else stops the run.
+//   off         loops are only counted; nothing is done about them.
+// `mode` is set for the whole install (the plugin's `guard` option) and for one session (`setMode`).
 //
 // Claims: an assistant message that says the tests, the build or the lint pass is checked against the
 // session's own check runs (check.finished) since its last edit (diff.changed). No such run is
 // "unproven"; a failed last run is "contradicted"; either way the model is told to run it and report.
 
-export const GUARD_DEFAULTS = { repeat: 3, failures: 3, idleRuns: 5, redirects: 1, escalate: true, claims: true, claimNudges: 2 }
+export const GUARD_MODES = Object.freeze({
+  stop_first: Object.freeze({ redirects: 0, escalate: false, acts: true }),
+  redirect: Object.freeze({ redirects: 1, escalate: true, acts: true }),
+  off: Object.freeze({ redirects: 0, escalate: false, acts: false }),
+})
+export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2 }
+
+// The settings a guard runs with: the defaults, the mode's own, then what the options name. A session's own
+// mode (`setMode`) replaces the mode's part only.
+export function guardSettings(options = {}) {
+  const mode = options.mode ?? GUARD_DEFAULTS.mode
+  return { ...GUARD_DEFAULTS, ...modeSettings(mode), ...options, mode }
+}
+
+function modeSettings(mode) {
+  if (!Object.hasOwn(GUARD_MODES, mode)) throw new Error(`guard mode is one of ${Object.keys(GUARD_MODES).join(", ")}, not ${JSON.stringify(mode)}`)
+  return GUARD_MODES[mode]
+}
 export const LOOP_KINDS = ["repeat_call", "repeat_failure", "no_progress"]
 export const VERDICTS = ["confirmed", "unproven", "contradicted"]
 
@@ -39,7 +62,7 @@ export function claimsIn(text) {
 }
 
 export function createGuard(options = {}) {
-  const settings = { ...GUARD_DEFAULTS, ...options }
+  const settings = guardSettings(options)
   const sessions = new Map()
   const state = (session) => {
     if (!sessions.has(session)) {
@@ -59,6 +82,7 @@ export function createGuard(options = {}) {
         lastEdit: 0,
         checks: new Map(), // kind -> { seq, ok, command, exit_code, at }
         nudged: new Map(), // kind -> count
+        settings, // this session's own after `setMode`
       })
     }
     return sessions.get(session)
@@ -69,8 +93,10 @@ export function createGuard(options = {}) {
     s.callRun = 0
     s.failureRun = 0
     s.idleRuns = 0
-    const action = s.loops <= settings.redirects ? "redirect" : settings.escalate && s.loops === settings.redirects + 1 ? "escalate" : "stop"
-    return { type: "loop", kind, tool, count, action, model: s.model, job: s.job, lane: s.lane }
+    const own = s.settings
+    if (!own.acts) return null
+    const action = s.loops <= own.redirects ? "redirect" : own.escalate && s.loops === own.redirects + 1 ? "escalate" : "stop"
+    return { type: "loop", kind, tool, count, action, mode: own.mode, model: s.model, job: s.job, lane: s.lane }
   }
 
   function verdict(s, kind) {
@@ -87,6 +113,7 @@ export function createGuard(options = {}) {
       const s = state(event.session)
       const data = event.data ?? {}
       const out = []
+      const found = (action) => action && out.push(action)
       switch (event.type) {
         case "session.started":
           Object.assign(s, { model: data.model ?? s.model, job: data.job ?? s.job, lane: data.lane ?? s.lane })
@@ -107,7 +134,7 @@ export function createGuard(options = {}) {
           s.calls.set(data.call, data.tool)
           s.callRun = s.lastCall === key ? s.callRun + 1 : 1
           s.lastCall = key
-          if (s.callRun >= settings.repeat) out.push(loop(s, "repeat_call", data.tool, settings.repeat))
+          if (s.callRun >= settings.repeat) found(loop(s, "repeat_call", data.tool, settings.repeat))
           break
         }
         case "tool.finished": {
@@ -119,7 +146,7 @@ export function createGuard(options = {}) {
           const key = `${data.tool}\u0000${data.error ?? data.summary ?? ""}`
           s.failureRun = s.lastFailure === key ? s.failureRun + 1 : 1
           s.lastFailure = key
-          if (s.failureRun >= settings.failures) out.push(loop(s, "repeat_failure", data.tool, settings.failures))
+          if (s.failureRun >= settings.failures) found(loop(s, "repeat_failure", data.tool, settings.failures))
           break
         }
         case "diff.changed":
@@ -133,7 +160,7 @@ export function createGuard(options = {}) {
           if (data.outcome !== "succeeded") break
           s.idleRuns = s.runUsedTool || s.runByPerson ? 0 : s.idleRuns + 1
           s.runByPerson = false
-          if (s.idleRuns >= settings.idleRuns) out.push(loop(s, "no_progress", null, settings.idleRuns))
+          if (s.idleRuns >= settings.idleRuns) found(loop(s, "no_progress", null, settings.idleRuns))
           break
         case "message.assistant":
           if (!settings.claims) break
@@ -148,6 +175,13 @@ export function createGuard(options = {}) {
       }
       return out
     },
+    // One session's own mode ("stop_first", "redirect" or "off"), from then on; null goes back to the install's.
+    setMode(session, mode) {
+      const s = state(session)
+      s.settings = mode == null ? settings : { ...settings, ...modeSettings(mode), mode }
+      return s.settings.mode
+    },
+    settingsOf: (session) => (sessions.get(session)?.settings ?? settings),
     forget: (session) => sessions.delete(session),
   }
 }

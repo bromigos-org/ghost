@@ -39,7 +39,9 @@
     },
     {
       "package": "<HARNESS>/opencode-layer",
-      "options": {}
+      "options": {
+        "loopGuard": false
+      }
     }
   ],
   "mcp": {

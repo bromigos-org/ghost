@@ -140,6 +140,21 @@ describe("ghost setup", () => {
 })
 
 describe("ghost config", () => {
+  it("hands ghost.json's guard mode to ghost's plugin, keeps the layer's copy off, and refuses an unknown mode", async () => {
+    const { env, config } = clean()
+    fs.mkdirSync(config, { recursive: true })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ guard: { mode: "redirect" } }))
+    const ok = await run(["config"], env)
+    assert.equal(ok.status, 0, ok.stderr)
+    const plugins = JSON.parse(ok.stdout).plugins
+    assert.deepEqual(plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode"))).options.guard, { mode: "redirect" })
+    assert.deepEqual(plugins.find((entry) => entry.package.endsWith("opencode-layer")).options, { loopGuard: false })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ guard: { mode: "sometimes" } }))
+    const bad = await run(["config"], env)
+    assert.notEqual(bad.status, 0)
+    assert.match(bad.stderr, /"guard" is false or \{ "mode": "stop_first" \| "redirect" \| "off"/)
+  })
+
   it("hands ghost.json's delegation settings to the plugin, and refuses ones it can't use", async () => {
     const { env, config } = clean()
     fs.mkdirSync(config, { recursive: true })
