@@ -11,8 +11,8 @@
 //
 // Writes one JSON row: { arm, case, model, tag, seconds, tokens, limit_hit, stuck, loops, steps, … }
 // (measure.js) and leaves the run's changes in the checkout for the caller's checks to score (they set
-// `pass`; report.mjs compares the arms case by case). The case is --case, else the task file's name without
-// its extension. Settings, sign-ins and the session database live in a throwaway home; nothing is written
+// `pass`; report.mjs compares the arms case by case). The case is --case, else the normalized task file
+// path. Settings, sign-ins and the session database live in a throwaway home; nothing is written
 // into the checkout but the run's own work. The Builder runs in AUTO mode on its quick lane with the model
 // pinned to --model, escalation off, so a run never reaches a model it was not given. The caller sandboxes
 // the machine (a lab shell).
@@ -42,7 +42,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 2) args[argv[i].replace(/^--/, "").replace(/-(\w)/g, (_, c) => c.toUpperCase())] = argv[i + 1]
   for (const need of ["dir", "taskFile", "model", "arm"]) if (!args[need]) throw new Error(`--${need.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is needed`)
   if (!Object.hasOwn(ARMS, args.arm)) throw new Error(`--arm is ${Object.keys(ARMS).join(", ")}`)
-  const kase = args.case ?? path.basename(args.taskFile, path.extname(args.taskFile))
+  const kase = args.case ?? path.normalize(args.taskFile)
   return { ...args, case: kase, minutes: Number(args.minutes), steps: Number(args.steps), dir: path.resolve(args.dir) }
 }
 

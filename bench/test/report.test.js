@@ -53,10 +53,24 @@ test("any arm can be judged against the others", () => {
   assert.deepEqual(compare(rows, { arm: "guard" }).lost, { baseline: ["c1"], stop_first: [] })
 })
 
-test("each row names its case: --case, else the task file's name", () => {
-  const base = ["--dir", ".", "--task-file", "tasks/fix-parser.md", "--model", "hive", "--arm", "stop_first"]
-  assert.equal(parseArgs(base).case, "fix-parser")
+test("each row names its case: --case, else the normalized task file path", () => {
+  const base = ["--dir", ".", "--task-file", "./tasks/fix-parser.md", "--model", "hive", "--arm", "stop_first"]
+  assert.equal(parseArgs(base).case, "tasks/fix-parser.md")
   assert.equal(parseArgs([...base, "--case", "c7"]).case, "c7")
+})
+
+test("same-named task files in distinct directories keep separate lost passes", () => {
+  const taskCase = (taskFile) =>
+    parseArgs(["--dir", ".", "--task-file", taskFile, "--model", "hive", "--arm", "stop_first"]).case
+  const a = taskCase("cases/a/task.md")
+  const b = taskCase("cases/b/task.md")
+  const report = compare([
+    row("baseline", a, true),
+    row("stop_first", a, false),
+    row("baseline", b, true),
+    row("stop_first", b, true),
+  ])
+  assert.deepEqual(report.lost, { baseline: ["cases/a/task.md"] })
 })
 
 test("the report command reads row files and prints the comparison", () => {

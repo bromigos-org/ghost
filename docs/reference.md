@@ -342,8 +342,9 @@ claim verdicts, changed files and whether the run ended stuck (`bench/measure.js
 change, ending in a loop, five runs with no progress, or no answer; judged from the event log, never from
 the model's words). It leaves the run's changes in the checkout for the caller's checks to score, and
 `summarize` turns rows into one line per arm. `stop_first` is the early-stop arm: the guard's detector ends
-the run at the first confirmed loop, with no redirect. Each row names its case (`--case`, else the task
-file's name); once the caller's checks set each row's `pass`, `node bench/report.mjs <rows.jsonl>` prints the
+the run at the first confirmed loop, with no redirect. Each row names its case (`--case`, else the normalized
+task file path as supplied). Use the same explicit `--case` across arms when task paths differ. Once the
+caller's checks set each row's `pass`, `node bench/report.mjs <rows.jsonl>` prints the
 comparison (`compare`): each arm's passes and token totals, and the cases `stop_first` (or `--arm`) lost
 against each other arm present in the report. A case counts as lost when the other arm passed it at least
 once and the judged arm has scored runs for it but zero passes. An arm with no comparable passes has an
