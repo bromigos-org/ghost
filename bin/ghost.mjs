@@ -30,6 +30,10 @@
 //                                       or `ghost dossier write <id|words> [file|-]` its next version
 //   ghost sync [--json]                 send your ghost sessions to your company's session store now (BRODEC
 //                                       shows them); with ghost.json "account" and a sign-in it does this by itself
+//   ghost context [folder] [--json]     the instructions (AGENTS.md, CLAUDE.md, your own) and Agent Skills a
+//                                       session there reads, from every tool, each skill checked
+//   ghost skills [check|add|pack] ...   your skills: list and check them, add one (a folder or a zip) to
+//                                       ~/.agents/skills, pack one as a zip for Claude or ChatGPT (docs/context.md)
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
 //                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
 //                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`
@@ -72,6 +76,12 @@
 // company map; its key is kept like the gateway's, never in ghost.json (GHOST_TICKETS_KEY overrides it).
 // Which company and project: from the folder's git remote and the map, else asked once per folder.
 //
+// Your context: OpenCode reads AGENTS.md and the .agents and .claude skill folders by itself; ghost adds, by
+// absolute path in the settings it writes, your own instructions file (OpenCode's, Codex's, Claude Code's,
+// Copilot's or Gemini CLI's), the name CLAUDE.md (looked for like AGENTS.md), and the skill folders of
+// Copilot, Cursor, Gemini CLI, Windsurf and your own OpenCode (packages/context). ghost.json "context" turns
+// parts off.
+//
 // MCP servers: ghost.json "mcp.servers" (OpenCode's own shape) is written into the OpenCode settings ghost runs
 // with, so every session in every folder has them; a project's own opencode.json may add more. OpenCode's MCP
 // client connects them, negotiates the protocol, and signs in to remote ones (`ghost mcp auth <name>`).
@@ -104,6 +114,8 @@ import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
+import { contextFor } from "../packages/context/src/index.js"
+import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -183,6 +195,10 @@ export function userConfig(file = userConfigPath()) {
   const models = config.models ?? {}
   if (typeof models !== "object" || Array.isArray(models) || Object.values(models).some((id) => typeof id !== "string" || !id.trim()))
     throw new Error(`${file}: "models" maps a role to a model id, e.g. { "local": "qwen3:8b" }`)
+  const context = config.context ?? {}
+  const part = (value) => value === undefined || typeof value === "boolean" || (Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim()))
+  if (typeof context !== "object" || Array.isArray(context) || !part(context.instructions) || !part(context.skills))
+    throw new Error(`${file}: "context" is { "instructions": true | false | ["path", ...], "skills": true | false | ["path", ...] }`)
   const delegation = config.delegation ?? {}
   if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 3, "worktrees": true }`)
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
@@ -217,8 +233,8 @@ export function userConfig(file = userConfigPath()) {
 // The OpenCode settings. `live`: the model ids the gateway serves, when it was checked; then the provider
 // lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
 // each server's list by name (null: it did not answer; missing: not asked).
-export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null } = {}) {
-  if (serverNames(user).length) return serverSettings({ gateway, user, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } })
+export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null } = {}) {
+  if (serverNames(user).length) return withContext(serverSettings({ gateway, user, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const available = live ? new Set(live) : null
@@ -230,7 +246,24 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
     if (!lead.unavailable) config.model = `lab/${lead.model}`
     config.providers = { lab: openCodeProvider(DEFAULT_SERVER, gateway, routes) }
   }
+  return withContext(config, context)
+}
+
+// The instruction files and skill folders ghost adds (packages/context): OpenCode's `instructions` and
+// `skills`. Your own are absolute paths; a project's are names each session looks for in its own folder.
+function withContext(config, context) {
+  if (context?.instructions?.length) config.instructions = [...context.instructions]
+  if (context?.skills?.length) config.skills = [...context.skills]
   return config
+}
+
+// What ghost adds to OpenCode's settings (the same for every folder; `folder` only finds the project).
+export function contextAdds(folder, user = userConfig()) {
+  return contextFor({ folder, user, env: contextHomes() }).add
+}
+
+function contextHomes() {
+  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude") }
 }
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
@@ -410,7 +443,7 @@ function prepareConfigHome(lists) {
       if (!fs.existsSync(link)) fs.symlinkSync(path.join(configHome, name), link)
     }
   }
-  fs.writeFileSync(path.join(own, "opencode", "opencode.json"), `${JSON.stringify(settings(lists ?? {}), null, 2)}\n`)
+  fs.writeFileSync(path.join(own, "opencode", "opencode.json"), `${JSON.stringify(settings({ ...(lists ?? {}), context: contextAdds(process.cwd()) }), null, 2)}\n`)
   return own
 }
 
@@ -431,11 +464,11 @@ async function main(argv) {
   if (command === "config") {
     if (serverNames(userConfig()).length) {
       const { lives } = await allLives()
-      console.log(JSON.stringify(settings({ lives }), null, 2))
+      console.log(JSON.stringify(settings({ lives, context: contextAdds(process.cwd()) }), null, 2))
       return 0
     }
     const live = await gatewayModels()
-    console.log(JSON.stringify(settings({ live: live.models }), null, 2))
+    console.log(JSON.stringify(settings({ live: live.models, context: contextAdds(process.cwd()) }), null, 2))
     return 0
   }
   if (command === "host") {
@@ -473,6 +506,10 @@ async function main(argv) {
   if (command === "login") return loginCommand(rest, { configFile: userConfigPath() })
   if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath() })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
+  if (command === "context" || command === "skills") {
+    const env = { cwd: process.cwd(), user: userConfig(), homes: contextHomes(), log: (line) => console.log(line), error: (line) => console.error(line) }
+    return (command === "context" ? contextCommand : skillsCommand)(rest, env)
+  }
   if (command === "mcp") {
     return mcpCommand(rest, {
       readConfig: () => userConfig(),
