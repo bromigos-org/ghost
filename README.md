@@ -86,6 +86,10 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
   session list as soon as they exist, updated as more work happens in them, with no import step; continue
   any of them in ghost with a written brief. `ghost export` hands a ghost session to Claude Code or Codex,
   ready to resume there.
+- 🧳 **Your instructions and skills come with you.** AGENTS.md and CLAUDE.md, your own instructions file,
+  and the Agent Skills you keep for Claude Code, Codex, Copilot, Cursor or Gemini CLI are read as they are.
+  `ghost context` shows what a session gets; `ghost skills add` and `ghost skills pack` move a skill in and
+  out as a folder or a zip ([docs/context.md](docs/context.md)).
 - 🎫 **Tickets from the session.** With a ticket service you connect (off by default), the Lead files work
   it finds for later as a ticket in your company's tracker, written for the person who decides, and says
   which company and project it went to. `ghost ticket "<title>"` files one yourself ([docs/tickets.md](docs/tickets.md)).
@@ -208,6 +212,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
+| Your instructions and skills from other tools | Read by default: AGENTS.md, CLAUDE.md, your own instructions file, and the Agent Skills of Claude Code, Codex, Copilot, Cursor and Gemini CLI. `ghost context` shows them; `context` turns parts off ([docs/context.md](docs/context.md)) |
 | MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
 
 The roles, the jobs and every option: [docs/reference.md](docs/reference.md).

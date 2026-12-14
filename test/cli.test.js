@@ -203,6 +203,31 @@ describe("ghost config", () => {
   })
 })
 
+describe("ghost context", () => {
+  it("adds your own instructions, CLAUDE.md and other tools' skill folders to OpenCode's settings, and lists them", async () => {
+    const { home, env, config } = clean()
+    const put = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text))
+    put(path.join(home, ".codex", "AGENTS.md"), "my rules")
+    put(path.join(home, ".cursor", "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Takes notes. Use it for notes.\n---\nBody\n")
+    const settings = JSON.parse((await run(["config"], env)).stdout)
+    assert.deepEqual(settings.instructions, [path.join(home, ".codex", "AGENTS.md"), "CLAUDE.md"])
+    assert.deepEqual(settings.skills, [path.join(home, ".cursor", "skills"), ".github/skills", ".cursor/skills", ".gemini/skills", ".devin/skills"])
+    const listed = await run(["context", home], env)
+    assert.equal(listed.status, 0, listed.stderr)
+    assert.match(listed.stdout, /~\/\.codex\/AGENTS\.md {2}\(Codex, added by ghost\)/)
+    assert.match(listed.stdout, /✓ notes {2}~\/\.cursor\/skills\/notes {2}\(Cursor\)/)
+    fs.mkdirSync(config, { recursive: true })
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ context: { instructions: false, skills: false } }))
+    const off = JSON.parse((await run(["config"], env)).stdout)
+    assert.equal(off.instructions, undefined)
+    assert.equal(off.skills, undefined)
+    fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ context: { skills: "yes" } }))
+    const bad = await run(["config"], env)
+    assert.notEqual(bad.status, 0)
+    assert.match(bad.stderr, /"context" is \{ "instructions"/)
+  })
+})
+
 describe("the npm package", () => {
   it("installs with npm under a prefix and runs from there", () => {
     const { home, env } = clean()

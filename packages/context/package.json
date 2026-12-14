@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-context",
+  "version": "0.1.0",
+  "description": "Your instructions (AGENTS.md and the files other tools keep) and Agent Skills in ghost: found, checked, added, packed. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}
