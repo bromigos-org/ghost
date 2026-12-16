@@ -48,7 +48,7 @@ const sessionParam = (params) => {
   return params.session
 }
 
-// engine: { info(), owns(session), startSession(spec), steer(steer), pendingPermission(session, id),
+// engine: { info(), owns(session), startSession(spec), track(session), steer(steer), pendingPermission(session, id),
 //           replyPermission(answer), pendingQuestion(session, id), replyQuestion(answer), diff(session),
 //           attachInfo(session) }
 // forward(session, method, params): hands a request for a session another ghost process runs to that
@@ -106,8 +106,12 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
         again: params.again === true,
         startSession: ({ folder: where, text, title }) => engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny" }),
       })
-      if (opened.already) return { session: opened.already.session, continued: false, behind: opened.behind, ...(opened.already.native ? { native: true, delivered: opened.already.turns != null } : {}) }
-      return { session: opened.session, continued: true, mode: "ask", bundle: opened.bundle }
+      // The session handed back is one the socket answers for at once: its event stream exists, so
+      // events.read, events.follow, steer and diff all find it (an imported one has run nothing yet).
+      const session = opened.already ? opened.already.session : opened.session
+      await engine.track?.(session)
+      if (opened.already) return { session, continued: false, behind: opened.behind, ...(opened.already.native ? { native: true, delivered: opened.already.turns != null } : {}) }
+      return { session, continued: true, mode: "ask", bundle: opened.bundle }
     },
 
     "events.read": async (params) => {

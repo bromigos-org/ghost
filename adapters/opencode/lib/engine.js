@@ -108,7 +108,15 @@ export function createOpenCodeEngine({ hub }) {
       await ctx().session.update({ sessionID: session, title })
     },
 
+    // A session the control socket hands out before OpenCode has run anything in it (a continued Claude
+    // Code or Codex session, imported with its history): give it its event stream now.
+    async track(session) {
+      await translator.track(session)
+    },
+
     async steer(steer) {
+      // Its stream starts with session.started even when a steer is the first thing that happens in it.
+      await translator.track(steer.session)
       if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote")
       await hub.applySteer(steer)
     },

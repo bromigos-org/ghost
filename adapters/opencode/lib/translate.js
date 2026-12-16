@@ -293,6 +293,10 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
 
   return {
     known,
+    // A session this process will answer for from now on, though OpenCode has said nothing about it yet
+    // (one ghost imported, such as a continued Claude Code session): its event stream starts here, so the
+    // control socket finds it before its first run.
+    track: (session) => ensure(session),
     lastText: (session) => lastText.get(session) ?? null,
     permissions,
     questions,
