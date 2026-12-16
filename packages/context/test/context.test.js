@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { contextCommand, loadSkill, skillsCommand } from "../src/cli.js"
-import { contextFor, listSkills, projectRoot } from "../src/index.js"
+import { claudeMemory, claudeProjectSlug, contextFor, listSkills, projectRoot } from "../src/index.js"
 import { check, frontmatter } from "../src/skill.js"
 import { crc32, readZip, writeZip } from "../src/zip.js"
 
@@ -155,4 +155,28 @@ test("ghost skills add, pack and check: a folder or a zip in, a zip with the fol
   assert.equal(skillsCommand(["add", bad], env), 1)
   assert.match(io.err.at(-1), /not added/)
   assert.equal(skillsCommand(["add", path.join(top, "nothing-here.zip")], env), 2)
+})
+
+test("contextFor: Claude Code's memory for the project, from its folder or the nearest one above with memory", () => {
+  const { project, put, homes } = sandbox()
+  assert.equal(claudeProjectSlug("/srv/work/app.v2"), "-srv-work-app-v2")
+  assert.equal(claudeMemory(project, homes.claudeHome), null)
+  assert.equal(contextFor({ folder: project, env: homes }).instructions.some((r) => r.memory), false)
+  const parent = path.dirname(project)
+  const index = path.join(homes.claudeHome, "projects", claudeProjectSlug(parent), "memory", "MEMORY.md")
+  put(index, "# Memory index\n- [Ship small](ship-small.md)\n")
+  put(path.join(path.dirname(index), "ship-small.md"), "Ship small changes.")
+  const ctx = contextFor({ folder: path.join(project, "pkg"), env: homes })
+  const row = ctx.instructions.find((r) => r.memory)
+  assert.deepEqual(row, { path: index, from: "claude-code", by: "ghost", scope: "project", memory: true })
+  assert.ok(ctx.add.instructions.includes(index), "OpenCode gets it by absolute path")
+  assert.equal(ctx.add.instructions.filter((entry) => entry.includes("ship-small")).length, 0, "topic files are read on demand, not loaded")
+  const own = path.join(homes.claudeHome, "projects", claudeProjectSlug(project), "memory", "MEMORY.md")
+  put(own, "# The app's own memory\n")
+  assert.equal(contextFor({ folder: project, env: homes }).instructions.find((r) => r.memory).path, own, "the folder's own memory wins")
+  assert.equal(contextFor({ folder: project, user: { context: { memory: false } }, env: homes }).instructions.some((r) => r.memory), false)
+  assert.equal(contextFor({ folder: project, user: { context: { instructions: false } }, env: homes }).add.instructions.includes(own), false)
+  const out = capture()
+  contextCommand([project], { cwd: project, user: {}, homes, ...out })
+  assert.ok(out.out.some((line) => /MEMORY\.md +\(Claude Code memory, added by ghost\)/.test(line)), out.out.join("\n"))
 })
