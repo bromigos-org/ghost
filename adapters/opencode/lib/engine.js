@@ -10,7 +10,7 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
-import { agentId, chainFor, getJob } from "../../../packages/jobs/src/index.js"
+import { agentId, chainFor, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
 
@@ -62,7 +62,7 @@ export function createOpenCodeEngine({ hub }) {
       // No live agent, no session: naming a model does not register the job's agent, and a session on an agent
       // OpenCode does not have runs a step or two and dies "Agent not found" (the bench's b2, 2026-12-11).
       if (!row) throw Object.assign(new Error(unavailableText({ job, lane, jobName, model, down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
-      const policy = getJob(job).policy
+      const policy = policyOf(job, hub.jobs ?? {})
       const asks = hardDenies === "ask" ? hardDenyAskRules(policy) : []
       const rules = [...(mode === "ask" ? askRules(permissionRules(policy, { delegateTool: hub.tool })) : []), ...asks]
       const permissions = rules.length ? rules : undefined
@@ -88,7 +88,7 @@ export function createOpenCodeEngine({ hub }) {
     nativeSpec({ job = "lead", sourceModel = null } = {}) {
       const key = agentId(job)
       const row = hub.fallover ? hub.fallover.current(job, undefined, hub.live().get(key)) : hub.live().get(key)
-      const permissions = askRules(permissionRules(getJob(job).policy, { delegateTool: hub.tool }))
+      const permissions = askRules(permissionRules(policyOf(job, hub.jobs ?? {}), { delegateTool: hub.tool }))
       return {
         agent: key,
         model: row ? (hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }) : null,

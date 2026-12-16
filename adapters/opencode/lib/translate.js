@@ -29,6 +29,9 @@ export const SUBSCRIBED = [
   "form.created",
   "form.replied",
   "form.cancelled",
+  "session.shell.started",
+  "session.shell.ended",
+  "session.synthetic",
 ]
 
 const EDIT_TOOLS = new Set(["write", "edit", "patch", "multiedit", "apply_patch"])
@@ -72,11 +75,22 @@ function exitCode(data) {
   return match ? Number(match[1]) : null
 }
 
+// The shell id of a shell call that returned while its command still runs in the background (OpenCode 2.4.5:
+// metadata { shellID, status: "running" }), else null. A finished call has no shellID.
+export function backgroundShell(data) {
+  const meta = data.metadata ?? {}
+  if (typeof meta.shellID === "string" && (meta.status === undefined || meta.status === "running")) return meta.shellID
+  const match = textOf(data.content).match(/moved to the background \(shell ID: (sh_[A-Za-z0-9]+)\)|started in the background \(shell ID: (sh_[A-Za-z0-9]+)\)/)
+  return match ? match[1] ?? match[2] : null
+}
+
 // sessionInfo(id) -> OpenCode's Session.Info, used when a session's first event is not session.created
 // (plugins load per location, so the first session of a folder can be created before ghost listens).
 export function createTranslator({ log, sessionInfo = async () => null, engine = () => ({}) }) {
   const known = new Map() // session -> { job, ... }
   const states = new Map()
+  const backgrounded = new Map() // shell id -> { session, command }: shell commands running in the background
+  const ended = new Set() // shell ids whose background result was recorded (it may come by two routes)
   const toolNames = new Map()
   const toolInputs = new Map()
   const permissions = new Map() // request id -> { session, request, offered }
@@ -137,6 +151,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "session.permissions": async (data) => void rules.set(data.sessionID, data.permissions ?? []),
     "session.inbox.enqueued": async (data) => {
       const item = data.item ?? {}
+      if (item.type === "synthetic") return backgroundEnded(data.sessionID, item.payload ?? {})
       if (item.type !== "user") return
       const text = String(item.payload?.text ?? "")
       const waiting = expected.get(data.sessionID) ?? []
@@ -175,6 +190,18 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
       await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), ...(destructive ? { destructive: true } : {}) }, "agent")
     },
+    // A shell command OpenCode keeps running: one the model started in the background, or one that moved there.
+    "session.shell.started": async (data) => {
+      const shell = data.shell ?? {}
+      await emit(data.sessionID, "shell.started", { shell: shell.id ?? null, command: redact(String(shell.command ?? ""), TEXT_LIMITS.summary), background: shell.metadata?.background === true }, "agent")
+    },
+    "session.shell.ended": async (data) => {
+      const shell = data.shell ?? {}
+      await emit(data.sessionID, "shell.ended", { shell: shell.id ?? null, command: redact(String(shell.command ?? ""), TEXT_LIMITS.summary), status: shell.status ?? null, exit_code: Number.isInteger(shell.exit) ? shell.exit : null }, "engine")
+    },
+    // OpenCode's background result: a shell command or a child session left running has ended, and its
+    // session is woken with it (2.4.5 queues it as a synthetic item in the session's inbox).
+    "session.synthetic": async (data) => backgroundEnded(data.sessionID, data),
     "session.tool.success": async (data) => finished(data, true),
     "session.tool.failed": async (data) => finished(data, false),
     "permission.asked": async (data) => {
@@ -268,6 +295,20 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     }
   }
 
+  // A shell's background result ends its shell.started; a check (tests, a build) counts then.
+  async function backgroundEnded(session, payload) {
+    const meta = payload.metadata ?? {}
+    if (meta.source !== "shell" || !meta.shellID || ended.has(meta.shellID)) return
+    ended.add(meta.shellID)
+    const started = backgrounded.get(meta.shellID)
+    backgrounded.delete(meta.shellID)
+    const command = started?.command ?? String(payload.description ?? "")
+    const code = typeof meta.exit === "number" ? meta.exit : null
+    await emit(session, "shell.ended", { shell: meta.shellID, command: redact(command, TEXT_LIMITS.summary), status: meta.state ?? null, exit_code: code }, "engine")
+    const kind = checkKind(command)
+    if (kind) await emit(session, "check.finished", { call: meta.shellID, kind, command: redact(command, TEXT_LIMITS.summary), ok: meta.state === "completed" && code === 0, exit_code: code })
+  }
+
   async function finished(data, success) {
     const tool = toolNames.get(data.id) ?? "tool"
     const input = toolInputs.get(data.id) ?? {}
@@ -275,6 +316,15 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     toolInputs.delete(data.id)
     calls.delete(data.id)
     const output = textOf(data.content)
+    // A shell command still running in the background (the shell tool's background option, or moved there at
+    // its time-out): it ends later, as OpenCode's background result (session.synthetic, below).
+    const running = SHELL_TOOLS.has(tool) && success ? backgroundShell(data) : null
+    if (running) {
+      backgrounded.set(running, { session: data.sessionID, command: String(input.command ?? "") })
+      await emit(data.sessionID, "tool.finished", { call: data.id, tool, ok: true, summary: redact(output, TEXT_LIMITS.output) }, "engine")
+      await emit(data.sessionID, "shell.started", { shell: running, command: redact(String(input.command ?? ""), TEXT_LIMITS.summary), background: true }, "agent")
+      return
+    }
     const code = SHELL_TOOLS.has(tool) ? exitCode(data) : null
     const ok = success && (code === null || code === 0)
     await emit(

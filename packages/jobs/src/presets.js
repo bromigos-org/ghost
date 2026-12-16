@@ -1,7 +1,7 @@
 // System prompts: a job's own instructions plus a short preset for the model family that runs it.
 // Our own words throughout. A preset nudges habits that differ by family; the job text is the same.
 
-import { getJob, POLICIES } from "./registry.js"
+import { getJob, policyOf } from "./registry.js"
 
 export const FAMILY_PRESETS = {
   open: [
@@ -32,10 +32,11 @@ const POLICY_TEXT = {
   all: "You may change files in this session's checkout.",
 }
 
-export function systemPrompt(jobId, family = "other", { lane } = {}) {
+// `jobs`: ghost.json's "jobs" overrides (registry.js policyOf), such as a Lead whose shell runs commands.
+export function systemPrompt(jobId, family = "other", { lane, jobs = {} } = {}) {
   const entry = getJob(jobId)
   if (!entry) throw new Error(`unknown job: ${jobId}`)
-  const policy = POLICIES[entry.policy]
+  const policy = policyOf(jobId, jobs)
   const title = entry.character ? `${entry.name} · ${entry.character}` : entry.name
   const lines = [
     `You are the ${title}${lane ? ` (${lane} lane)` : ""} on a Ghost Shift crew.`,
@@ -56,6 +57,13 @@ export function systemPrompt(jobId, family = "other", { lane } = {}) {
   } else {
     lines.push("You work on the one goal in your brief. You cannot hand work to other jobs; if the goal needs another job, say so in your answer.")
     lines.push("When your brief sends you to the shared task list, claim a task with the tasks tool before you start it, work only on that task, and mark it done when its check passes.")
+  }
+  if (policy.shell === "run" || policy.shell === "full") {
+    lines.push(
+      "For a command that takes minutes (a CI run, a long build, a merge queue), run it with the shell tool's background option,",
+      "or start a monitor (the monitor tool) that wakes you with each line it prints. Either way you are told when it ends:",
+      "do not sleep, poll or run it again meanwhile; do other work or end your turn.",
+    )
   }
   lines.push(...(FAMILY_PRESETS[family] ?? FAMILY_PRESETS.other))
   return lines.join("\n")

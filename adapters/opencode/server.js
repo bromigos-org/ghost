@@ -27,6 +27,7 @@ import {
   fromAgentId,
   getJob,
   parseMentions,
+  policyOf,
   qualify,
   resolveAll,
   systemPrompt,
@@ -39,6 +40,7 @@ import { permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
+import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
 
 export const id = "ghost-shift.harness"
 export const TOOL = "delegate"
@@ -61,6 +63,9 @@ export const TOOL = "delegate"
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
 //   mcpReadOnly: { "<server>": ["<tool>"] }: the MCP tools read-only jobs may call (ghost.json readOnlyTools);
 //              every other MCP tool is denied to them
+//   jobs:      { "<job>": { shell } }: ghost.json's changes to a job's shell (packages/jobs policyOf), such as
+//              { "lead": { "shell": "full" } } for a Lead that runs long waits itself
+//   monitor:   { batchMs, timeoutMinutes, maxPerSession, maxWakesPerMinute }: the monitor tool (lib/monitor.js)
 //   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
 //              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
@@ -113,7 +118,7 @@ export async function configuredRoutes(ctx, provider, servers = null) {
   return all.size ? all : null
 }
 
-export function agentFor(row, provider, { mcp = {}, servers = null } = {}) {
+export function agentFor(row, provider, { mcp = {}, servers = null, jobs = {} } = {}) {
   const entry = getJob(row.job)
   return {
     id: agentId(row.job, row.lane),
@@ -121,8 +126,8 @@ export function agentFor(row, provider, { mcp = {}, servers = null } = {}) {
     description: `${entry.purpose} When: ${entry.when}`,
     mode: entry.primary ? "primary" : "subagent",
     model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
-    system: systemPrompt(row.job, row.family, { lane: row.lane && row.lane !== "standard" ? row.lane : undefined }),
-    permissions: permissionRules(entry.policy, { delegateTool: TOOL, mcp }),
+    system: systemPrompt(row.job, row.family, { lane: row.lane && row.lane !== "standard" ? row.lane : undefined, jobs }),
+    permissions: permissionRules(policyOf(row.job, jobs), { delegateTool: TOOL, mcp }),
   }
 }
 
@@ -154,7 +159,7 @@ export async function setup(ctx) {
   registrations.push(
     await ctx.agent.transform((editor) => {
       for (const row of live.values()) {
-        const agent = agentFor(row, provider, { mcp: options.mcpReadOnly ?? {}, servers })
+        const agent = agentFor(row, provider, { mcp: options.mcpReadOnly ?? {}, servers, jobs: options.jobs ?? {} })
         editor.update(agent.id, (target) => {
           target.name = agent.name
           target.description = agent.description
@@ -185,6 +190,19 @@ export async function setup(ctx) {
         input: TASKS_INPUT,
         options: { codemode: false },
         execute: (input, context) => hub.tasks.execute(ctx, input, context),
+      })
+      // Monitors: a command left running whose output wakes the session (lib/monitor.js); a job whose shell
+      // does not run commands is denied the tool (lib/permissions.js).
+      editor.add({
+        name: MONITOR_TOOL,
+        description: MONITOR_DESCRIPTION,
+        input: MONITOR_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => {
+          const info = await ctx.session.get({ sessionID: context.sessionID }).catch(() => null)
+          const folder = info?.location?.directory ?? info?.data?.location?.directory ?? ctx.location?.directory ?? null
+          return { content: await hub.monitors.execute(input, { sessionID: context.sessionID, agent: context.agent, folder }) }
+        },
       })
       // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
       if (options.tickets)

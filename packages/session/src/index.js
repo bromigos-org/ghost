@@ -62,6 +62,13 @@ export const EVENT_TYPES = [
   "task.released", // { task, title, session, job, why: released | expired }
   "task.done", // { task, title, session, job, note }
   "ticket.filed", // { result: created | present | refused | failed, company, project, ref, url, title, ready, why }
+  // Long waits: OpenCode's own shell commands left running (the shell tool's background option, or a command
+  // that moved to the background at its time-out), and ghost's monitors (adapters/opencode/lib/monitor.js).
+  "shell.started", // { shell, command, background }
+  "shell.ended", // { shell, command, status, exit_code }
+  "monitor.started", // { monitor, command, description, timeout_minutes }
+  "monitor.event", // { monitor, lines }: what it printed; the session was woken with it
+  "monitor.ended", // { monitor, reason: exited | failed | stopped | timed_out | too_many_events | closed, exit_code, events }
   // A Claude Code or Codex session ghost mirrors (packages/transfer/src/mirror.js) has a stream of its own:
   // session.started carries `mirror: { from, ref, company, updated, turns, subagents }`, then these.
   "mirror.updated", // { from, updated, turns, subagents, added, rewritten?, company?, behind?: { session, added, note } }: more work happened there
