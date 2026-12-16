@@ -24,7 +24,7 @@ same as JSON.
 | From | Instructions | Skills |
 |---|---|---|
 | Every tool that reads AGENTS.md | `AGENTS.md`, from the session's folder up to the project's root | `.agents/skills` in the project and `~/.agents/skills` |
-| Claude Code | `CLAUDE.md` in the same places; `~/.claude/CLAUDE.md` | `.claude/skills`, `~/.claude/skills` |
+| Claude Code | `CLAUDE.md` in the same places; `~/.claude/CLAUDE.md`; the project's memory, `MEMORY.md` of its auto memory | `.claude/skills`, `~/.claude/skills` |
 | Codex | `~/.codex/AGENTS.override.md` or `AGENTS.md` | `.agents/skills` (as above) |
 | GitHub Copilot | `~/.copilot/copilot-instructions.md` | `.github/skills`, `~/.copilot/skills` |
 | Cursor | | `.cursor/skills`, `~/.cursor/skills` |
@@ -40,6 +40,13 @@ other (`ln -s AGENTS.md CLAUDE.md`) and it is read once.
 Project skill folders other than `.agents` and `.claude` are read in the folder a session starts in, so start
 ghost at the project's root to have them.
 
+**Claude Code's memory.** Claude Code keeps what it learns about a project in
+`~/.claude/projects/<folder>/memory/`, where `<folder>` is the project's path with every character other than a
+letter or digit turned into `-`: an index, `MEMORY.md`, that it loads into every session, and the topic files the
+index links, which it reads when one applies. ghost reads the same index for a session in that folder (or the
+nearest folder above it that has one), and the topic files beside it are read by path when they apply, so a
+project you worked on in Claude Code starts in ghost with the same rules. ghost never writes to it.
+
 Nothing is sent anywhere. The files are read on your computer, as the tool they came from reads them.
 
 ## Turn parts off, or add more
@@ -47,8 +54,10 @@ Nothing is sent anywhere. The files are read on your computer, as the tool they 
 In `~/.config/ghost-shift/ghost.json`:
 
 ```json
-{ "context": { "instructions": false, "skills": false } }
+{ "context": { "instructions": false, "memory": false, "skills": false } }
 ```
+
+`"instructions": false` turns off Claude Code's memory too.
 
 A list instead of `true` or `false` adds those as well. `~/` is your home, and a bare name such as
 `"GEMINI.md"` is looked for in each project folder as `CLAUDE.md` is:

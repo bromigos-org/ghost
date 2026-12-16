@@ -11,13 +11,19 @@
 //                 the name CLAUDE.md, which OpenCode looks for from the session's folder up to the project's
 //                 root as it does AGENTS.md, so a project written for Claude Code reads the same in ghost. A
 //                 CLAUDE.md that links to the AGENTS.md beside it is read once.
+//   memory        Claude Code's memory for the project (its auto memory): MEMORY.md in
+//                 ~/.claude/projects/<the folder's path, each character other than a letter or digit a "-">/memory/,
+//                 for the session's folder or the nearest folder above it that has one, by absolute path. Claude
+//                 Code loads that index into every session and reads the topic files it links when they apply;
+//                 in ghost the same file is an instruction and its topic files sit beside it, read by path.
 //   skills        the skill folders other tools keep that OpenCode does not read: your own OpenCode skills,
 //                 Copilot's, Cursor's, Gemini CLI's and Windsurf's in your home (by absolute path), and their
 //                 folders in the session's folder (.github/skills, .cursor/skills, .gemini/skills,
 //                 .devin/skills, by name, so each session reads its own project's). Codex keeps its skills
 //                 in .agents/skills, which OpenCode reads already.
 //
-// ghost.json "context": { "instructions": false } or { "skills": false } turns that part off; a list of
+// ghost.json "context": { "instructions": false }, { "memory": false } or { "skills": false } turns that part
+// off ("instructions": false takes the memory with it); a list of
 // paths instead adds those as well: "~/" is your home, and a bare name such as "GEMINI.md" is looked for
 // as CLAUDE.md is. Nothing here is sent anywhere: OpenCode reads the files on this computer.
 
@@ -60,6 +66,26 @@ export function projectRoot(folder) {
     if (fs.existsSync(path.join(at, ".git"))) return at
     const up = path.dirname(at)
     if (up === at) return path.resolve(folder)
+    at = up
+  }
+}
+
+// Claude Code's project folder name for a path: every character other than a letter or digit becomes "-"
+// (/srv/work/app.v2 is -srv-work-app-v2).
+export function claudeProjectSlug(folder) {
+  return path.resolve(folder).replace(/[^A-Za-z0-9]/g, "-")
+}
+
+// Claude Code's memory index for a session in `folder`: MEMORY.md of the folder's own Claude Code project,
+// else of the nearest folder above it that has one (a session started in a subfolder of where Claude Code
+// runs). Null when there is none.
+export function claudeMemory(folder, claudeHome) {
+  let at = path.resolve(folder)
+  for (;;) {
+    const file = path.join(claudeHome, "projects", claudeProjectSlug(at), "memory", "MEMORY.md")
+    if (isFile(file)) return file
+    const up = path.dirname(at)
+    if (up === at) return null
     at = up
   }
 }
@@ -120,6 +146,13 @@ export function contextFor({ folder, user = {}, env = {} }) {
     if (own) {
       instructions.push({ path: own[1], from: own[0], by: "ghost", scope: "user" })
       add.instructions.push(own[1])
+    }
+  }
+  if (wanted.instructions !== false && wanted.memory !== false) {
+    const memory = claudeMemory(here, claudeHome)
+    if (memory) {
+      instructions.push({ path: memory, from: "claude-code", by: "ghost", scope: "project", memory: true })
+      add.instructions.push(memory)
     }
   }
   for (const entry of extra.filter((entry) => entry.includes("/"))) {

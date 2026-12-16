@@ -52,7 +52,8 @@ export function contextCommand(args, env) {
   env.log(`Instructions a session in ${shown(folder)} reads:`)
   if (!context.instructions.length) env.log("  none (an AGENTS.md in the project is the usual place)")
   for (const row of context.instructions) {
-    env.log(`  ${shown(row.path)}  (${TOOLS[row.from] ?? row.from}${row.by === "ghost" ? ", added by ghost" : ""})`)
+    env.log(`  ${shown(row.path)}  (${TOOLS[row.from] ?? row.from}${row.memory ? " memory" : ""}${row.by === "ghost" ? ", added by ghost" : ""})`)
+    if (row.memory) env.log("      the project's memory index; the topic files it links sit beside it and are read when they apply")
     if (row.twice) env.log("      this folder has an AGENTS.md too, so both are read; make one a link to the other to read it once")
   }
   env.log("")
