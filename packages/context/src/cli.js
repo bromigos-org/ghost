@@ -12,18 +12,29 @@
 //   ghost skills pack <name|folder> [--out <file>]
 //                                          a skill as a zip with its folder inside, the form Claude and ChatGPT
 //                                          take an uploaded skill in
+//   ghost skills lock <https://github.com/owner/repo> <folder> --commit <sha> [--name n] [--accept rule:file]
+//                     [--note text] [--lock file]
+//                                          pin a skill from a public repository into the lock: its digest, and
+//                                          the licence its own files say (sync.js)
+//   ghost skills sync [--lock file] [--check] [--claude] [--project] [--prune] [--force]
+//                                          install the lock's skills, each only if its files, licence and safety
+//                                          scan still match the lock
 
 import fs from "node:fs"
 import path from "node:path"
 import { contextFor, listSkills, TOOLS } from "./index.js"
 import { check, errorsOf, frontmatter } from "./skill.js"
 import { readZip, writeZip } from "./zip.js"
+import { LOCK_NAME, lockEntry, parseLock, syncLock } from "./sync.js"
+import { PERMISSIVE } from "./licence.js"
 
 export const CONTEXT_USAGE = "usage: ghost context [folder] [--json]"
 export const SKILLS_USAGE = `usage: ghost skills [folder] [--json]
        ghost skills check <folder|zip>
        ghost skills add <folder|zip> [--project] [--claude] [--force]
-       ghost skills pack <name|folder> [--out <file>]`
+       ghost skills pack <name|folder> [--out <file>]
+       ghost skills lock <https://github.com/owner/repo> <folder> --commit <sha> [--name n] [--accept rule:file] [--note text] [--lock file]
+       ghost skills sync [--lock file] [--check] [--claude] [--project] [--prune] [--force]`
 
 const MAX_FILES = 500
 
@@ -66,6 +77,8 @@ export function skillsCommand(args, env) {
   if (verb === "check") return checkVerb(rest, env)
   if (verb === "add") return addVerb(rest, env)
   if (verb === "pack") return packVerb(rest, env)
+  if (verb === "lock") return lockVerb(rest, env)
+  if (verb === "sync") return syncVerb(rest, env)
   if (verb === "help" || verb === "--help") return env.log(SKILLS_USAGE), 0
   const { positional, flags } = parse(verb === "list" ? rest : args)
   const folder = path.resolve(env.cwd, positional[0] ?? ".")
@@ -198,3 +211,71 @@ function packVerb(args, env) {
   return errorsOf(skill.problems).length ? 1 : 0
 }
 
+
+// The lock a command uses: --lock, else skills.lock.json in this folder, else ghost's own in its settings folder.
+function lockPath(flags, env) {
+  if (typeof flags.lock === "string") return path.resolve(env.cwd, flags.lock)
+  const here = path.join(env.cwd, LOCK_NAME)
+  if (fs.existsSync(here)) return here
+  return path.join(env.homes.configHome ?? path.join(env.homes.home, ".config"), "ghost-shift", LOCK_NAME)
+}
+
+async function lockVerb(args, env) {
+  const accept = []
+  const rest = []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--accept") accept.push(args[++i])
+    else rest.push(args[i])
+  }
+  const { positional, flags } = parse(rest, ["--commit", "--name", "--note", "--lock"])
+  if (positional.length !== 2 || typeof flags.commit !== "string") return env.error(SKILLS_USAGE), 2
+  const file = lockPath(flags, env)
+  let lock = { version: 1, allow: [...PERMISSIVE], skills: [] }
+  try {
+    if (fs.existsSync(file)) lock = parseLock(fs.readFileSync(file, "utf8"), file)
+  } catch (error) {
+    return env.error(`ghost: ${error.message}`), 2
+  }
+  let made
+  try {
+    made = await lockEntry({ source: positional[0], path: positional[1], commit: flags.commit, name: typeof flags.name === "string" ? flags.name : undefined, accept, note: typeof flags.note === "string" ? flags.note : undefined }, { fetchImpl: env.fetch, allow: lock.allow })
+  } catch (error) {
+    return env.error(`ghost: ${error.message}`), 2
+  }
+  const { entry, verdict } = made
+  env.log(`${entry.name}: ${verdict.licence ?? "no licence"}${verdict.from ? ` (${verdict.from})` : ""}, digest ${entry.sha256.slice(0, 12)}`)
+  for (const finding of verdict.findings) env.log(`  safety: ${finding.about}, ${finding.file}:${finding.line}: ${finding.text}`)
+  if (!verdict.ok) {
+    for (const reason of verdict.reasons) env.error(`  not locked: ${reason}`)
+    return 1
+  }
+  lock.skills = [...lock.skills.filter((skill) => skill.name !== entry.name), entry].sort((a, b) => a.name.localeCompare(b.name))
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`)
+  env.log(`locked ${entry.name} at ${entry.commit.slice(0, 12)} in ${shower(env.homes.home)(file)}; read every file of it before you sync it`)
+  return 0
+}
+
+async function syncVerb(args, env) {
+  const { positional, flags } = parse(args, ["--lock"])
+  if (positional.length) return env.error(SKILLS_USAGE), 2
+  const file = lockPath(flags, env)
+  let lock
+  try {
+    lock = parseLock(fs.readFileSync(file, "utf8"), file)
+  } catch (error) {
+    return env.error(`ghost: ${error.code === "ENOENT" ? `no lock at ${shower(env.homes.home)(file)} (ghost skills lock makes one)` : error.message}`), 2
+  }
+  const where = flags.claude ? ".claude" : ".agents"
+  const base = flags.project ? path.join(contextFor({ folder: env.cwd, user: env.user, env: env.homes }).root, where, "skills") : path.join(env.homes.home, where, "skills")
+  const results = await syncLock(lock, base, { fetchImpl: env.fetch, check: Boolean(flags.check), force: Boolean(flags.force), prune: Boolean(flags.prune) })
+  const shown = shower(env.homes.home)
+  for (const result of results) {
+    const mark = result.state === "refused" ? "✗" : "✓"
+    env.log(`  ${mark} ${result.name}  ${result.state}${result.licence ? ` (${result.licence})` : ""}`)
+    for (const reason of result.reasons) env.log(`      ${reason}`)
+  }
+  const refused = results.filter((result) => result.state === "refused").length
+  env.log(`${flags.check ? "checked" : "synced"} ${results.length - refused} of ${lock.skills.length} into ${shown(base)}${refused ? `; ${refused} refused` : ""}`)
+  return refused ? 1 : 0
+}

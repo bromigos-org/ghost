@@ -88,6 +88,57 @@ same as its folder's name; `description` is 1 to 1024 characters; `compatibility
 a map. Other fields are a warning, since some tools refuse them. A `SKILL.md` over 500 lines is a warning too:
 move the detail into `references/`.
 
+## Skills from public repositories, pinned and checked
+
+Many good skills live in public repositories. `ghost skills lock` pins one, and `ghost skills sync` installs what
+the lock names, each only if it still matches:
+
+```sh
+ghost skills lock https://github.com/anthropics/skills skills/webapp-testing --commit <full commit id>
+ghost skills lock https://github.com/obra/superpowers skills/systematic-debugging --commit <full commit id> \
+  --note "read every file, 16 Dec"
+ghost skills sync                 # into ~/.agents/skills; --claude for ~/.claude/skills, --project for this project's
+ghost skills sync --check         # fetch and check only, install nothing
+ghost skills sync --prune         # also remove skills a sync installed that the lock no longer names
+```
+
+The lock is `skills.lock.json` in the folder you are in, else `~/.config/ghost-shift/skills.lock.json`, or the
+file `--lock` names. Each entry names a GitHub repository, a full commit id (never a branch), the skill's folder in
+it, the licence it is under and a digest of its files:
+
+```json
+{ "version": 1,
+  "allow": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense", "CC0-1.0", "CC-BY-4.0"],
+  "skills": [{ "name": "webapp-testing", "source": "https://github.com/anthropics/skills",
+               "commit": "<40 hex>", "path": "skills/webapp-testing",
+               "licence": "Apache-2.0", "sha256": "<64 hex>", "note": "why, and who read it" }] }
+```
+
+A skill is installed only when all of these hold, and otherwise is refused with the reason:
+
+- **The same files.** The digest (SHA-256 over each file's name and its own SHA-256) is the lock's, so a commit
+  that was rewritten, or a skill swapped under the same name, is caught.
+- **The specification.** No errors from the same checks as `ghost skills check`.
+- **A licence that allows it.** The licence is read from the skill's own words: a `LICENSE`, `LICENCE`,
+  `COPYING` or `NOTICE` file in its folder, then its `license` field when that is an SPDX id, then the
+  repository's licence file. It must be the one the lock names and one of `allow` (the permissive licences above
+  when the lock has no `allow`). Words that restrict use (non-commercial, proprietary, source-available, no
+  redistribution) refuse it whatever else the file says; a skill with no licence is refused, since it may not be
+  copied at all. Share-alike and copyleft licences (CC-BY-SA, MPL, GPL) are recognised but not allowed until you
+  add them to `allow`. A licence that came from the repository's top is copied in as `LICENSE.upstream.txt`, so
+  the notice travels with the skill.
+- **The safety scan.** Every text file of the skill is read for what a skill has no business doing: a download
+  piped into a shell, decoded text run as code, reading SSH keys or cloud credentials, sending a file or the
+  environment to a web address, a reverse shell, telling the model to ignore its instructions or hide what it does,
+  or asking you to paste a command. A finding refuses the skill until a person has read the line and accepts it in
+  the entry, by rule and file: `"accept": ["pipe-to-shell:scripts/setup.sh"]`. The scan is a tripwire, not a proof:
+  read every file of a skill before you lock it.
+
+`lock` refuses to write an entry that would not sync, and says why. A skill a sync installed carries
+`.ghost-source.json` (where it came from, its licence and digest), so the next sync leaves an unchanged one alone
+without fetching it, and never replaces a folder of the same name that you made yourself unless you add `--force`.
+Nothing is sent anywhere but the download of the pinned commit from GitHub.
+
 ## Moving sessions
 
 Sessions move between ghost, Claude Code and Codex with `ghost import` and `ghost export`
