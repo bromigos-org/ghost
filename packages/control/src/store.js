@@ -30,7 +30,10 @@ export function foldSession(events) {
     else if (event.type === "permission.answered") permissions.delete(data.request_id)
     else if (event.type === "question.asked") questions.set(data.request_id, { request_id: data.request_id, title: data.title })
     else if (event.type === "question.answered") questions.delete(data.request_id)
-    else if (event.type === "handoff.made") row.handed_off = data.to ?? true
+    else if (event.type === "handoff.made") {
+      row.handed_off = data.to ?? true
+      if (data.handoff) row.handoff = { id: data.handoff, to: data.to ?? null, company: data.company ?? null, bundle: data.bundle ?? null, ref: null, url: null }
+    } else if (event.type === "handoff.linked" && row.handoff?.id === data.handoff) row.handoff = { ...row.handoff, ref: data.ref ?? null, url: data.url ?? null }
   }
   // A mirrored session's time is the last activity in its own tool, not when ghost noticed it.
   if (row.mirror?.updated) row.updated = row.mirror.updated

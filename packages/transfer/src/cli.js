@@ -16,11 +16,22 @@
 // --codex-provider <id> names the model provider your Codex uses, when it is not "openai": Codex resumes a
 // session only on the provider it started with.
 //
-// The company also comes from GHOST_COMPANY. Bundles live in $XDG_STATE_HOME/ghost-shift/bundles/<company>/.
+//   ghost handoff <ghost session id> --company <name> [--out <file>] [--again]
+//       HAND TO GHOSTS from a terminal: asks the running ghost to hand the session to the company's fleet
+//       (handoff.js) and prints the signed hand-off (or writes it to --out) for whoever sends it to the
+//       company's lead. The session records the hand-off and stops. Asking again gives the same hand-off;
+//       --again makes a new one.
+//   ghost handoff key                    this machine's hand-off key and its fingerprint: what the company
+//       pins in its lead's settings to take hand-offs from this machine
+//
+// The company also comes from GHOST_COMPANY. Bundles live in $XDG_STATE_HOME/ghost-shift/bundles/<company>/,
+// hand-offs in $XDG_STATE_HOME/ghost-shift/handoffs/<company>/, the machine's key in .../ghost-shift/handoff/.
 
+import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { bundleStore, leftoverSecrets, makeBundle } from "./bundle.js"
+import { handoffKey } from "./handoff.js"
 import { TOOL_NAMES } from "./discover.js"
 import { openSession } from "./open.js"
 import { readGhost, TOOLS } from "./read.js"
@@ -119,5 +130,35 @@ async function importFile({ file, tool, target, folder, company, store, flags, e
   env.log(`bundle ${bundle.id} (${bundle.trajectory.steps.length} steps from ${bundle.source.tool}) saved to ${shown(saved)}`)
   if (target === "ghost") env.log(`ghost session ${opened.started.session} started in ASK mode with the brief and the history`)
   else env.log(`${shown(opened.written.file)}\nresume with: cd ${shown(folder)} && ${opened.written.resume}`)
+  return 0
+}
+
+// env: { stateHome, company, call(method, params) -> control response, log, error }
+export async function handoffCommand(args, env) {
+  const { positional, flags } = parseArgs(args)
+  const fail = (message) => (env.error(`ghost: ${message}`), 2)
+  if (positional[0] === "key") {
+    const key = handoffKey(path.join(env.stateHome, "ghost-shift", "handoff"))
+    env.log(key.key)
+    env.log(`fingerprint ${key.fingerprint}`)
+    env.error("Pin this key in your company's lead (handoff_keys) to take hand-offs from this computer. It is a public key: it signs, and opens nothing.")
+    return 0
+  }
+  const company = flags.company ?? env.company
+  if (!company || company === true) return fail("name the company (--company or GHOST_COMPANY) the work goes to")
+  if (!positional[0]) return fail("usage: ghost handoff <ghost session id> --company <name> [--out <file>] [--again]   or   ghost handoff key")
+  const response = await env.call("session.handoff", { session: positional[0], company, ...(flags.again === true ? { again: true } : {}) })
+  if (!response.ok) return fail(response.error?.message ?? "the hand-off failed")
+  const { handoff, id, fingerprint, stopped, again, ref, url } = response.result
+  const text = `${JSON.stringify(handoff)}\n`
+  if (typeof flags.out === "string") {
+    fs.writeFileSync(path.resolve(flags.out), text, { mode: 0o600 })
+    env.error(`hand-off ${id} written to ${flags.out}`)
+  } else env.log(text.trimEnd())
+  env.error(
+    again
+      ? `the session was handed off before as ${id}${ref ? `: ${ref}${url ? ` ${url}` : ""}` : ""}; --again makes a new hand-off`
+      : `hand-off ${id}, signed with this computer's key ${fingerprint}; the session ${stopped ? "stopped" : "is marked handed off"}. Send it to the company's lead (BRODEC's HAND TO GHOSTS does this for you).`,
+  )
   return 0
 }

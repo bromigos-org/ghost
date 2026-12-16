@@ -55,7 +55,8 @@ export const EVENT_TYPES = [
   "diff.changed", // { call, files: [path] }
   "check.finished", // { call, kind: test | build | lint, command, ok, exit_code }
   "state.changed", // { state: idle | working | blocked | done, why? }
-  "handoff.made", // { to, request?, bundle? }
+  "handoff.made", // { to, request?, bundle?, company?, handoff?, fingerprint? }: to "fleet" for HAND TO GHOSTS
+  "handoff.linked", // { handoff, ref, url }: the ticket the company's lead filed for that hand-off
   // The goal's shared task list (packages/tasks), on the stream of the session that owns the goal (the Lead's).
   "task.added", // { task, title, by }
   "task.claimed", // { task, title, session, job, until }: the job in `session` holds it until `until`, renewed while it works

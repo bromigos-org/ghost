@@ -23,6 +23,9 @@
 //                                       finds by itself and keeps current (/sessions, `ghost ctl sessions.list`)
 //   ghost export <session> --company <c> --to claude-code|codex   a ghost session out, resumable there
 //   ghost bundles --company <c>         the company's saved session bundles
+//   ghost handoff <session> --company <c> [--out <file>]   hand a ghost session to the company's fleet: a
+//                                       signed hand-off with a brief, for the company's lead; the session stops
+//   ghost handoff key                   this computer's hand-off key, for the company to pin
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
 //   ghost tickets setup|where           connect a ticket service and your company map; where this folder's go
 //   ghost login [--store keyring|file]  sign in to your Bromigos account (a code you approve on any device);
@@ -104,7 +107,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
-import { transfer } from "../packages/transfer/src/cli.js"
+import { handoffCommand, transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
 import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
@@ -533,6 +536,24 @@ async function main(argv) {
       error: (line) => console.error(line),
       runHost: (args) => runHost(args, { session: false }),
     })
+  }
+  if (command === "handoff") {
+    return handoffCommand(rest, {
+      stateHome,
+      company: process.env.GHOST_COMPANY,
+      log: (line) => console.log(line),
+      error: (line) => console.error(line),
+      async call(method, params) {
+        const paths = controlPaths()
+        const client = paths && (await connect(paths.control).catch(() => null))
+        if (!client) return { ok: false, error: { message: "no ghost is running here; start `ghost` (or `ghost serve`) first" } }
+        try {
+          return await client.call(method, params)
+        } finally {
+          client.close()
+        }
+      },
+    }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
   if (command === "import" || command === "export" || command === "bundles") {
     return transfer(command, rest, {
