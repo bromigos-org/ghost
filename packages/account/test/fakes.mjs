@@ -28,6 +28,48 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
       const sub = accounts[(req.headers.authorization ?? "").replace(/^Bearer /, "")]
       requests.push({ url: req.url, sub })
       if (!sub) return reply(401, { error: { code: "unauthorized", message: "unauthorized" } })
+      const notFound = () => reply(404, { error: { code: "not_found", message: "not found" } })
+      const tenant = /^\/v1\/t\/([a-z0-9-]+)\//.exec(req.url)?.[1]
+      if (tenant && !(members[tenant] ?? []).includes(sub)) return notFound()
+      const idOf = (anchor) => `ses_${anchor}`
+      const byId = (id) => [...sessions.entries()].find(([anchor]) => idOf(anchor) === id)
+      // Your own session's transcript (own/transcript): a ghost: anchor this account opened; read back by it alone.
+      if (req.method === "POST" && req.url === `/v1/t/${tenant}/own/transcript`) {
+        const { anchor, run, lines, ...rest } = JSON.parse(body)
+        assert.deepEqual(rest, {})
+        assert.match(anchor, ANCHOR_RE)
+        assert.match(run, /^[0-9]{1,15}\.[0-9]{1,4}$/)
+        assert.ok(lines.length >= 1 && lines.length <= 200 && Buffer.byteLength(body) <= 72 * 1024)
+        const kept = sessions.get(anchor)
+        if (!kept || kept.opened_by !== sub) return notFound()
+        kept.lines ??= []
+        let added = 0
+        let duplicate = 0
+        for (const line of lines) {
+          assert.ok(["note", "say", "run", "output", "edit", "read", "tool", "system"].includes(line.kind))
+          assert.ok(line.text.length <= 8000)
+          assert.match(line.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/)
+          if (kept.lines.some((have) => have.key === `${run}/${line.k}`)) {
+            duplicate++
+            continue
+          }
+          kept.lines.push({ key: `${run}/${line.k}`, n: kept.lines.length + 1, at: line.at, kind: line.kind, text: line.text })
+          added++
+        }
+        return reply(200, { schema: 1, status: "kept", kept: added, duplicate, last_n: kept.lines.length })
+      }
+      if (req.method === "GET" && req.url.startsWith(`/v1/t/${tenant}/sessions?`)) {
+        const rows = [...sessions.entries()].filter(([, kept]) => kept.company === tenant).map(([anchor, kept], i) => ({ session_id: idOf(anchor), short_id: `GS-${100 + i}`, title: kept.title ?? "Interactive session", snapshot: { lane: kept.events.findLast((event) => event.type === "state.changed")?.payload.lane ?? null }, updated_at: "2026-12-16T20:00:00Z", engine: "ghost", kind: "interactive" }))
+        return reply(200, { schema: 1, sessions: rows })
+      }
+      const reading = /^\/v1\/t\/[a-z0-9-]+\/sessions\/([^/?]+)\/transcript\?after=(\d+)&limit=(\d+)$/.exec(req.url)
+      if (req.method === "GET" && reading) {
+        const found = byId(decodeURIComponent(reading[1]))
+        if (!found || found[1].opened_by !== sub) return notFound()
+        const all = found[1].lines ?? []
+        const page = all.filter((line) => line.n > Number(reading[2])).slice(0, Number(reading[3]))
+        return reply(200, { schema: 1, lines: page.map(({ key, ...line }) => line), next: page.length && page.at(-1).n < all.length ? page.at(-1).n : null, state: { lines: all.length } })
+      }
       const match = /^\/v1\/t\/([a-z0-9-]+)\/own\/append$/.exec(req.url)
       if (req.method !== "POST" || !match) return reply(404, { error: { code: "not_found", message: "not found" } })
       if (!(members[match[1]] ?? []).includes(sub)) return reply(404, { error: { code: "not_found", message: "not found" } })

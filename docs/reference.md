@@ -327,6 +327,34 @@ Code and Codex sessions ghost mirrors (their own hooks register those). The log 
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
 
+### Continue a session on another of your computers
+
+Your ghost session from one computer carries on on another (your desktop's, on your laptop), through your
+account and the session store, with no files copied. Where it runs, turn on its words too:
+
+```
+{ "account": { "store": "https://sessions.example.org", "transcripts": true } }
+```
+
+Then what you typed and what ghost answered go up with each pass as well, scrubbed of secret shapes (and
+scrubbed again by the store), as your own session's transcript: only your own account reads it back, not
+the company's other people, not even an owner. On the other computer, signed in to the same account
+(`ghost login`), in the folder to work in:
+
+```
+ghost continue --company acme          # your ghost sessions in the store: GS-n, state, last change
+ghost continue GS-101 --company acme   # that one, as a session here with its history, in ASK mode
+ghost . --session ses_…                # open it (the line before prints the command); or steer it over
+                                       # the control socket while ghost runs: ghost ctl steer '{…}'
+```
+
+It is a session of this computer from then on: it shows and steers like any other, and with
+`transcripts` on here too it goes up again for the next computer. Continuing the same one again answers
+with the session made the first time; `--again` makes it anew with the newest words. Tool calls are left
+out of the history (the words only), and a session keeps at most 8 MB of words in the store. The store
+needs own transcripts (the agents repository's docs/sessions.md, "Your own sessions' transcripts"); one
+without them answers that it keeps none.
+
 ## Your company's Dossiers
 
 Signed in (above), ghost reads and writes your company's Dossiers: the pages BRODEC shows on the company's

@@ -15,6 +15,11 @@
 // "shareTitles": true, and nothing else of what was said or done ever does. The store puts your account on
 // every event (the token's), and the first account to open a session owns it.
 //
+// With "transcripts": true (off by default), each session's words go up too, so you can continue it on another
+// of your computers (continue.js): what you typed (`note`) and what ghost answered (`say`), as the store's
+// transcript lines for your own session (POST <store>/v1/t/<company>/own/transcript, ghosts:send), which only
+// your own account reads back. Scrubbed of secret shapes here and again by the store.
+//
 // A session's company is the one its folder belongs to (ghost.json "companyFolders", GHOST_COMPANY, then
 // "company"); a "personal" session goes nowhere.
 
@@ -22,7 +27,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { readJsonl } from "../../session/src/index.js"
+import { readJsonl, redact } from "../../session/src/index.js"
 import { companyResolver, PERSONAL } from "../../transfer/src/mirror.js"
 
 export const ENGINE = "ghost"
@@ -113,6 +118,76 @@ export function storeEvents(events, { started, machine, shareTitles = false }) {
   return out
 }
 
+// The store's anchor for one of ghost's sessions on this computer.
+export const anchorOf = (session, machine) => `${ENGINE}:${machine}/${sessionUuid(session)}`
+
+// The store's transcript: a line at most 8,000 characters (longer keeps its head and tail), 200 lines and
+// 64 KB a batch. One run per ghost session: its lines are keyed by the log's seq.
+export const TRANSCRIPT = { run: "1.1", maxText: 8000, maxLines: 200, maxBytes: 60 * 1024 }
+const atOf = (at) => {
+  const time = new Date(at)
+  return Number.isNaN(time.getTime()) ? null : time.toISOString()
+}
+const clip = (text, most = TRANSCRIPT.maxText) => {
+  if (text.length <= most) return { text }
+  const cut = text.length - most + 40
+  const head = Math.floor((most - 40) * 0.6)
+  return { text: `${text.slice(0, head)}\n… ${cut} characters cut …\n${text.slice(text.length - (most - 40 - head))}`, cut }
+}
+
+// The transcript lines for one session's log events: what the person (or a remote client) typed, as `note`,
+// and what ghost answered, as `say`; secret shapes masked (redact, the same as the log's own).
+export function transcriptLines(events) {
+  const out = []
+  for (const event of events) {
+    const kind = event.type === "message.user" ? "note" : event.type === "message.assistant" ? "say" : null
+    const text = typeof event.data?.text === "string" ? redact(event.data.text, 1_000_000) : ""
+    const at = atOf(event.at)
+    if (!kind || !text.trim() || !at || !Number.isInteger(event.seq)) continue
+    out.push({ k: event.seq, at, kind, ...clip(text) })
+  }
+  return out
+}
+
+// One POST of transcript lines: the store's answer, or a SyncError.
+export async function sendTranscript({ store, company, token, anchor, lines, fetchImpl = fetch, timeoutMs = 20_000 }) {
+  let answer
+  try {
+    answer = await fetchImpl(`${store}/v1/t/${encodeURIComponent(company)}/own/transcript`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ anchor, run: TRANSCRIPT.run, lines }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (error) {
+    throw new SyncError("unreachable", `the session store at ${new URL(store).host} did not answer (${error.cause?.code ?? error.name})`)
+  }
+  const body = await answer.json().catch(() => ({}))
+  if (answer.status === 401) throw new SyncError("signed_out", "the store did not take your sign-in: sign in to your Bromigos account again")
+  if (answer.status === 404) throw new SyncError("no_transcripts", "the store keeps no transcript for this session (a store without own transcripts, or one not registered yet)")
+  if (!answer.ok) throw new SyncError("refused", `the store refused the transcript (${answer.status}${body?.error?.code ? `, ${body.error.code}` : ""})`)
+  return body
+}
+
+// Transcript lines in batches the store takes.
+export function lineBatches(lines) {
+  const out = []
+  let batch = []
+  let bytes = 0
+  for (const line of lines) {
+    const size = Buffer.byteLength(JSON.stringify(line))
+    if (batch.length && (batch.length >= TRANSCRIPT.maxLines || bytes + size > TRANSCRIPT.maxBytes)) {
+      out.push(batch)
+      batch = []
+      bytes = 0
+    }
+    batch.push(line)
+    bytes += size
+  }
+  if (batch.length) out.push(batch)
+  return out
+}
+
 // Batches the store takes: at most MAX_BATCH events and MAX_BATCH_BYTES each.
 export function batches(events) {
   const out = []
@@ -176,8 +251,8 @@ export async function sendBatch({ store, company, token, events, fetchImpl = fet
 // One pass over the events folder. Answers { sent, sessions, refused: [{ session, reason }], skipped, error }.
 // `token()` answers the access token to send (or null: nothing is sent). The cursor file keeps, per session,
 // the log's size and the last seq sent (by the log's file name), so an unchanged session costs one stat.
-export async function syncOnce({ eventsDir, cursorFile, store, token, machine, companyOf = companyResolver(), shareTitles = false, fetchImpl = fetch }) {
-  const result = { sent: 0, sessions: 0, refused: [], skipped: 0, error: null }
+export async function syncOnce({ eventsDir, cursorFile, store, token, machine, companyOf = companyResolver(), shareTitles = false, transcripts = false, fetchImpl = fetch }) {
+  const result = { sent: 0, sessions: 0, refused: [], skipped: 0, error: null, ...(transcripts ? { lines: 0 } : {}) }
   const bearer = await token()
   if (!store || !bearer) return { ...result, error: bearer ? null : "signed_out" }
   let names
@@ -198,7 +273,9 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
       continue
     }
     const kept = cursor.sessions[name]
-    if (kept && (kept.size === size || kept.done)) continue
+    // Words not sent yet (transcripts turned on later, or the store took none): due again once the log grows.
+    const linesDue = transcripts && kept && !kept.done && (kept.lines ?? 0) < (kept.seq ?? 0) && kept.linesTried !== size
+    if (kept && (kept.size === size || kept.done) && !linesDue) continue
     const events = readJsonl(file)
     const started = events.find((event) => event.type === "session.started")
     if (!started) continue
@@ -217,8 +294,9 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
     const fresh = events.filter((event) => event.seq > entry.seq)
     const upTo = events.reduce((max, event) => Math.max(max, event.seq ?? 0), entry.seq)
     const out = storeEvents(fresh, { started, machine, shareTitles })
+    const lines = transcripts ? transcriptLines(events.filter((event) => event.seq > (entry.lines ?? 0))) : []
     if (!work.has(company)) work.set(company, [])
-    work.get(company).push({ name, session, out, upTo, size })
+    work.get(company).push({ name, session, out, upTo, size, lines })
   }
   try {
     for (const [company, sessions] of work) {
@@ -233,6 +311,20 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
             if (receipts.some((receipt) => receipt?.reason === "anchor_not_yours")) cursor.sessions[item.name].done = "not_yours"
           }
           Object.assign(cursor.sessions[item.name], { seq: item.upTo, size: item.size, company })
+          // Its words after its registration, so the store knows the session is this account's.
+          if (transcripts && !cursor.sessions[item.name].done) {
+            try {
+              for (const batch of lineBatches(item.lines)) {
+                const answer = await sendTranscript({ store, company, token: bearer, anchor: anchorOf(item.session, machine), lines: batch, fetchImpl })
+                result.lines += answer?.kept ?? 0
+              }
+              cursor.sessions[item.name].lines = item.upTo
+            } catch (error) {
+              if (!(error instanceof SyncError) || !["no_transcripts", "refused"].includes(error.code)) throw error
+              cursor.sessions[item.name].linesTried = item.size
+              result.transcripts ??= error.message
+            }
+          }
           result.sessions++
         }
       } catch (error) {
