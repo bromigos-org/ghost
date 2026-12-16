@@ -42,6 +42,8 @@
 //                                       session there reads, from every tool, each skill checked
 //   ghost skills [check|add|pack] ...   your skills: list and check them, add one (a folder or a zip) to
 //                                       ~/.agents/skills, pack one as a zip for Claude or ChatGPT (docs/context.md)
+//   ghost skills [lock|sync] ...        public skills pinned by commit and digest, licence-checked and scanned,
+//                                       then installed from a lock file (docs/context.md)
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
 //                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
 //                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`

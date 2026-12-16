@@ -89,7 +89,8 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 - 🧳 **Your instructions and skills come with you.** AGENTS.md and CLAUDE.md, your own instructions file,
   and the Agent Skills you keep for Claude Code, Codex, Copilot, Cursor or Gemini CLI are read as they are.
   `ghost context` shows what a session gets; `ghost skills add` and `ghost skills pack` move a skill in and
-  out as a folder or a zip ([docs/context.md](docs/context.md)).
+  out as a folder or a zip; `ghost skills lock` and `ghost skills sync` install public skills pinned by commit,
+  each only while its files, licence and safety scan still match ([docs/context.md](docs/context.md)).
 - 🎫 **Tickets from the session.** With a ticket service you connect (off by default), the Lead files work
   it finds for later as a ticket in your company's tracker, written for the person who decides, and says
   which company and project it went to. `ghost ticket "<title>"` files one yourself ([docs/tickets.md](docs/tickets.md)).

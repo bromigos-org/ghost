@@ -74,7 +74,9 @@ export function writeZip(files) {
 
 // The files of a zip: [{ name, data }], folders left out. Refuses what could write outside the folder it is
 // unpacked in (absolute names, "..", backslashes), and archives over MAX_ENTRIES files or MAX_BYTES unpacked.
-export function readZip(buffer) {
+// With `keep`, only the files whose names it accepts are unpacked, and the limits count those alone: one
+// skill's folder out of a whole repository's archive.
+export function readZip(buffer, { keep } = {}) {
   const bytes = Buffer.from(buffer)
   let end = -1
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 22 - 65535); at--) {
@@ -85,7 +87,7 @@ export function readZip(buffer) {
   }
   if (end < 0) throw new Error("not a zip file")
   const count = bytes.readUInt16LE(end + 10)
-  if (count > MAX_ENTRIES) throw new Error(`the zip has ${count} files; at most ${MAX_ENTRIES}`)
+  if (!keep && count > MAX_ENTRIES) throw new Error(`the zip has ${count} files; at most ${MAX_ENTRIES}`)
   let at = bytes.readUInt32LE(end + 16)
   const files = []
   let total = 0
@@ -106,6 +108,8 @@ export function readZip(buffer) {
     if (flags & 1) throw new Error(`${name} is encrypted`)
     if (name.startsWith("/") || name.includes("\\") || /^[A-Za-z]:/.test(name) || name.split("/").includes("..")) throw new Error(`the zip names a file outside its folder: ${name.slice(0, 80)}`)
     if (name.startsWith("__MACOSX/") || name.split("/").at(-1) === ".DS_Store") continue
+    if (keep && !keep(name)) continue
+    if (keep && files.length >= MAX_ENTRIES) throw new Error(`more than ${MAX_ENTRIES} files to unpack`)
     total += rawSize
     if (total > MAX_BYTES) throw new Error(`the zip unpacks to more than ${MAX_BYTES >> 20} MiB`)
     if (bytes.readUInt32LE(offset) !== LOCAL) throw new Error(`the zip's entry for ${name} is damaged`)
