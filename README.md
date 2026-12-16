@@ -94,7 +94,8 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
   it finds for later as a ticket in your company's tracker, written for the person who decides, and says
   which company and project it went to. `ghost ticket "<title>"` files one yourself ([docs/tickets.md](docs/tickets.md)).
 - 🔌 **Scriptable.** A local control socket lists sessions, follows their events, steers them and answers
-  their questions.
+  their questions. `ghost serve` keeps one running with no screen, for programs that start sessions
+  themselves ([docs/control-socket.md](docs/control-socket.md)).
 - 🔓 **Open, on an unmodified OpenCode.** MIT or Apache-2.0. ghost uses only OpenCode's documented plugin
   API, so OpenCode's own updates keep working.
 

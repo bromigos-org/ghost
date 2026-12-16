@@ -25,6 +25,24 @@ Code: [`packages/control`](../packages/control) (protocol, socket, permission mo
 - Try it: `ghost ctl hello`, `ghost ctl sessions.list`,
   `ghost ctl events.follow '{"session":"ses_...","after":0}'`.
 
+## A host with no screen: `ghost serve`
+
+A program that starts and steers sessions by itself (a machine agent, a login service, a script) needs a ghost
+that keeps running without a terminal. `ghost serve` is that: OpenCode's own server with ghost's jobs loaded,
+started in the folder you run it from. As soon as the server listens, ghost opens that folder in it, so the
+control socket is up at once, and every session started over it (`session.start`) runs there until it ends,
+along with the jobs it hands work to. A session started with `ghost run` ends when its first reply does, and
+takes any job it handed work to with it; start long work in a `ghost serve` instead.
+
+```sh
+cd ~/work && ghost serve &          # or as a login service: ExecStart=/usr/bin/ghost serve
+ghost ctl hello
+ghost ctl session.start '{"folder":"'"$PWD"'/app","job":"builder","mode":"auto","text":"..."}'
+```
+
+ghost picks the server's password (`OPENCODE_SERVER_PASSWORD`, unless you set it) and never prints it; a
+signal that stops ghost stops the server too. `--port` and OpenCode's other `serve` flags pass through.
+
 ## Methods
 
 | Method | Params | Result |
