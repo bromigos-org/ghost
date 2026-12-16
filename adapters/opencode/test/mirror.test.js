@@ -89,3 +89,64 @@ test("the newest mirrored sessions are imported into OpenCode's list with their 
   assert.equal(mirror.get(codexRef).native.dismissed, true)
   assert.equal(oc.sessions.has(id), false)
 })
+
+// A continued session OpenCode has run nothing in yet (the native import) is one the control socket answers
+// for at once: its id from sessions.continue opens with events.read and events.follow, and steer and diff
+// reach it, its stream starting with session.started.
+test("a mirrored session continued in ghost can be read, followed, steered and diffed over the control socket at once", async () => {
+  const { createControl } = await import("../../../packages/control/src/index.js")
+  const { createOpenCodeEngine } = await import("../lib/engine.js")
+  const { createTranslator } = await import("../lib/translate.js")
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-continue-"))
+  const work = path.join(home, "work")
+  fs.mkdirSync(work, { recursive: true })
+  sessionHome(home, { claude: 1, codex: 0, cwdOf: () => work })
+  const events = path.join(home, "state", "ghost-shift", "sessions")
+  const log = createEventLog({ sinks: [jsonlSink(events)] })
+  const mirror = startMirror({ options: { events }, log, env: {}, home })
+  await mirror.sync()
+  const oc = fakeOpenCode()
+  await materialize({ mirror, engine: oc.engine, importer: oc.importer })
+  const ref = mirror.list()[0].ref
+  const native = nativeSessionId(ref)
+  assert.ok(oc.sessions.has(native), "imported into OpenCode's list")
+
+  const translator = createTranslator({ log, sessionInfo: async (id) => oc.sessions.get(id) ?? null })
+  const prompts = []
+  const ctx = {
+    app: { version: "2.4.5" },
+    session: {
+      get: async ({ sessionID }) => oc.sessions.get(sessionID) ?? null,
+      prompt: async (input) => void prompts.push(input),
+    },
+    vcs: { diff: async () => ({ data: [] }) },
+  }
+  const hub = { translator, provider: "lab", tool: "delegate", ctx: () => ctx, ctxFor: () => ctx, live: () => new Map(), ownedElsewhere: async () => false }
+  hub.applySteer = async (steer) => {
+    await log.emit(steer.session, "steer.received", { steer }, { actor: "remote" })
+    await ctx.session.prompt({ sessionID: steer.session, text: steer.text })
+  }
+  const control = createControl({ engine: createOpenCodeEngine({ hub }), eventsDir: events, version: "t", mirror })
+  const call = async (method, params) => control.handle({ id: 1, method, params })
+
+  const opened = await call("sessions.continue", { session: ref })
+  assert.equal(opened.ok, true)
+  assert.deepEqual([opened.result.session, opened.result.native], [native, true])
+  const read = await call("events.read", { session: native })
+  assert.equal(read.ok, true, JSON.stringify(read.error))
+  assert.equal(read.result.events[0].type, "session.started")
+  assert.equal(read.result.events[0].data.folder, work)
+  const listed = (await call("sessions.list")).result.sessions.find((row) => row.session === native)
+  assert.equal(listed?.continues?.ref, ref, "listed, linked to its source")
+  const controller = new AbortController()
+  const followed = await control.handle({ id: 2, method: "events.follow", params: { session: native } }, { signal: controller.signal })
+  controller.abort()
+  assert.equal(followed.ok, true)
+
+  const steered = await call("steer", { session: native, kind: "message", text: "carry on" })
+  assert.equal(steered.ok, true)
+  assert.deepEqual(prompts, [{ sessionID: native, text: "carry on" }])
+  assert.deepEqual(readEvents(events, native).events.map((event) => event.type), ["session.started", "steer.received"], "one session.started, before the steer")
+  assert.equal((await call("diff", { session: native })).ok, true)
+  fs.rmSync(home, { recursive: true, force: true })
+})
