@@ -209,6 +209,36 @@ starts it, with the findings in the reviewers' brief to confirm or dismiss. Each
 folder's git remote and your company map name, asked once per folder when that could be several. Only the
 Lead (and Triage) may use it. [tickets.md](tickets.md) has the map, the shape and the service's protocol.
 
+## Long waits: background shells and monitors
+
+A CI run, a long build or a merge queue should not hold a session's turn. Two ways, for any job whose shell
+runs commands:
+
+- **A background shell.** OpenCode's own shell tool takes `background: true` (and a command still running at
+  its time-out moves to the background by itself). The call returns at once; when the command ends, its
+  output wakes the session, even after its turn ended. `ghost run` waits for it before it exits. The record
+  has `shell.started` and `shell.ended`, and a test or build run counts for claim checks at its end.
+- **A monitor.** The `monitor` tool runs a command in the background in the session's folder, and every line
+  it prints wakes the session with that line (lines close together come as one message); its end wakes it
+  once more. For one notice, a command that ends when the condition holds:
+  `until gh pr checks 47 --required | grep -qv pending; do sleep 120; done; gh pr checks 47`. For an event
+  stream, one that prints a filtered line per event and ends when done. `list` and `stop` manage them. A
+  monitor runs for 30 minutes unless `timeoutMinutes` says otherwise (at most a day), and one that wakes its
+  session more than 20 times a minute is stopped. It lives as long as the ghost that started it (the TUI or
+  `ghost serve`); `ghost run` does not wait for a monitor, so use a background shell there.
+
+Either is a shell command of the session: its rules decide it. A job whose shell only searches (the Lead,
+by default) has neither; a hard deny (`git push`, `gh pr merge`, …) is refused; in ASK mode the person is
+asked first. The jobs are told to use them and not to sleep or poll.
+
+The Lead only searches by default. For a Lead that runs the long waits itself, as a coordinator does, give it
+a full shell in ghost.json (the hard denies still apply; only the shell can be changed, and a read-only job's
+only narrowed):
+
+```json
+{ "jobs": { "lead": { "shell": "full" } }, "monitor": { "timeoutMinutes": 30, "maxPerSession": 8 } }
+```
+
 ## Your Claude Code and Codex sessions
 
 ghost finds your Claude Code and Codex sessions by itself and keeps them current. There is no import step:

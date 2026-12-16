@@ -16,8 +16,9 @@ export function isHardDeny(command) {
 }
 
 // mcp: { "<server>": ["<read-only tool>", ...] } from ghost.json (packages/mcp readOnlyToolsOf).
+// `policyName` is a policy's name, or a policy itself (packages/jobs policyOf: a job's with ghost.json's "jobs").
 export function permissionRules(policyName, { delegateTool = "delegate", mcp = {} } = {}) {
-  const policy = POLICIES[policyName]
+  const policy = typeof policyName === "object" && policyName ? policyName : POLICIES[policyName]
   if (!policy) throw new Error(`unknown policy ${policyName}`)
   const rule = (action, resource, effect) => ({ action, resource, effect })
   const rules = [rule("*", "*", "allow")]
@@ -33,6 +34,8 @@ export function permissionRules(policyName, { delegateTool = "delegate", mcp = {
     for (const command of SEARCH_COMMANDS) rules.push(rule("shell", command, "allow"))
   }
   for (const command of NEVER) rules.push(rule("shell", command, "deny"))
+  // A monitor runs a shell command of its own: only for a job whose shell runs commands.
+  if (policy.shell !== "run" && policy.shell !== "full") rules.push(rule("monitor", "*", "deny"))
 
   if (!policy.web) rules.push(rule("webfetch", "*", "deny"), rule("websearch", "*", "deny"))
 
@@ -78,8 +81,19 @@ export function askRules(rules) {
 // job that may run shell commands at all (a read-only job's are still denied). Session rules come after
 // the agent's (last match wins), so these go last.
 export function hardDenyAskRules(policyName) {
-  if (POLICIES[policyName]?.shell !== "full") return []
+  const policy = typeof policyName === "object" && policyName ? policyName : POLICIES[policyName]
+  if (policy?.shell !== "full") return []
   return HARD_DENIES.map((resource) => ({ action: "shell", resource, effect: "ask" }))
+}
+
+// What OpenCode would decide for one action on one resource under these rules: the last matching rule wins,
+// and a `*` at the end of a pattern matches the rest (as for the hard denies). "allow", "ask" or "deny".
+export function effectOf(rules, action, resource) {
+  const line = String(resource ?? "").trim().replace(/\s+/g, " ")
+  const fits = (pattern, value) => pattern === "*" || (pattern.endsWith("*") ? value.startsWith(pattern.slice(0, -1)) : value === pattern)
+  let effect = "ask"
+  for (const rule of rules) if (fits(rule.action, action) && fits(rule.resource, line)) effect = rule.effect
+  return effect
 }
 
 // The call-time check behind the rules, for OpenCode's permission "evaluate" hook: a read-only job's call to

@@ -12,6 +12,9 @@ import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
+import { createMonitors } from "./monitor.js"
+import { permissionRules } from "./permissions.js"
+import { fromAgentId, policyOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
@@ -45,6 +48,7 @@ function createHub(options, { applySteer, tool, forget }) {
     provider,
     servers,
     tool,
+    jobs: options.jobs ?? {},
     // Called when a named server goes down or answers again, so each instance can re-pick its agents' models.
     onServers(listener) {
       serverListeners.add(listener)
@@ -88,6 +92,20 @@ function createHub(options, { applySteer, tool, forget }) {
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
   const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
+
+  // Monitors: shell commands left running whose output wakes their session (lib/monitor.js). The command is
+  // decided by the rules the session runs under: its job's (with ghost.json's "jobs") and its own.
+  hub.monitors = createMonitors({
+    ctx: hub.ctx,
+    log,
+    rulesFor: (session, agent) => {
+      const job = fromAgentId(String(agent ?? ""))?.job
+      const own = hub.translator.rules.get(session) ?? []
+      if (!job) return own
+      return [...permissionRules(policyOf(job, options.jobs), { delegateTool: tool, mcp: options.mcpReadOnly ?? {} }), ...own]
+    },
+    options: options.monitor ?? {},
+  })
 
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
@@ -212,6 +230,7 @@ function createHub(options, { applySteer, tool, forget }) {
       if (index === 0) subscribe()
       if (instances.length === 0) {
         subscription?.abort()
+        hub.monitors.stopAll()
         offTasks()
         offReviews()
         hub.fallover?.close()

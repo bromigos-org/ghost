@@ -59,7 +59,7 @@
 // Your models: $XDG_CONFIG_HOME/ghost-shift/ghost.json says which of your models plays each job role, and
 // may set the plugin's other options: { "models": { "local": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
 // "fallover": {...}, "guard": {...}, "delegation": { "maxChildren": 3, "worktrees": true }, "tasks": { "claimMs": 600000 },
-// "review": { "lightMaxLines": 150 } }.
+// "review": { "lightMaxLines": 150 }, "jobs": { "lead": { "shell": "full" } }, "monitor": { "timeoutMinutes": 30 } }.
 // `ghost doctor --models` shows the roles and what each job runs on.
 //
 // Isolation: ghost keeps its own OpenCode settings and session database under $XDG_DATA_HOME/ghost-shift,
@@ -106,7 +106,7 @@ import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
-import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { hostArgs, serveHost } from "./serve.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
@@ -232,6 +232,11 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  const jobProblems = validateJobOverrides(config.jobs)
+  if (jobProblems.length) throw new Error(`${file}: ${jobProblems.join("; ")}`)
+  const monitor = config.monitor ?? {}
+  if (typeof monitor !== "object" || Array.isArray(monitor) || Object.entries(monitor).some(([key, value]) => !["batchMs", "timeoutMinutes", "maxPerSession", "maxWakesPerMinute"].includes(key) || !whole(value)))
+    throw new Error(`${file}: "monitor" is { "timeoutMinutes": 30, "maxPerSession": 8, "maxWakesPerMinute": 20, "batchMs": 2000 }`)
   accountConfig(config, { where: file, env: {} })
   const mcpProblems = validateMcp(config.mcp)
   if (mcpProblems.length) throw new Error(`${file}: ${mcpProblems.join("; ")}`)
@@ -278,7 +283,7 @@ function contextHomes() {
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
 function baseSettings(user, extra) {
-  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror"].filter((key) => key in user).map((key) => [key, user[key]]))
+  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror", "jobs", "monitor"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
   const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)

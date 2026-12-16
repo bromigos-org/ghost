@@ -38,6 +38,9 @@ export const TOOLS = {
   tasks: { readOnly: true, destructive: false, parallelSafe: true },
   // Filing a ticket: an outside record, never two at once (the service dedupes on one request at a time).
   ticket: { readOnly: false, destructive: false, parallelSafe: false },
+  // A command left running that wakes the session with what it prints (adapters/opencode/lib/monitor.js):
+  // a shell command, so only for a job whose shell runs commands.
+  monitor: { readOnly: false, destructive: true, parallelSafe: true },
 }
 
 // Shell commands that only read: what a job with `shell: "search"` may run.
@@ -85,7 +88,7 @@ export function validateTools(tools = TOOLS) {
 export function actionsFor(policy, tools = TOOLS) {
   return Object.keys(tools).filter((action) => {
     if (action === "edit") return policy.files !== "none"
-    if (action === "shell") return policy.shell === "run" || policy.shell === "full"
+    if (action === "shell" || action === "monitor") return policy.shell === "run" || policy.shell === "full"
     if (action === "webfetch" || action === "websearch") return policy.web
     if (action === "delegate") return policy.delegate
     if (action === "ticket") return policy.tickets

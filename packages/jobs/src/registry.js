@@ -247,6 +247,43 @@ export function getJob(id) {
   return JOBS.find((entry) => entry.id === id)
 }
 
+// How far a job's shell reaches, least first: none, search commands only, commands with effects, everything.
+export const SHELLS = ["none", "search", "run", "full"]
+
+// A job's policy with ghost.json's "jobs" overrides: { "<job>": { "shell": "none" | "search" | "run" | "full" } }.
+// Only the shell can be changed, and a read-only job's only narrowed (it stays read-only). The coordinator's
+// Lead, for one, runs the long waits itself: { "jobs": { "lead": { "shell": "full" } } }.
+export function policyOf(jobId, overrides = {}) {
+  const entry = getJob(jobId)
+  if (!entry) throw new Error(`unknown job: ${jobId}`)
+  const base = POLICIES[entry.policy]
+  const shell = overrides?.[jobId]?.shell
+  if (!shell || shell === base.shell) return base
+  return { ...base, shell }
+}
+
+// Problems with ghost.json's "jobs" ([] when sound).
+export function validateJobOverrides(jobs) {
+  if (jobs === undefined) return []
+  if (!jobs || typeof jobs !== "object" || Array.isArray(jobs)) return ['"jobs" maps a job to its changes, e.g. { "lead": { "shell": "full" } }']
+  const problems = []
+  for (const [id, change] of Object.entries(jobs)) {
+    const entry = getJob(id)
+    if (!entry) {
+      problems.push(`"jobs.${id}": no such job (${JOB_IDS.join(", ")})`)
+      continue
+    }
+    if (!change || typeof change !== "object" || Array.isArray(change) || Object.keys(change).some((key) => key !== "shell")) {
+      problems.push(`"jobs.${id}" is { "shell": "none" | "search" | "run" | "full" }`)
+      continue
+    }
+    if (change.shell === undefined) continue
+    if (!SHELLS.includes(change.shell)) problems.push(`"jobs.${id}.shell" is one of ${SHELLS.join(", ")}`)
+    else if (POLICIES[entry.policy].readOnly && SHELLS.indexOf(change.shell) > SHELLS.indexOf("search")) problems.push(`"jobs.${id}.shell": the ${entry.name} is read-only, so its shell can only be narrowed (none or search)`)
+  }
+  return problems
+}
+
 // The chain a job runs on for one call: a Builder lane, or a Reviewer chosen against the writer's family.
 export function chainFor(id, { lane, writerFamily } = {}) {
   const entry = getJob(id)
