@@ -1,8 +1,14 @@
 # Loop guard benchmark protocol
 
 The upstream harness is `bromigos-org/ghost`. Its [runner](../bench/run.mjs) produces one row per
-run, and its [reporter](../bench/report.mjs) compares the arms. The implementation and benchmark run
-were already tracked in [ghost#26](https://github.com/bromigos-org/ghost/issues/26).
+run, and its [reporter](../bench/report.mjs) compares the arms. Both parts were filed in
+[ghost#26](https://github.com/bromigos-org/ghost/issues/26):
+
+- **Implementation.** The stop-at-first arm landed in [PR #30](https://github.com/bromigos-org/ghost/pull/30)
+  (`0c400cf`), whose commit message marks it as part of #26.
+- **Benchmark run.** The b2 run and its runner fix are documented in
+  [PR #32](https://github.com/bromigos-org/ghost/pull/32) (`169925c`), also marked as part of #26.
+  The completed run is summarized in [PR #39](https://github.com/bromigos-org/ghost/pull/39) (`8ce1e93`).
 
 ## Run the matched cases
 
@@ -42,3 +48,16 @@ Assemble one row per case and arm into `rows.jsonl`, then run `node bench/report
 
 Use the report's `lost` lists to see which scored cases passed in another arm and failed in
 `stop_first`.
+
+## Recorded b2 result
+
+The December 2026 loop guard benchmark report records b2 on the frozen b1 case set.
+
+| Arm | Cases run | Passed / scored | Total tokens |
+| --- | ---: | ---: | ---: |
+| `baseline` | 30 | 6 / 17 | 2,281,588 |
+| `guard` | 30 | 4 / 17 | 2,118,782 |
+| `stop_first` | 30 | 6 / 17 | 1,650,525 |
+
+`stop_first` retained every pass from either comparison arm. It used 27.7% fewer tokens than
+`baseline` and 22.1% fewer than `guard`, matching the result summarized in PR #39.
