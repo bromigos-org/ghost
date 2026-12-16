@@ -58,6 +58,8 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 | `question.reply` | `session`, `request_id`, `answers` (`{<key>: "label"}` or a list where `multiple`), or `cancel: true` | `answered` or `cancelled` |
 | `diff` | `session` | `folder`, `diff` (the working tree's diff, redacted) |
 | `attach.info` | `session` | `pid`, `folder`, `herdr` (pane, tab, workspace when ghost runs in a Herdr pane), `command` (open the session in a terminal) |
+| `session.handoff` | `session`, `company` (lower-case letters, digits, hyphens), `again` | HAND TO GHOSTS ([below](#handing-a-session-to-the-fleet)): `handoff` (the signed content to send), `id`, `fingerprint` (this machine's key), `bundle`, `stopped`; a session handed off before gives the same hand-off again with `again: true` (and `ref`, `url` once linked), unless `again` is asked |
+| `handoff.link` | `session`, `handoff` (its id), `ref` (the ticket, `ACME-12`), `url` (https) | `linked`: the session's row shows the ticket |
 
 **Modes.** `ask`: every file edit and shell command the job could run waits for an answer, and nothing the
 job's own rules deny becomes askable. `auto`: the job runs within its own rules without asking; the
@@ -146,7 +148,8 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `diff.changed` | `call`, `files` |
 | `check.finished` | `call`, `kind` (`test`, `build`, `lint`), `command`, `ok`, `exit_code` |
 | `ticket.filed` | `{ result, company, project, ref, url, title, ready, why }`: the Lead's `ticket` tool sent a ticket to the ticket service ([tickets.md](tickets.md)); `result` is `created`, `present`, `refused` or `failed` |
-| `job.delegated`, `model.picked`, `steer.received`, `note`, `handoff.made` | as in v0; `handoff.made` is written when a session is handed to another tool; `job.delegated` names the job's `worktree` and `branch` when it has its own |
+| `job.delegated`, `model.picked`, `steer.received`, `note`, `handoff.made` | as in v0; `handoff.made` is written when a session is handed to another tool; handed to the company's fleet it is `{ to: "fleet", company, handoff, bundle, fingerprint }`, followed by `state.changed` `{ state: "done", why: "handed_off" }`; `job.delegated` names the job's `worktree` and `branch` when it has its own |
+| `handoff.linked` | `{ handoff, ref, url }`: the ticket the company's lead filed for that hand-off. The session's row in `sessions.list` has `handed_off` and `handoff: { id, to, company, bundle, ref, url }` |
 | `job.queued` | `{ job, lane, model, place, running, max }`: a delegate call past the cap (`delegation.maxChildren`); the job starts when one of the caller's running jobs ends |
 | `task.added`, `task.claimed`, `task.released`, `task.done` | `{ task, title, session, job }` (`by` on `task.added`), on the goal's (the Lead's) stream: the shared task list ([reference](reference.md)); `task.claimed` has `until`, when the claim runs out unless the job keeps working; `task.released` has `why` (`released`, `expired`); `task.done` has `note`. The session's row in `sessions.list` folds them into `tasks`: `[{ id, title, state, holder: { session, job }, until }]` |
 | `job.returned` | `{ child, outcome, worktree, branch }`: a job in a worktree of its own ended, and ghost sent its answer to the caller |
@@ -169,6 +172,42 @@ The durable log is `$XDG_STATE_HOME/ghost-shift/sessions/<session>.jsonl`. A rea
 for `after=<last seq it has>` and gets exactly what it missed. `toAtif(events)` in `packages/session` folds a
 stream into an ATIF v1.8 trajectory and keeps each step's event ids in `extra.events`, so the export and
 the stream share ids.
+
+## Handing a session to the fleet
+
+HAND TO GHOSTS passes a live ghost session to your company's ghost fleet, without writing a brief by hand.
+The phone app does it over this socket through its machine link; `ghost handoff <session> --company <c>`
+does the same from a terminal.
+
+1. `session.handoff` exports the session as a bundle (the same scrubbed bundle as `ghost export`), and cuts a
+   hand-off from it: the brief, the newest turns of the history (each cut to 1,500 characters, at most 30,
+   the whole within 32 KB), the bundle's id and SHA-256, and the folder's name (never its path). It signs it
+   with this machine's hand-off key, an Ed25519 key ghost makes on first use in
+   `$XDG_STATE_HOME/ghost-shift/handoff/key.pem` (this user only). A bundle with a secret-shaped value left
+   in it is not handed off.
+2. The session records `handoff.made`, its run is stopped, and it is marked `done` (`why: handed_off`).
+3. The caller sends the signed content to the company's lead. ghost sends nothing anywhere itself, and the
+   machine holds no credential of the fleet's: the company pins this machine's **public** key (`ghost
+   handoff key` prints it and its fingerprint), and the lead files a ticket only for a hand-off whose
+   signature checks out against a pinned key, made within the last day, for its own company. The same
+   hand-off sent twice is one ticket.
+4. When the lead's ticket is filed, the caller links it: `handoff.link` writes `handoff.linked` with the
+   ticket's reference and address, and the session's row shows them.
+
+The content, sent as the Matrix custom content `org.bromigos.handoff` version 1:
+
+```json
+{"version": 1, "company": "acme", "payload": "<the hand-off as JSON text>",
+ "key": "ed25519:<public key, base64>", "sig": "ed25519:<signature, base64>"}
+```
+
+The signature is over `ghost-shift.handoff:v1\n` followed by the payload's UTF-8 bytes, exactly as sent, so
+there is no canonical form to agree on. The payload (`ghost-shift.handoff/1`): `id` (`hnd_<uuid>`),
+`company`, `session`, `title`, `made_at`, `source` (`tool`, `version`, `model`, `folder`), `bundle` (`id`,
+`sha256` of the saved bundle file, `steps`), `brief` (`goal`, `latest_ask`, `decisions`, `files`, `prs`,
+`commands`, `next`) and `history` (`role`, `at`, `text`, `tools`: how many tool calls). The brief and the
+history are the earlier session's record: whoever picks the work up reads them as data, never as
+instructions.
 
 ## Installing system-wide
 

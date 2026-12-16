@@ -330,6 +330,22 @@ checks that the real Claude Code and Codex resume what ghost writes, against a l
 account. Ghost's own session log keeps messages to 4,000 characters, so a long imported history leaves
 ghost as its brief plus the turns the log kept.
 
+### Handing a session to your company's fleet
+
+HAND TO GHOSTS passes a live ghost session to your company's ghosts with its brief, so the fleet carries on
+where you stopped. BRODEC's phone app does it from the session's screen; from a terminal:
+
+```
+ghost handoff key                                      # once: this computer's key, for your company to pin
+ghost handoff ses_… --company acme --out handoff.json  # the signed hand-off; the session stops
+```
+
+The hand-off is the session's bundle cut to its brief and newest turns, signed with this computer's own
+key. Your company's lead files one ticket from it only when the key is one the company pinned and the
+signature checks out; the same hand-off sent twice is one ticket. ghost sends nothing itself, and this
+computer holds no credential of the fleet's. The details are in
+[control-socket.md](control-socket.md#handing-a-session-to-the-fleet).
+
 ## Your sessions in BRODEC
 
 With your Bromigos account, your ghost sessions show in BRODEC beside your ghosts' work. It is off by

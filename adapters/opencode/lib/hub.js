@@ -172,7 +172,7 @@ function createHub(options, { applySteer, tool, forget }) {
     if (!paths) return
     let serving = null
     const forward = (...args) => serving.forward(...args)
-    const protocol = createControl({ engine: hub.engine(), eventsDir: options.events, version: VERSION, forward, mirror: hub.mirror })
+    const protocol = createControl({ engine: hub.engine(), eventsDir: options.events, version: VERSION, forward, mirror: hub.mirror, log })
     try {
       control = await startControlServer({ paths, control: protocol })
       serving = { forward: makeForwarder({ eventsDir: options.events, enginesDir: paths.engines, ownSocket: control.engineSocket }) }
