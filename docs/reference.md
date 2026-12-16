@@ -147,9 +147,16 @@ queued (`job.queued`), told so, and starts in order when one of them finishes. A
 (every job whose files policy is `worktree` or `tester`: the Builder in every lane, the Designer, the
 Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the commit the Lead's folder is
 on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
-commits there; nothing is pushed or merged for it. When it finishes, ghost sends its answer to the Lead
-with the worktree and branch (`job.returned`). Outside a git repository, before the first commit, or with
+commits there; nothing is pushed or merged for it, and ghost records its worktree and branch when it
+finishes (`job.returned`). Outside a git repository, before the first commit, or with
 `delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why.
+
+Every job is OpenCode's own child session of the Lead's (one with a worktree is moved there), so OpenCode
+counts it as the Lead's background work: its answer wakes the Lead when it finishes, even after the Lead
+ended its turn, and `ghost run "…"` waits for every job the Lead handed work to, and for the Lead's turns
+after their answers, before it exits. The Lead is told not to check on a job meanwhile (no repeated
+`git diff`: its folder does not show a worktree's changes). A job the Lead only passes on is not asked to
+prove a test it cannot run: claim checks apply to jobs whose shell runs commands.
 
 ```json
 { "delegation": { "maxChildren": 3, "worktrees": true } }

@@ -18,6 +18,17 @@
 // Claims: an assistant message that says the tests, the build or the lint pass is checked against the
 // session's own check runs (check.finished) since its last edit (diff.changed). No such run is
 // "unproven"; a failed last run is "contradicted"; either way the model is told to run it and report.
+// A job that cannot run checks (its policy's shell is "search" or "none", like the Lead's) is not asked to:
+// when it says tests pass it is passing on a job's answer, and telling it to run them only sends it round
+// commands it is denied.
+
+import { getJob, POLICIES } from "../../jobs/src/registry.js"
+
+// Whether a job may run the checks it could claim (tests, builds, lint): its shell runs commands.
+export function runsChecks(job) {
+  const shell = POLICIES[getJob(job)?.policy]?.shell
+  return shell === undefined || shell === "run" || shell === "full"
+}
 
 export const GUARD_MODES = Object.freeze({
   stop_first: Object.freeze({ redirects: 0, escalate: false, acts: true }),
@@ -163,7 +174,7 @@ export function createGuard(options = {}) {
           if (s.idleRuns >= settings.idleRuns) found(loop(s, "no_progress", null, settings.idleRuns))
           break
         case "message.assistant":
-          if (!settings.claims) break
+          if (!settings.claims || (s.job && !runsChecks(s.job))) break
           for (const claim of claimsIn(data.text)) {
             const result = verdict(s, claim.kind)
             const nudges = s.nudged.get(claim.kind) ?? 0

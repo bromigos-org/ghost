@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimsIn, createGuard, GUARD_DEFAULTS, guardMessage, guardSettings } from "../src/index.js"
+import { claimsIn, createGuard, GUARD_DEFAULTS, guardMessage, guardSettings, runsChecks } from "../src/index.js"
 
 // A session's events in the v1 shapes, numbered in order.
 function feed(guard, events, session = "s1") {
@@ -90,6 +90,16 @@ test("a claim is checked against the session's own check runs since its last edi
   assert.deepEqual(feed(guard, [check(true, 0), claim("All tests pass.")]).map((a) => a.verdict), ["confirmed"])
   // After a new edit the old run proves nothing; nudges stop after two per kind.
   assert.deepEqual(feed(guard, [edit(2), claim("Tests pass.")]).map((a) => a.verdict), [])
+})
+
+test("a job that cannot run checks, like the Lead passing on a job's answer, is not told to run them", () => {
+  assert.equal(runsChecks("lead"), false)
+  assert.equal(runsChecks("scout"), false)
+  assert.equal(runsChecks("builder"), true)
+  assert.equal(runsChecks("tester"), true)
+  const claim = ["message.assistant", { text: "The Builder committed it and all tests pass." }, "agent"]
+  assert.deepEqual(feed(createGuard(), [["session.started", { job: "lead", model: "m" }], claim], "lead1"), [])
+  assert.equal(feed(createGuard(), [start, claim]).length, 1, "a Builder still is")
 })
 
 test("messages say what happened in plain words", () => {

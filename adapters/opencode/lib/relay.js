@@ -1,15 +1,27 @@
-// A delegated job in a worktree of its own runs as a session in that folder. OpenCode keeps a child session
-// in its parent's folder, so this one is not made a child, and ghost brings its answer back to the caller
-// itself when its run ends, the way OpenCode does for a child: the caller's next turn starts with it.
+// A delegated job is OpenCode's child of its caller, and one with a worktree of its own is moved there
+// (server.js moveSession): OpenCode brings its answer back to the caller, and ghost only records
+// `job.returned` with the worktree and branch (`note`). On an OpenCode that cannot move a session, the job
+// runs as a session of the worktree's folder, not a child, and ghost brings its answer back to the caller
+// itself when its run ends, the way OpenCode does for a child: the caller's next turn starts with it (`watch`).
 
 export function createRelay({ ctx, translator, log }) {
   const watched = new Map() // job session -> { caller, name, tree }
+  const noted = new Map() // child job session in a worktree -> { caller, tree }
   return {
     watch(session, info) {
       watched.set(session, info)
     },
+    note(session, info) {
+      noted.set(session, info)
+    },
     watching: (session) => watched.has(session),
     async ended(session, outcome) {
+      const child = noted.get(session)
+      if (child) {
+        noted.delete(session)
+        await log?.emit(child.caller, "job.returned", { child: session, outcome, worktree: child.tree.directory, branch: child.tree.branch }).catch(() => {})
+        return false
+      }
       const info = watched.get(session)
       if (!info) return false
       watched.delete(session)

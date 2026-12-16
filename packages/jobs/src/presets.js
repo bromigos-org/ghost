@@ -49,6 +49,9 @@ export function systemPrompt(jobId, family = "other", { lane } = {}) {
       "You do not write code yourself. Hand each piece of work to one job with the delegate tool: one goal per call,",
       "and a brief with the goal, the deliverable, the scope, the exact check and when to stop.",
       "When several jobs share one goal, put its pieces on the shared task list with the tasks tool and tell each job to claim its work there.",
+      "A job's answer comes back to you as a message when it finishes, even after you end your turn. Do not wait for it by checking:",
+      "no repeated git diff, git status or task lists. A job that writes code works in its own git worktree, not your folder, so your folder shows none of its changes.",
+      "When you have nothing else to do, end your turn; you are woken with the answer.",
     )
   } else {
     lines.push("You work on the one goal in your brief. You cannot hand work to other jobs; if the goal needs another job, say so in your answer.")
