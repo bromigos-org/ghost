@@ -3,6 +3,8 @@
 // OpenCode 2 program with the ghost jobs loaded, plus a doctor. Works with no account.
 //
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
+//   ghost serve [--port <n>]            no screen: a host that keeps running, holds the control socket, and
+//                                       runs the sessions other programs start there (`ghost ctl session.start`)
 //   ghost setup --gateway <url>         connect a gateway once: checks it, keeps the URL and key, shows the jobs
 //               [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]
 //   ghost setup --server <name> --url <url>   keep one more model server of your own, such as another
@@ -103,6 +105,7 @@ import { transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
 import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
+import { hostArgs, serveHost } from "./serve.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
 import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/src/service.js"
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
@@ -592,7 +595,8 @@ async function runHost(argv, { session = true } = {}) {
     const { key: ticketsKey } = readTicketsKey(tickets, { configFile: userConfigPath() })
     if (ticketsKey) env.GHOST_TICKETS_KEY = ticketsKey
   }
-  const child = spawn(host.binary, ["--standalone", ...argv], { stdio: "inherit", env })
+  if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env })
+  const child = spawn(host.binary, hostArgs(argv), { stdio: "inherit", env })
   return new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
 }
 
