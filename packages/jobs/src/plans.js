@@ -5,7 +5,8 @@
 // What counts as "out of plan" is read from the answer, never guessed:
 //   - the host already classed it as a quota error (OpenCode 2: error.type "provider.quota");
 //   - HTTP 402, or a body that names a quota or usage limit: OpenAI's `insufficient_quota`, ChatGPT's
-//     `usage_limit_reached`, Copilot's `quota_exceeded` or "premium requests", "usage limit";
+//     `usage_limit_reached`, Copilot's `quota_exceeded` or "premium requests", "usage limit", Google's
+//     `RESOURCE_EXHAUSTED`, or a gateway's spend budget for the route (LiteLLM's "crossed budget");
 //   - a rate-limit answer (429, Anthropic's `rate_limit_error`, OpenAI's `rate_limit_exceeded`) whose retry
 //     is at least `minRetryMs` away. A shorter one is a passing rate limit: the host retries it itself.
 //
@@ -19,7 +20,7 @@ import { DEFAULT_SERVER, isLab, roleOf, splitServer } from "./routing.js"
 export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server_up"]
 export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2 }
 
-const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)/i
+const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)|resource_exhausted|crossed budget/i
 const RATE = /rate_limit_error|rate_limit_exceeded|rate limit|too many requests/i
 
 const text = (value) => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value))
@@ -41,6 +42,7 @@ export function providerOf(body) {
   if (data?.type === "error" && data?.error?.type) return "anthropic"
   if (/anthropic|rate_limit_error|overloaded_error/i.test(raw)) return "anthropic"
   if (/insufficient_quota|usage_limit_reached|rate_limit_exceeded|openai|chatgpt/i.test(raw)) return "openai"
+  if (/resource_exhausted|generativelanguage|gemini|googleapis/i.test(raw)) return "google"
   return raw ? "gateway" : null
 }
 
@@ -116,6 +118,9 @@ export function planOf(rung, plans = {}, models = {}, servers = []) {
   if (rung.startsWith("CC:")) return "claude"
   if (rung.startsWith("copilot-")) return "copilot"
   if (rung.startsWith("chatgpt-") || /^gpt-.*-(sol|astra|luna)$/.test(rung)) return "chatgpt"
+  // Google's Gemini API on a paid key: one budget and one spend cap for every Gemini role, so a spent month
+  // pauses them together.
+  if (rung.startsWith("gemini-")) return "gemini-api"
   return `route:${rung}`
 }
 

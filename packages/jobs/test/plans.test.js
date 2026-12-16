@@ -9,6 +9,10 @@ const OPENAI_QUOTA = { kind: "provider.quota", status: 429, message: "You exceed
 const CHATGPT_USAGE = { kind: "provider.quota", status: 429, message: "The usage limit has been reached", body: JSON.stringify({ error: { type: "usage_limit_reached", message: "The usage limit has been reached", plan_type: "plus", resets_at: Date.parse("2026-12-06T23:00:00Z") / 1000 } }) }
 const ANTHROPIC_RATE = { kind: "provider.rate-limit", status: 429, message: "This request would exceed your account's rate limit. Please try again later.", body: JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "This request would exceed your account's rate limit. Please try again later." } }), retryAfterMs: 3 * 3600_000 }
 const COPILOT_QUOTA = { status: 429, message: "You have exceeded your premium requests allowance.", body: JSON.stringify({ error: { message: "You have exceeded your premium requests allowance.", code: "quota_exceeded" } }) }
+// Google's Gemini API when the project's quota or spend cap is spent, and a gateway (LiteLLM) whose monthly
+// budget for the route is spent.
+const GEMINI_QUOTA = { status: 429, message: "Resource has been exhausted (e.g. check quota).", body: JSON.stringify({ error: { code: 429, message: "Resource has been exhausted (e.g. check quota).", status: "RESOURCE_EXHAUSTED" } }) }
+const GATEWAY_BUDGET = { status: 500, message: "No deployments available - crossed budget: gemini/gemini-4-neon", body: JSON.stringify({ error: { message: "No deployments available - crossed budget: gemini/gemini-4-neon" } }) }
 const OPENAI_TPM = { kind: "provider.rate-limit", status: 429, message: "Rate limit reached for gpt in organization org-x on tokens per min (TPM). Please try again in 2s.", body: JSON.stringify({ error: { type: "tokens", code: "rate_limit_exceeded", message: "Rate limit reached... Please try again in 2s." } }), retryAfterMs: 2000 }
 
 test("a plan limit is read from each provider's real answer", () => {
@@ -16,6 +20,8 @@ test("a plan limit is read from each provider's real answer", () => {
   assert.deepEqual(limitFrom(CHATGPT_USAGE, { now: NOW }), { provider: "openai", status: 429, resets_at: "2026-12-06T23:00:00.000Z" })
   assert.deepEqual(limitFrom(ANTHROPIC_RATE, { now: NOW }), { provider: "anthropic", status: 429, resets_at: "2026-12-06T23:00:00.000Z" })
   assert.equal(limitFrom(COPILOT_QUOTA, { now: NOW }).provider, "copilot")
+  assert.equal(limitFrom(GEMINI_QUOTA, { now: NOW }).provider, "google")
+  assert.equal(limitFrom(GATEWAY_BUDGET, { now: NOW }).provider, "google")
 })
 
 test("a short rate limit, or any other failure, is not a plan limit", () => {
@@ -40,6 +46,9 @@ test("each rung's plan; the lab's models are on none", () => {
   assert.equal(planOf(LAB_SHORT), null)
   assert.equal(planOf(LAB_CODING), null)
   assert.equal(planOf("my-route"), "route:my-route")
+  // Every Gemini API role spends one paid key's budget: a spent month pauses them together.
+  for (const role of ["gemini-deep", "gemini-main", "gemini-long", "gemini-small"]) assert.equal(planOf(role), "gemini-api")
+  assert.equal(planOf("copilot-gemini"), "copilot", "the Copilot plan's Gemini is the Copilot plan's")
   assert.equal(planOf("chatgpt-main", { "chatgpt-*": "team" }), "team")
 })
 

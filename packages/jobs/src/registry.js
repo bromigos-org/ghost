@@ -13,7 +13,14 @@
 //
 // The roles: local, local-coder (your own models, on no plan); chatgpt-main, chatgpt-previous, chatgpt-deep,
 // chatgpt-small (a ChatGPT plan); copilot-gpt-main, copilot-gpt-deep, copilot-gpt-small, copilot-claude-main,
-// copilot-claude-deep, copilot-claude-alt, copilot-claude-small, copilot-gemini (a Copilot plan).
+// copilot-claude-deep, copilot-claude-alt, copilot-claude-small, copilot-gemini (a Copilot plan); gemini-deep,
+// gemini-main, gemini-long, gemini-small (Google's Gemini API on a paid key, billed per token).
+//
+// The Gemini API roles come after the plans in every chain: a plan is paid whether or not it is used, the
+// API by the token. Gemini reviews and never writes, so it is a third family for reviews: gemini-deep (the
+// strongest, for plan and risk reviews), gemini-main (reviews and the design judge; it reads pictures),
+// gemini-long (a 1M-token context, for the Researcher on large inputs) and gemini-small (fast, cheap
+// background jobs after your own models and the plans).
 //
 // `strict`: at the end of its chain the job reports "unavailable" instead of dropping to a weaker family
 // or to the lab model. `firstPass`: a lab pass that may only reject or pre-sort; it never decides alone.
@@ -39,6 +46,10 @@ export const ROLES = [
   "copilot-claude-alt",
   "copilot-claude-small",
   "copilot-gemini",
+  "gemini-deep",
+  "gemini-main",
+  "gemini-long",
+  "gemini-small",
 ]
 
 // Tool policies, in host-neutral words. Adapters translate them into their host's permission rules.
@@ -98,7 +109,7 @@ export const JOBS = [
   }),
   job("plan-reviewer", "Plan Reviewer", {
     purpose: "Blocks a plan only on verified gaps: a missing reference, a row with no starting point or no exact check.",
-    chain: ["chatgpt-deep", "copilot-gpt-deep"],
+    chain: ["chatgpt-deep", "copilot-gpt-deep", "gemini-deep"],
     firstPass: { model: LAB_SHORT, may: "reject" },
     strict: true,
     otherFamilyThan: "planner",
@@ -107,20 +118,20 @@ export const JOBS = [
   }),
   job("architect", "Architect", {
     purpose: "Settles hard design and debugging decisions and answers an ESCALATE.",
-    chain: ["chatgpt-deep", "CC:opus-5.5", "copilot-claude-alt"],
+    chain: ["chatgpt-deep", "CC:opus-5.5", "copilot-claude-alt", "gemini-deep"],
     strict: true,
     policy: "readOnly",
     when: "When a Builder escalates, or on the Lead's call.",
   }),
   job("scout", "Scout", {
     purpose: "Fast search inside our own code: where things are and what calls what. Short answers with paths.",
-    chain: [LAB_SHORT, "chatgpt-small", "copilot-gpt-small", "copilot-claude-small"],
+    chain: [LAB_SHORT, "chatgpt-small", "copilot-gpt-small", "copilot-claude-small", "gemini-small"],
     policy: "readOnly",
     when: "Start of almost every job; many run at once.",
   }),
   job("researcher", "Researcher", {
     purpose: "Outside knowledge: library docs, other projects' code and the web, with pinned links.",
-    chain: [LAB_SHORT, "chatgpt-small", "chatgpt-main"],
+    chain: [LAB_SHORT, "chatgpt-small", "chatgpt-main", "gemini-long"],
     policy: "readOnlyWeb",
     when: "Unfamiliar libraries, reference projects, how others do something.",
   }),
@@ -152,11 +163,11 @@ export const JOBS = [
   }),
   job("reviewer", "Reviewer", {
     purpose: "Gate review: approves unless a contract line fails, citing evidence; rejects faked or overfit tests (rule test_faked). A light review reads the change and its tests; a heavy one also runs the checks.",
-    chain: ["chatgpt-main", "copilot-gpt-main"],
+    chain: ["chatgpt-main", "copilot-gpt-main", "gemini-main"],
     byWriterFamily: {
-      claude: ["chatgpt-main", "copilot-gpt-main"],
-      gpt: ["CC:opus-5.5", "copilot-claude-deep"],
-      open: ["CC:opus-5.5", "copilot-claude-deep"],
+      claude: ["chatgpt-main", "copilot-gpt-main", "gemini-main"],
+      gpt: ["CC:opus-5.5", "copilot-claude-deep", "gemini-main"],
+      open: ["CC:opus-5.5", "copilot-claude-deep", "gemini-main"],
     },
     firstPass: { model: LAB_SHORT, may: "reject" },
     strict: true,
@@ -165,20 +176,20 @@ export const JOBS = [
   }),
   job("risk-reviewer", "Risk Reviewer", {
     purpose: "Second review on payments, sign-in, data deletion and other wide-impact paths.",
-    chain: ["CC:opus-5.5", "chatgpt-deep"],
+    chain: ["CC:opus-5.5", "chatgpt-deep", "gemini-deep"],
     strict: true,
     policy: "readOnly",
     when: "Heavy reviews: large changes and risky paths, which always go heavy.",
   }),
   job("verifier", "Verifier", {
     purpose: "Claim receipts: matches 'tests pass' or 'done' against the commands that actually ran.",
-    chain: [LAB_SHORT, "chatgpt-small"],
+    chain: [LAB_SHORT, "chatgpt-small", "gemini-small"],
     policy: "readOnly",
     when: "After every answer that claims success.",
   }),
   job("judge", "Design Judge", {
     purpose: "Scores renders against the approved design, never with the model that made them.",
-    chain: ["chatgpt-deep", "copilot-gemini", "copilot-claude-deep"],
+    chain: ["chatgpt-deep", "copilot-gemini", "gemini-main", "copilot-claude-deep"],
     strict: true,
     policy: "readOnly",
     when: "Every UI change before merge.",
@@ -199,7 +210,7 @@ export const JOBS = [
   }),
   job("archivist", "Archivist", {
     purpose: "Handoff briefs, decision records, session export briefs and notes kept current.",
-    chain: [LAB_SHORT, "chatgpt-small"],
+    chain: [LAB_SHORT, "chatgpt-small", "gemini-small"],
     policy: "notes",
     when: "End of every session; on switch, handoff or export.",
   }),
