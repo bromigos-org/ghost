@@ -15,12 +15,28 @@ test("the plugin host emits typed shell permission prompts over the local socket
     { id: `per_${randomUUID()}`, command: "npm test", choices: ["once", "always", "deny"] },
     { id: `per_${randomUUID()}`, command: "printf invoice", choices: ["once", "deny"] },
   ]
-  // Replay the OpenCode 2.4 public event shape consumed by lib/translate.js.
-  // contract/fake-model.mjs's CONTROL-PROBE and contract/run.mjs's controlChecks
-  // exercise the real host's shell prompt and socket delivery in CI.
-  const events = [{ type: "session.created", data: { sessionID, location: { directory: runtime } } }]
+  // OpenCode 2.4.5 API declarations (read 2026-12-16):
+  // https://registry.npmjs.org/@opencode/client/-/client-2.4.5.tgz
+  // dist/promise/generated/types.d.ts:2794 (PermissionAsked), :3567 (SessionCreated).
+  // The real host's shell prompt and reply are exercised in contract/run.mjs:670-675.
+  const created = Date.now()
+  const events = [{
+    id: `evt_${randomUUID()}`,
+    created,
+    type: "session.created",
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
+    data: {
+      sessionID,
+      projectID: "global",
+      location: { directory: runtime },
+      slug: "shell-permission",
+      version: "2.4.5",
+    },
+  }]
   for (const { id, command } of prompts) {
     events.push({
+      id: `evt_${randomUUID()}`,
+      created,
       type: "permission.asked",
       data: { sessionID, id, action: "shell", resources: [command], save: [command], metadata: { command } },
     })
@@ -38,11 +54,11 @@ test("the plugin host emits typed shell permission prompts over the local socket
   detach = await hub.attach({
     ctx: {
       event: {
-        // Match ctx.event.subscribe's event-type filter and abort behavior.
-        async *subscribe({ types, signal }) {
+        // OpenCode 2.4.5 client package above, dist/shared-events.d.ts:6-15 (SubscribeOptions).
+        async *subscribe({ types, signal } = {}) {
           for (const event of events) {
-            if (signal.aborted) break
-            if (types.includes(event.type)) yield event
+            if (signal?.aborted) break
+            if (!types || types.includes(event.type)) yield event
           }
           drained.resolve()
         },
