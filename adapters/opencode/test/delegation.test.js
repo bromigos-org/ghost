@@ -176,6 +176,35 @@ test("a job that writes code gets its own git worktree on a new branch; read-onl
   assert.doesNotMatch(briefOf("scout"), /Where you work/)
 })
 
+test("in a folder of several repositories, `repo` says which one: a Builder's worktree comes from it, a Scout starts in it", async (t) => {
+  const org = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-org-"))
+  const repo = gitRepo()
+  fs.renameSync(repo, path.join(org, "app"))
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-state-"))
+  const saved = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  t.after(() => {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = saved
+    fs.rmSync(org, { recursive: true, force: true })
+    fs.rmSync(state, { recursive: true, force: true })
+  })
+  const context = { sessionID: "ses_lead", agent: "lead" }
+  const plain = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder"), context, null, null, null, { children: createChildren() })
+  assert.match(plain.content, /no worktree: not a git repository; when this folder holds several repositories, name the job's with `repo`/)
+  const ctx = fakeCtx({ folder: org })
+  const built = await delegate(ctx, live, "lab", brief("builder", { repo: "app" }), context, null, null, null, { children: createChildren(), relay: { note: () => {} } })
+  assert.match(built.content, /in its own worktree .*\/app-[0-9a-f]{8}\/builder-[0-9a-f]{6}/)
+  assert.match(ctx.prompts[0].text, /Repository: app/)
+  const scoutCtx = fakeCtx({ folder: org })
+  await delegate(scoutCtx, live, "lab", brief("scout", { repo: "app" }), context, null, null, null, { children: createChildren() })
+  assert.deepEqual(scoutCtx.moved, [{ sessionID: "child_1", directory: path.join(org, "app") }])
+  const missing = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "nope" }), context, null, null, null, { children: createChildren() })
+  assert.match(missing.content, /^Not delegated: there is no folder nope/)
+  const outside = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "../x" }), context, null, null, null, { children: createChildren() })
+  assert.match(outside.content, /`repo` is a path under this folder/)
+})
+
 test("an OpenCode that cannot move a session: the Builder runs as a session of its worktree and ghost relays its answer", async (t) => {
   const repo = gitRepo()
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-state-"))
@@ -221,7 +250,7 @@ test("outside a git repository, or with worktrees off, a Builder works in the ca
   const result = await delegate(ctx, live, "lab", brief("builder"), context, null, null, null, { children: createChildren() })
   assert.equal(ctx.created[0].location, undefined)
   assert.equal(ctx.moved.length, 0)
-  assert.match(result.content, /in this folder \(no worktree: not a git repository\)/)
+  assert.match(result.content, /in this folder \(no worktree: not a git repository; when this folder holds several repositories, name the job.s with `repo`\)/)
   const off = await delegate(fakeCtx({ folder: plain }), live, "lab", brief("builder"), context, null, null, null, { children: createChildren(), worktrees: false })
   assert.doesNotMatch(off.content, /worktree/)
   assert.deepEqual(await makeWorktree(null, { job: "builder" }), { none: "the caller's folder is not known" })

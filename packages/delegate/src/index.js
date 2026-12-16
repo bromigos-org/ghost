@@ -21,6 +21,7 @@ export const DELEGATE_INPUT = {
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
     check: { type: "string", description: "The exact check that proves the goal: a command, a test name, a file that must exist." },
     stopWhen: { type: "string", description: "When to stop even if not done: a time or turn limit, a blocker, or ESCALATE." },
+    repo: { type: "string", description: "When this folder holds several git repositories: the one the job works in, as a path under this folder (such as `ghost` or `apps/web`). A job that writes code gets its own worktree from it; any other job starts in it." },
     branch: { type: "string", description: "Reviewer and Risk Reviewer only: the branch to review, as the job that wrote it named it. ghost sizes the review from its diff against this folder's HEAD; without it, the newest branch a job brought back, else this folder's uncommitted change." },
   },
   required: ["job", "goal", "deliverable", "scope", "check", "stopWhen"],
@@ -45,6 +46,8 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
   }
   if (brief.branch !== undefined && (!REVIEW_JOBS.includes(brief.job) || typeof brief.branch !== "string" || !/^[\w./-]+$/.test(brief.branch) || brief.branch.startsWith("-")))
     problems.push("`branch` is for a review only: a branch name such as ghost/builder-1a2b3c")
+  if (brief.repo !== undefined && (typeof brief.repo !== "string" || !brief.repo.trim() || brief.repo.startsWith("/") || brief.repo.split(/[\\/]/).includes("..")))
+    problems.push("`repo` is a path under this folder, such as ghost or apps/web")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
     problems.push("one goal per delegate call: split this into separate calls")
   return problems
@@ -53,5 +56,5 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
 export function renderBrief(brief) {
   const entry = getJob(brief.job)
   const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}`
-  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), "", "Answer with the deliverable and the check's actual result. If you stop early, say why."].join("\n")
+  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why."].join("\n")
 }

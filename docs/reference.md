@@ -149,7 +149,9 @@ Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the com
 on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
 commits there; nothing is pushed or merged for it, and ghost records its worktree and branch when it
 finishes (`job.returned`). Outside a git repository, before the first commit, or with
-`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why.
+`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why. In a folder
+that holds several repositories (a coordinator's, say), the brief's `repo` names the one the job works in
+(a path under the folder): a job that writes code gets its worktree from it, any other job starts in it.
 
 Every job is OpenCode's own child session of the Lead's (one with a worktree is moved there), so OpenCode
 counts it as the Lead's background work: its answer wakes the Lead when it finishes, even after the Lead

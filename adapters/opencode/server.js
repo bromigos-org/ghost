@@ -20,6 +20,8 @@
 // No experimental hooks. The control socket itself lives in packages/control; lib/hub.js serves it once
 // per ghost process.
 
+import fs from "node:fs"
+import path from "node:path"
 import {
   agentId,
   fromAgentId,
@@ -275,7 +277,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
   if (input?.job === "reviewer" && reviews && note === null && !validateBrief(input, { depth: caller?.parentID || caller?.metadata?.ghostShift?.depth ? 1 : 0, callerJob: fromAgentId(String(context.agent ?? ""))?.job ?? null }).length) {
-    const plan = await reviews.size({ folder: caller?.location?.directory ?? caller?.data?.location?.directory ?? null, branch: input.branch, caller: context.sessionID })
+    const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
+    const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
     const more = { children, worktrees, relay, servers, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
@@ -299,7 +302,11 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     return { content: `Not delegated: the ${entry.name} is unavailable on this host (chain: ${all?.chain.join(" > ")}).${entry.strict ? " It is strict, so it does not fall back to a weaker model." : ""}` }
   }
   const name = `the ${entry.name}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
-  const folder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
+  const callerFolder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
+  // A folder that holds several repositories (a coordinator's): the brief's `repo` says which one.
+  const folder = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
+  if (input.repo && !(folder && fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()))
+    return { content: `Not delegated: there is no folder ${input.repo} in ${callerFolder ?? "this session's folder"}.` }
   // A job that writes code gets its own worktree, so jobs running together never edit the same checkout.
   const writes = ["worktree", "tester"].includes(entry.policy)
   let tree = null
@@ -317,6 +324,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     // starts a child in its parent's folder; a job with a worktree of its own is then moved there.
     const created = await ctx.session.create({ ...spec, parentID: context.sessionID })
     let childID = created?.id ?? created?.data?.id
+    // A job that writes no code, sent to one repository of the Lead's folder, starts in it.
+    if (!tree?.directory && folder !== callerFolder) await moveSession(ctx, childID, folder)
     if (tree?.directory && !(await moveSession(ctx, childID, tree.directory))) {
       // An OpenCode that cannot move a session: the job runs as a session of the worktree's folder, not a
       // child, and ghost brings its answer back to the caller itself (lib/relay.js).
@@ -350,7 +359,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     }
   }
   const childID = await admitted.started
-  const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in this folder (no worktree: ${tree.none})` : ""
+  const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
   return {
     content: `Started ${name} on ${row.model}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.`,
   }
