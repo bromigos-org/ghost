@@ -253,7 +253,8 @@ printf 'import os\nPORT = int(os.environ.get("DEMO_PORT", "8000"))\n' > config.p
 git add -A && git commit -qm init
 ```
 
-`ghost` alone opens the interactive session; `ghost run "…"` sends one message and prints the answer.
+`ghost` alone opens the interactive session; `ghost run "…"` sends one message and prints the answer. When
+the Lead hands work to jobs, `ghost run` waits for them and for the Lead's answer after them.
 You talk to the Lead; `@scout` asks it to hand that part to the Scout:
 
 ```sh

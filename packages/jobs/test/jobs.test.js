@@ -66,6 +66,8 @@ test("prompts: the job's own text plus its family preset", () => {
   const lead = systemPrompt("lead", "gpt")
   assert.match(lead, /You are the Lead/)
   assert.match(lead, /delegate tool/)
+  assert.match(lead, /comes back to you as a message when it finishes, even after you end your turn/)
+  assert.match(lead, /no repeated git diff/)
   const quick = systemPrompt("builder", "open", { lane: "quick" })
   assert.match(quick, /Builder \(quick lane\)/)
   assert.match(quick, /ESCALATE/)

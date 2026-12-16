@@ -19,16 +19,33 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 const brief = (job, extra = {}) => ({ job, goal: `Do the ${job} part.`, deliverable: "One line.", scope: "This folder.", check: "The line is there.", stopWhen: "One step.", ...extra })
 const live = new Map(resolveAll({}).filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
 
-function fakeCtx({ folder = null } = {}) {
+// OpenCode 2.4.5's sessions as far as delegate uses them: a child starts in its parent's folder, and
+// session.move puts it in another (`move: false`: an OpenCode without session.move).
+function fakeCtx({ folder = null, move = true } = {}) {
   const created = []
   const prompts = []
+  const moved = []
+  const removed = []
+  const where = new Map()
   return {
     created,
     prompts,
+    moved,
+    removed,
     session: {
-      get: async ({ sessionID }) => ({ id: sessionID, ...(folder ? { location: { directory: folder } } : {}) }),
-      create: async (input) => (created.push(input), { id: `child_${created.length}` }),
+      get: async ({ sessionID }) => {
+        const directory = where.get(sessionID) ?? folder
+        return { id: sessionID, ...(directory ? { location: { directory } } : {}) }
+      },
+      create: async (input) => {
+        created.push(input)
+        const id = `child_${created.length}`
+        where.set(id, input.parentID ? (where.get(input.parentID) ?? folder) : (input.location?.directory ?? folder))
+        return { id }
+      },
       prompt: async (input) => (prompts.push(input), { id: "msg" }),
+      remove: async ({ sessionID }) => removed.push(sessionID),
+      ...(move ? { move: async ({ sessionID, location }) => (moved.push({ sessionID, directory: location.directory }), where.set(sessionID, location.directory)) } : {}),
     },
   }
 }
@@ -120,31 +137,110 @@ test("a job that writes code gets its own git worktree on a new branch; read-onl
     fs.rmSync(state, { recursive: true, force: true })
   })
   const ctx = fakeCtx({ folder: repo })
+  const noted = []
+  const relay = { note: (session, info) => noted.push({ session, ...info }), watch: () => assert.fail("a child is not relayed") }
   const context = { sessionID: "ses_lead", agent: "lead" }
   const [quick, standard, scout] = await Promise.all([
-    delegate(ctx, live, "lab", brief("builder", { lane: "quick" }), context, null, null, null, { children: createChildren() }),
-    delegate(ctx, live, "lab", brief("builder"), context, null, null, null, { children: createChildren() }),
-    delegate(ctx, live, "lab", brief("scout"), context, null, null, null, { children: createChildren() }),
+    delegate(ctx, live, "lab", brief("builder", { lane: "quick" }), context, null, null, null, { children: createChildren(), relay }),
+    delegate(ctx, live, "lab", brief("builder"), context, null, null, null, { children: createChildren(), relay }),
+    delegate(ctx, live, "lab", brief("scout"), context, null, null, null, { children: createChildren(), relay }),
   ])
   // made in the order they are ready: the Scout's at once, the Builders' after their worktrees
   const made = (agent) => ctx.created.find((c) => c.agent === agent)
+  const idOf = (agent) => `child_${ctx.created.findIndex((c) => c.agent === agent) + 1}`
   const [a, b, c] = [made("builder-quick"), made("builder"), made("scout")]
-  assert.ok(a.location.directory.startsWith(path.join(state, "ghost-shift", "worktrees")), a.location.directory)
-  assert.notEqual(a.location.directory, b.location.directory, "each Builder has its own worktree")
-  assert.equal(c.location, undefined, "the Scout reads the caller's folder")
-  for (const created of [a, b]) {
-    const branch = execFileSync("git", ["-C", created.location.directory, "branch", "--show-current"], { encoding: "utf8", ...SYNC }).trim()
-    assert.equal(branch, created.metadata.ghostShift.branch)
+  // Every job is OpenCode's child of the caller, so OpenCode wakes the caller with its answer and `ghost run`
+  // waits for it; a Builder is then moved to its worktree.
+  for (const created of [a, b, c]) assert.equal(created.parentID, "ses_lead")
+  const dirOf = (agent) => ctx.moved.find((m) => m.sessionID === idOf(agent))?.directory
+  assert.ok(dirOf("builder-quick").startsWith(path.join(state, "ghost-shift", "worktrees")), dirOf("builder-quick"))
+  assert.notEqual(dirOf("builder-quick"), dirOf("builder"), "each Builder has its own worktree")
+  assert.equal(dirOf("scout"), undefined, "the Scout reads the caller's folder")
+  for (const agent of ["builder-quick", "builder"]) {
+    const branch = execFileSync("git", ["-C", dirOf(agent), "branch", "--show-current"], { encoding: "utf8", ...SYNC }).trim()
+    assert.equal(branch, made(agent).metadata.ghostShift.branch)
+    assert.equal(made(agent).metadata.ghostShift.worktree, dirOf(agent))
     assert.match(branch, /^ghost\/builder(-quick)?-[0-9a-f]{6}$/)
-    assert.ok(fs.existsSync(path.join(created.location.directory, "a.txt")), "made from the caller's commit")
+    assert.ok(fs.existsSync(path.join(dirOf(agent), "a.txt")), "made from the caller's commit")
   }
+  assert.deepEqual(noted.map((n) => n.session).sort(), [idOf("builder"), idOf("builder-quick")].sort(), "job.returned is recorded for the jobs in worktrees")
+  assert.ok(ctx.prompts.findIndex((p) => p.sessionID === idOf("builder-quick")) >= 0)
   assert.match(quick.content, /Started the Builder \(quick lane\) on \S+ in its own worktree .* \(branch ghost\/builder-quick-[0-9a-f]{6}\)/)
+  assert.match(quick.content, /even after your turn ends/)
+  assert.match(quick.content, /Do not check on it \(your folder does not show its changes/)
   assert.match(standard.content, /in its own worktree/)
   assert.doesNotMatch(scout.content, /worktree/)
-  const briefOf = (agent) => ctx.prompts.find((p) => p.sessionID === `child_${ctx.created.findIndex((c) => c.agent === agent) + 1}`).text
+  const briefOf = (agent) => ctx.prompts.find((p) => p.sessionID === idOf(agent)).text
   assert.match(briefOf("builder-quick"), /Where you work: your own git worktree/)
   assert.match(briefOf("builder-quick"), /Do not push or merge/)
   assert.doesNotMatch(briefOf("scout"), /Where you work/)
+})
+
+test("in a folder of several repositories, `repo` says which one: a Builder's worktree comes from it, a Scout starts in it", async (t) => {
+  const org = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-org-"))
+  const repo = gitRepo()
+  fs.renameSync(repo, path.join(org, "app"))
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-state-"))
+  const saved = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  t.after(() => {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = saved
+    fs.rmSync(org, { recursive: true, force: true })
+    fs.rmSync(state, { recursive: true, force: true })
+  })
+  const context = { sessionID: "ses_lead", agent: "lead" }
+  const plain = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder"), context, null, null, null, { children: createChildren() })
+  assert.match(plain.content, /no worktree: not a git repository; when this folder holds several repositories, name the job's with `repo`/)
+  const ctx = fakeCtx({ folder: org })
+  const built = await delegate(ctx, live, "lab", brief("builder", { repo: "app" }), context, null, null, null, { children: createChildren(), relay: { note: () => {} } })
+  assert.match(built.content, /in its own worktree .*\/app-[0-9a-f]{8}\/builder-[0-9a-f]{6}/)
+  assert.match(ctx.prompts[0].text, /Repository: app/)
+  const scoutCtx = fakeCtx({ folder: org })
+  await delegate(scoutCtx, live, "lab", brief("scout", { repo: "app" }), context, null, null, null, { children: createChildren() })
+  assert.deepEqual(scoutCtx.moved, [{ sessionID: "child_1", directory: path.join(org, "app") }])
+  const missing = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "nope" }), context, null, null, null, { children: createChildren() })
+  assert.match(missing.content, /^Not delegated: there is no folder nope/)
+  const outside = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "../x" }), context, null, null, null, { children: createChildren() })
+  assert.match(outside.content, /`repo` is a path under this folder/)
+})
+
+test("an OpenCode that cannot move a session: the Builder runs as a session of its worktree and ghost relays its answer", async (t) => {
+  const repo = gitRepo()
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-state-"))
+  const saved = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  t.after(() => {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = saved
+    fs.rmSync(repo, { recursive: true, force: true })
+    fs.rmSync(state, { recursive: true, force: true })
+  })
+  const ctx = fakeCtx({ folder: repo, move: false })
+  const watched = []
+  const relay = { note: () => assert.fail("not a child"), watch: (session, info) => watched.push({ session, ...info }) }
+  const result = await delegate(ctx, live, "lab", brief("builder"), { sessionID: "ses_lead", agent: "lead" }, null, null, null, { children: createChildren(), relay })
+  assert.equal(ctx.created.length, 2, "the child is made, then made again as a session of the worktree")
+  assert.deepEqual(ctx.removed, ["child_1"])
+  const alone = ctx.created[1]
+  assert.equal(alone.parentID, undefined)
+  assert.ok(alone.location.directory.startsWith(path.join(state, "ghost-shift", "worktrees")))
+  assert.deepEqual(watched.map((w) => [w.session, w.caller, w.tree.directory]), [["child_2", "ses_lead", alone.location.directory]])
+  assert.equal(ctx.prompts[0].sessionID, "child_2")
+  assert.match(result.content, /\(session child_2\)/)
+})
+
+test("a job that is OpenCode's child in a worktree: ghost records job.returned and sends no answer of its own", async () => {
+  const prompts = []
+  const emitted = []
+  const relay = createRelay({ ctx: () => ({ session: { prompt: async (input) => prompts.push(input) } }), translator: null, log: { emit: async (...args) => emitted.push(args) } })
+  const tree = { directory: "/state/worktrees/repo-1/builder-abc123", branch: "ghost/builder-abc123" }
+  relay.note("ses_job", { caller: "ses_lead", tree })
+  assert.equal(await relay.ended("ses_job", "succeeded"), false)
+  assert.equal(prompts.length, 0, "OpenCode brings a child's answer back itself")
+  assert.deepEqual(emitted[0].slice(0, 3), ["ses_lead", "job.returned", { child: "ses_job", outcome: "succeeded", worktree: tree.directory, branch: tree.branch }])
+  assert.equal(await relay.ended("ses_job", "succeeded"), false)
+  assert.equal(emitted.length, 1, "recorded once")
 })
 
 test("outside a git repository, or with worktrees off, a Builder works in the caller's folder and says why", async () => {
@@ -153,7 +249,8 @@ test("outside a git repository, or with worktrees off, a Builder works in the ca
   const context = { sessionID: "ses_lead", agent: "lead" }
   const result = await delegate(ctx, live, "lab", brief("builder"), context, null, null, null, { children: createChildren() })
   assert.equal(ctx.created[0].location, undefined)
-  assert.match(result.content, /in this folder \(no worktree: not a git repository\)/)
+  assert.equal(ctx.moved.length, 0)
+  assert.match(result.content, /in this folder \(no worktree: not a git repository; when this folder holds several repositories, name the job.s with `repo`\)/)
   const off = await delegate(fakeCtx({ folder: plain }), live, "lab", brief("builder"), context, null, null, null, { children: createChildren(), worktrees: false })
   assert.doesNotMatch(off.content, /worktree/)
   assert.deepEqual(await makeWorktree(null, { job: "builder" }), { none: "the caller's folder is not known" })
