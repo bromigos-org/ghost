@@ -30,6 +30,9 @@
 //                                       or `ghost dossier write <id|words> [file|-]` its next version
 //   ghost sync [--json]                 send your ghost sessions to your company's session store now (BRODEC
 //                                       shows them); with ghost.json "account" and a sign-in it does this by itself
+//   ghost continue [<GS-n>] [--company <c>] [--folder <dir>]   your ghost sessions in the store, or one of them
+//                                       continued here, from another of your computers (its words go up with
+//                                       ghost.json "account.transcripts" there)
 //   ghost context [folder] [--json]     the instructions (AGENTS.md, CLAUDE.md, your own) and Agent Skills a
 //                                       session there reads, from every tool, each skill checked
 //   ghost skills [check|add|pack] ...   your skills: list and check them, add one (a folder or a zip) to
@@ -113,6 +116,10 @@ import { scanCommand } from "../packages/servers/src/cli.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
+import { accessToken, continueCommand } from "../packages/account/src/index.js"
+import { createImporter, transcript as importBody } from "../adapters/opencode/lib/native.js"
+import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
+import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
@@ -499,6 +506,10 @@ async function main(argv) {
     gateway()
     return syncCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateHome }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
+  if (command === "continue") {
+    gateway()
+    return continueSession(rest).catch((error) => (console.error(`ghost: ${error.message}`), 1))
+  }
   if (command === "dossiers" || command === "dossier") {
     gateway()
     return dossierCommand(command, rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
@@ -553,6 +564,41 @@ async function main(argv) {
     return 0
   }
   return runHost(argv)
+}
+
+// `ghost continue`: a ghost session from another of your computers, through your account's session store, made a
+// session of this computer's ghost with its history (packages/account/src/continue.js).
+async function continueSession(args) {
+  const user = userConfig()
+  const account = accountConfig(user, { where: userConfigPath() })
+  return continueCommand(args, {
+    store: account?.store ?? null,
+    company: process.env.GHOST_COMPANY || user.company || null,
+    token: () => accessToken({ configFile: userConfigPath() }),
+    folder: process.cwd(),
+    async importSession({ ref, row, turns, intro, folder, again }) {
+      const host = opencodeHost()
+      const lead = settings({ live: null, user }).model?.split("/") ?? []
+      const spec = {
+        agent: agentId("lead"),
+        model: lead.length > 1 ? { providerID: lead[0], id: lead.slice(1).join("/") } : null,
+        permissions: askRules(permissionRules(getJob("lead").policy, { delegateTool: "delegate" })),
+        sourceModel: null,
+        metadata: { job: "lead", lane: null, mode: "ask", hardDenies: "deny", startedBy: "ghost", continues: { store: row.session_id, short: row.short_id } },
+      }
+      const first = turns.find((turn) => turn.role === "user")?.text.replace(/\s+/g, " ") ?? ""
+      const body = importBody({ ref, tool: "ghost", title: `ghost · ${row.short_id} · ${first}`, folder, intro, turns, spec, updated: turns.at(-1)?.at ?? null })
+      fs.mkdirSync(ROOT, { recursive: true })
+      const importer = createImporter({ binary: host.binary, env: { ...process.env, OPENCODE_DB: path.join(ROOT, "ghost.db") } })
+      try {
+        if (again) await importer.remove(body.info.id)
+        const made = await importer.import(body)
+        return { session: body.info.id, created: made.created }
+      } finally {
+        importer.stop()
+      }
+    },
+  })
 }
 
 function writeUserConfig(next) {

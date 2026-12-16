@@ -123,8 +123,8 @@ test("this computer's id is a hash of its machine id, or one made once and kept"
 test("ghost.json account: off by default, checked, GHOST_STORE_URL overrides", () => {
   assert.equal(accountConfig({}, { env: {} }), null)
   assert.equal(accountConfig({ account: false }, { env: { GHOST_STORE_URL: "https://s.example.org" } }), null)
-  assert.deepEqual(accountConfig({ account: { store: "https://s.example.org/" } }, { env: {} }), { store: "https://s.example.org", shareTitles: false })
-  assert.deepEqual(accountConfig({}, { env: { GHOST_STORE_URL: "https://t.example.org" } }), { store: "https://t.example.org", shareTitles: false })
+  assert.deepEqual(accountConfig({ account: { store: "https://s.example.org/" } }, { env: {} }), { store: "https://s.example.org", shareTitles: false, transcripts: false })
+  assert.deepEqual(accountConfig({}, { env: { GHOST_STORE_URL: "https://t.example.org" } }), { store: "https://t.example.org", shareTitles: false, transcripts: false })
   assert.throws(() => accountConfig({ account: { store: "ftp://x" } }, { env: {} }), /account.store/)
   assert.throws(() => accountConfig({ account: { store: "https://user:pw@x" } }, { env: {} }), /account.store/)
   assert.throws(() => accountConfig({ account: { url: "https://x" } }, { env: {} }), /has no "url"/)
