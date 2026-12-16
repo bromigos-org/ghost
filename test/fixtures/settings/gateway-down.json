@@ -125,6 +125,22 @@
             }
           }
         },
+        "gemini-deep": {
+          "name": "gemini-deep",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
         "copilot-claude-alt": {
           "name": "copilot-claude-alt",
           "package": "@opencode/ai/providers/openai-compatible",
@@ -189,6 +205,38 @@
             }
           }
         },
+        "gemini-small": {
+          "name": "gemini-small",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "gemini-long": {
+          "name": "gemini-long",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
         "local-coder": {
           "name": "local-coder",
           "package": "@opencode/ai/providers/openai-compatible",
@@ -239,6 +287,22 @@
         },
         "copilot-gemini": {
           "name": "copilot-gemini",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "gemini-main": {
+          "name": "gemini-main",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,

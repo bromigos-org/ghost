@@ -36,6 +36,7 @@ test("families", () => {
   assert.equal(familyOf("copilot-claude-main"), "claude")
   assert.equal(familyOf("chatgpt-main"), "gpt")
   assert.equal(familyOf("copilot-gemini"), "gemini")
+  for (const role of ["gemini-deep", "gemini-main", "gemini-long", "gemini-small"]) assert.equal(familyOf(role), "gemini")
   assert.equal(familyOf("local"), "open")
   assert.equal(familyOf("local-coder"), "open")
 })
@@ -126,4 +127,23 @@ test("every gateway rung in the registry is a role name, never a model or route 
     for (const rung of chains.flat()) if (!rung.startsWith("CC:")) assert.ok(ROLES.includes(rung), `${entry.id}: ${rung}`)
   }
   assert.deepEqual(validateRegistry([{ ...JOBS[0], chain: ["hive"] }]), [`${JOBS[0].id}: hive is not a role name`])
+})
+
+test("the Gemini API roles come after the plans, and Gemini never writes", () => {
+  for (const role of ["gemini-deep", "gemini-main", "gemini-long", "gemini-small"]) assert.ok(ROLES.includes(role), role)
+  for (const entry of JOBS) {
+    const chains = [entry.chain, ...Object.values(entry.lanes ?? {}), ...Object.values(entry.byWriterFamily ?? {})]
+    for (const chain of chains) {
+      const first = chain.findIndex((rung) => rung.startsWith("gemini-"))
+      if (first < 0) continue
+      assert.ok(first > 0, `${entry.id}: a Gemini API role is never a chain's first rung`)
+      assert.ok(chain.slice(first).every((rung) => rung.startsWith("gemini-") || rung.startsWith("copilot-")), `${entry.id}: only plans' fallbacks after the API`)
+    }
+    if (["builder", "writer", "tester", "ci-doctor", "ops"].includes(entry.id)) {
+      assert.ok(!chains.flat().some((rung) => rung.startsWith("gemini-")), `${entry.id} writes: no Gemini API role`)
+    }
+  }
+  assert.deepEqual(chainFor("reviewer", { writerFamily: "gpt" }).at(-1), "gemini-main")
+  assert.ok(chainFor("researcher").includes("gemini-long"))
+  assert.ok(chainFor("scout").at(-1) === "gemini-small")
 })

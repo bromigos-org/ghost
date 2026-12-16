@@ -124,7 +124,7 @@ JOB             LIVE MODEL         VIA      STRICT  CHAIN
 @planner        unavailable        -        yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
 @plan-reviewer  unavailable        -        yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
 @architect      unavailable        -        yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
-@scout          qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small
+@scout          qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small
 @researcher     qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > chatgpt-main
 @builder:quick  qwen3:4b-instruct  gateway          local-coder (qwen3:4b-instruct) > local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-main
 @builder        unavailable        -                chatgpt-main > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main
@@ -226,7 +226,7 @@ chatgpt-previous      gateway  chatgpt-previous      no gateway set
 
 JOB             LIVE MODEL            VIA   STRICT  CHAIN
 @lead           desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > chatgpt-previous > local (laptop/qwen3:4b-instruct)
-@scout          unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small
+@scout          unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small
 @researcher     desk/qwen3:8b         desk          local (laptop/qwen3:4b-instruct) > chatgpt-small > chatgpt-main (desk/qwen3:8b)
 @builder:quick  desk/qwen3-coder:30b  desk          local-coder (desk/qwen3-coder:30b) > laptop/qwen3:4b-instruct
 @builder        desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main

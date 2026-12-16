@@ -26,7 +26,13 @@ frontier models for planning, hard building and the final review.
 models (on no plan), `chatgpt-main`, `chatgpt-previous`, `chatgpt-deep` and `chatgpt-small` spend a ChatGPT
 plan, and `copilot-gpt-main`, `copilot-gpt-deep`, `copilot-gpt-small`, `copilot-claude-main`,
 `copilot-claude-deep`, `copilot-claude-alt`, `copilot-claude-small` and `copilot-gemini` spend a Copilot
-plan. Say which of your models plays each role in `~/.config/ghost-shift/ghost.json`:
+plan. `gemini-deep`, `gemini-main`, `gemini-long` and `gemini-small` spend Google's Gemini API on a paid key,
+by the token, so every chain names them after the plans: `gemini-deep` and `gemini-main` are a third
+review family (Gemini reviews and never writes), `gemini-long` reads up to a million tokens for the
+Researcher, and `gemini-small` takes quick background jobs when your own models and the plans cannot.
+They share one plan in ghost's book (`gemini-api`): when the key's monthly budget or quota is spent, all four
+are skipped until it resets. Use a paid API key from your own cloud project: a personal sign-in is not
+meant for this, and a free key's prompts may be used to improve Google's products. Say which of your models plays each role in `~/.config/ghost-shift/ghost.json`:
 
 ```json
 {
