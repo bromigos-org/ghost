@@ -356,6 +356,9 @@ once and the judged arm has scored runs for it but zero passes. An arm with no c
 empty lost-case list. We use it to compare setups
 ([head-to-head-opencode-pi.md](head-to-head-opencode-pi.md)); run it only in a sandbox, as the model works in AUTO mode.
 
+The [loop guard benchmark protocol](loop-guard-benchmark.md) describes the three-arm comparison on
+the frozen b1 cases.
+
 ## Layout
 
 ```
