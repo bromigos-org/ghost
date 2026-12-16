@@ -211,9 +211,14 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
+| How many jobs run at once | `delegation.maxChildren` (3 by default). A `delegate` call past that is queued and starts in order when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
+| A git worktree for each job that writes code | `delegation.worktrees` (on by default). `false` has the job work in the Lead's folder instead ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
+| How long a claimed task lasts | `tasks.claimMs` (10 minutes by default). Anything the job's session does renews it, and a claim whose job went quiet is given back ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
+| When a review goes heavy | `review.lightMaxLines` (150 changed lines by default). Past it the Reviewer runs the checks and the Risk Reviewer is asked too ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | Your instructions and skills from other tools | Read by default: AGENTS.md, CLAUDE.md, your own instructions file, and the Agent Skills of Claude Code, Codex, Copilot, Cursor and Gemini CLI. `ghost context` shows them; `context` turns parts off ([docs/context.md](docs/context.md)) |
 | MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
+| Your sessions in BRODEC (optional) | `account`. `{ "store": "https://sessions.example.org" }` says where your company's session store is; `ghost login` signs in to your Bromigos account and `ghost logout` forgets it ([docs/reference.md#your-sessions-in-brodec](docs/reference.md#your-sessions-in-brodec)) |
 
 The roles, the jobs and every option: [docs/reference.md](docs/reference.md).
 
