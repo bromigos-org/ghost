@@ -91,6 +91,36 @@ export async function listModels(url, key, { timeoutMs = 10_000 } = {}) {
   }
 }
 
+// What a LiteLLM gateway says about each of its models (`/model/info`, readable with the same key): the model
+// behind each name, without its provider's prefix, the provider (who serves and bills it), and its price per
+// million tokens when it has one. { <name>: { model, provider, input, output } }, or null when the gateway
+// is not LiteLLM or does not answer: then every model is shown by its own name. Best effort, never in the way.
+export async function modelInfo(url, key, { timeoutMs = 4000 } = {}) {
+  if (!url) return null
+  try {
+    const response = await fetch(`${url}/model/info`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(timeoutMs) })
+    if (!response.ok) return null
+    const body = await response.json()
+    const info = {}
+    for (const entry of body.data ?? []) {
+      const name = entry?.model_name
+      const route = entry?.litellm_params?.model
+      if (typeof name !== "string" || typeof route !== "string" || info[name]) continue
+      const cut = route.indexOf("/")
+      const perMillion = (value) => (Number.isFinite(value) && value > 0 ? Number((value * 1e6).toPrecision(6)) : 0)
+      info[name] = {
+        model: cut > 0 ? route.slice(cut + 1) : route,
+        provider: cut > 0 ? route.slice(0, cut) : null,
+        input: perMillion(entry.model_info?.input_cost_per_token),
+        output: perMillion(entry.model_info?.output_cost_per_token),
+      }
+    }
+    return Object.keys(info).length ? info : null
+  } catch {
+    return null
+  }
+}
+
 function writeAtomic(file, text, mode) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.tmp`
