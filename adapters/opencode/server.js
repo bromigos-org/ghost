@@ -25,6 +25,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   agentId,
+  displayName,
   fromAgentId,
   getJob,
   parseMentions,
@@ -127,7 +128,7 @@ export function agentFor(row, provider, { mcp = {}, servers = null, jobs = {} } 
   const entry = getJob(row.job)
   return {
     id: agentId(row.job, row.lane),
-    name: row.lane && row.lane !== "standard" ? `${entry.name} · ${row.lane}` : entry.name,
+    name: displayName(row.job, row.lane),
     description: `${entry.purpose} When: ${entry.when}`,
     mode: entry.primary ? "primary" : "subagent",
     model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
@@ -387,7 +388,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const spec = {
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
-      title: `${entry.name}: ${input.goal}`.slice(0, 80),
+      title: `${displayName(input.job, input.lane)}: ${input.goal}`.slice(0, 80),
       metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, caller: context.sessionID, model: pickId(row), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import { test } from "node:test"
 import {
-  agentId, chainFor, doctorModels, familyOf, formatDoctor, fromAgentId, JOB_IDS, JOBS, parseMentions,
+  agentId, chainFor, displayName, doctorModels, familyOf, formatDoctor, fromAgentId, JOB_IDS, JOBS, parseMentions,
   parseRung, resolve, resolveAll, ROLES, served, systemPrompt, validateRegistry,
 } from "../src/index.js"
 
@@ -12,7 +12,13 @@ test("the registry is sound and has the 21 jobs of the roster", () => {
   for (const id of ["lead", "planner", "plan-reviewer", "architect", "scout", "researcher", "builder", "designer", "writer", "tester",
     "reviewer", "risk-reviewer", "verifier", "judge", "ci-doctor", "security", "archivist", "triage", "ops", "release", "analyst"])
     assert.ok(JOB_IDS.includes(id), id)
-  assert.ok(JOBS.every((job) => job.character === null), "characters are not cast yet")
+  // Every job is cast: "Job · Name", called by its job (@builder); no name twice.
+  assert.ok(JOBS.every((job) => typeof job.character === "string" && /^[A-Z][A-Za-z]+$/.test(job.character)))
+  assert.equal(new Set(JOBS.map((job) => job.character)).size, JOBS.length)
+  assert.equal(displayName("builder"), "Builder · Max")
+  assert.equal(displayName("builder", "quick"), "Builder · Max · quick")
+  assert.equal(displayName("builder", "standard"), "Builder · Max")
+  assert.equal(displayName("lead"), "Lead · VECTOR")
 })
 
 test("registry rules catch a strict chain ending on the lab model and a delegating child", () => {
@@ -65,12 +71,12 @@ test("@job addressing finds jobs and lanes and ignores everything else", () => {
 
 test("prompts: the job's own text plus its family preset", () => {
   const lead = systemPrompt("lead", "gpt")
-  assert.match(lead, /You are the Lead/)
+  assert.match(lead, /^You are the Lead, called VECTOR, on a Ghost Shift crew\./)
   assert.match(lead, /delegate tool/)
   assert.match(lead, /comes back to you as a message when it finishes, even after you end your turn/)
   assert.match(lead, /no repeated git diff/)
   const quick = systemPrompt("builder", "open", { lane: "quick" })
-  assert.match(quick, /Builder \(quick lane\)/)
+  assert.match(quick, /^You are the Builder \(quick lane\), called Max, on/)
   assert.match(quick, /ESCALATE/)
   assert.match(systemPrompt("tester", "open"), /never product code/)
   assert.match(lead, /shared task list with the tasks tool/)
