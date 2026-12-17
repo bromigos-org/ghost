@@ -140,13 +140,13 @@ export async function accountsCommand(args, {
       const servers = serverNames(config)
       const chatgpt = has("openai") && linked.openai.method !== "key"
       const menu = [
-        ["Claude Code", claudeNow?.ready ? "connected" : claudeNow ? `off: ${claudeNow.why}` : "your Claude plan, through the claude program you signed in to", () => claudeSetup(["--claude"])],
         ["ChatGPT", chatgpt ? "connected" : "your ChatGPT plan; you approve it in the browser", () => signIn("openai", device ? "device" : null)],
         ["GitHub Copilot", has("github-copilot") ?? "your Copilot plan; you approve a code on github.com", () => signIn("github-copilot")],
         ["An API key", keyed.length ? `connected: ${keyed.join(", ")}` : "OpenAI, Anthropic, Gemini or OpenRouter; billed for what you use", async () => {
           const name = (await question("Which one: openai, anthropic, gemini or openrouter? ")).toLowerCase()
           return Object.hasOwn(KEYS, name) ? saveKey(name) : (error("ghost: that is not one of them."), 1)
         }],
+        ["Claude Code", claudeNow?.ready ? "connected" : claudeNow ? `off: ${claudeNow.why}` : "the claude program you installed and signed in to, on your own plan", () => claudeSetup(["--claude"])],
         ["Local models", servers.length ? `connected: ${servers.join(", ")}` : "Ollama, LM Studio or vLLM on your own computers; free", localSetup],
         ["A gateway", gateway() ? "connected" : "one address of your own that serves several models", async () => {
           const url = await question("Its address (https://.../v1): ")

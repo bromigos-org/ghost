@@ -145,7 +145,7 @@ import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand } from "../packages/account/src/index.js"
-import { computerCommand, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
+import { computerCommand, OWN_ACCOUNTS, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
 import { handoffKey } from "../packages/transfer/src/handoff.js"
 import { createImporter, transcript as importBody } from "../adapters/opencode/lib/native.js"
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
@@ -690,6 +690,12 @@ function bromigosCommand(args) {
     writeConfig: writeUserConfig,
     saveGateway: ({ url, key, store }) => setup({ url, key, store: store || defaultStore(), configFile: userConfigPath(), readConfig: () => userConfig() }),
     handoffKey: ownHandoffKey,
+    // An account with no lab connects its own models, right here when there is someone to ask.
+    ownAccounts: () => {
+      if (!(process.stdin.isTTY && process.stdout.isTTY)) return console.log(OWN_ACCOUNTS), 0
+      console.log("\nYou are signed in. Now connect your own models.")
+      return accountsSetup([])
+    },
   })
 }
 

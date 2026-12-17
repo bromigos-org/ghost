@@ -70,7 +70,7 @@ ghost                                      # or: ghost run "@scout where is the 
 ```
 
 `ghost setup` checks the gateway answers, saves it, and shows every job with the model it runs on now.
-No local models? `ghost setup accounts` connects your own ChatGPT or Copilot plan, Claude Code, or an API key.
+No local models? `ghost setup accounts` connects your own ChatGPT or Copilot plan, or an API key.
 Using a hosted or company gateway? `ghost setup --gateway https://your-gateway.example/v1` asks for the
 key and keeps it in your login keyring, never in a config file.
 

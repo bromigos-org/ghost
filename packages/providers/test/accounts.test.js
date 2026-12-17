@@ -197,13 +197,13 @@ test("ChatGPT and Copilot sign in through OpenCode's own sign-in; one that did n
 })
 
 test("the walk-through: one line per kind, what is connected, and what still has no model", async () => {
-  const r = rig({ terminal: true, answers: ["9", "4", "openai", "1", "5", "6", "https://models.example/v1", ""] })
+  const r = rig({ terminal: true, answers: ["9", "3", "openai", "4", "5", "6", "https://models.example/v1", ""] })
   assert.equal(await r.run(), 0)
   const said = r.said()
-  for (const [i, kind] of ["Claude Code", "ChatGPT", "GitHub Copilot", "An API key", "Local models", "A gateway"].entries()) assert.match(said, new RegExp(`  ${i + 1}  ${kind}`))
+  for (const [i, kind] of ["ChatGPT", "GitHub Copilot", "An API key", "Claude Code", "Local models", "A gateway"].entries()) assert.match(said, new RegExp(`  ${i + 1}  ${kind}`))
   assert.match(said, /a number from 1 to 6/)
-  assert.match(said, /4  An API key      ✓ connected: OpenAI/)
-  assert.match(said, /2  ChatGPT         your ChatGPT plan/, "a key is not a plan")
+  assert.match(said, /3  An API key      ✓ connected: OpenAI/)
+  assert.match(said, /1  ChatGPT         your ChatGPT plan/, "a key is not a plan")
   assert.deepEqual(r.signed, [["claude", "--claude"], ["local"], ["gateway", "https://models.example/v1"]])
   assert.match(said, /Ready: cd your-project && ghost$/)
   assert.ok(!said.includes(KEY))

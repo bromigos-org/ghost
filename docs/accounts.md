@@ -10,12 +10,14 @@ It shows each kind, whether it is connected, and what it needs. Pick a number; p
 
 | | What it is | What you do |
 | --- | --- | --- |
-| Claude Code | your Claude plan, through the `claude` program you installed | sign in there once, with `/login` ([claude-code.md](claude-code.md)) |
 | ChatGPT | your ChatGPT plan | approve it in the browser, or with a code from another device |
 | GitHub Copilot | your Copilot plan | approve a code on github.com |
 | An API key | OpenAI, Anthropic, Gemini or OpenRouter, billed for what you use | paste the key; it is not shown |
+| Claude Code | the Claude Code program you installed, on your own Claude plan | sign in there once, with `/login` ([claude-code.md](claude-code.md)) |
 | Local models | Ollama, LM Studio or vLLM on your own computers | name the ones ghost found |
 | A gateway | one address of your own that serves several models | give its address and key |
+
+**Not yet tried with a real account:** signing in to ChatGPT and to Copilot. Both have been tested with stand-ins only.
 
 **One account is enough** for a Lead and a Builder. ghost then says in one line which jobs still have no model and
 what they wait for. Those are mostly the reviewers and planners, which are strict: they stay off rather than run
