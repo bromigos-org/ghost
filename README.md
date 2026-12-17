@@ -39,6 +39,13 @@ it. No account, no telemetry, and your code goes only to the models you connect.
 curl -fsSL https://bromigos.org/ghost/install.sh | sh
 ```
 
+**👻 With a Bromigos lab:** one command on a new computer, then one sign-in. It also fetches Node.js if there is
+none, joins your lab's private network, connects its models and brings your sessions:
+
+```sh
+curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --setup bromigos
+```
+
 **📦 With npm:** coming soon. Until `@bromigos/ghost` is on npm, use the line above: it installs the same
 package from [ghost's GitHub release](https://github.com/bromigos-org/ghost/releases/latest), checked
 against the release's sha256.

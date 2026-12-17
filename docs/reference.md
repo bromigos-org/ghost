@@ -379,6 +379,27 @@ Code and Codex sessions ghost mirrors (their own hooks register those). The log 
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
 
+### Set up a computer of yours with your account
+
+On a computer of yours that has ghost, `ghost setup bromigos` does the whole set-up with one sign-in. On one
+that does not, `install.sh --setup bromigos` installs ghost first, with Node.js in ghost's own folder when there
+is none, and puts `~/.local/bin` on your PATH. It:
+
+1. signs in to your Bromigos account, as `ghost login` does, and opens the page for you;
+2. asks your account which lab it belongs to: where its private network is joined and where its session store is;
+3. joins that network with Tailscale, unless the store answers already. On a Mac without Tailscale it installs
+   it (with Homebrew, else it opens Tailscale's own installer); macOS asks for your password and to allow the
+   network extension. A Tailscale on another network is switched only with `--switch-network`;
+4. gets the lab gateway's address and key, kept as `ghost setup --gateway` keeps them;
+5. turns on `account` (your sessions in BRODEC, and `transcripts`, so `ghost continue` picks them up on your
+   other computers) and sets `company`. What you set yourself stays: `transcripts: false`, another `company`, or
+   `account: false`;
+6. makes this computer's hand-off key and has the companies you own take it (`ghost handoff key --register`
+   does this step alone). Only the public half leaves the computer.
+
+A step that cannot finish is marked ✗ and the rest is done; run it again to finish. `--company` picks a lab when
+your account has several, `--no-network` leaves the network to you.
+
 ### Continue a session on another of your computers
 
 Your ghost session from one computer carries on on another (your desktop's, on your laptop), through your
