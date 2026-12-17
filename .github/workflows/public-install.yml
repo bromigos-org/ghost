@@ -1,0 +1,39 @@
+name: Install from the public address
+
+# After each release, and by hand: a Mac with no Node.js installs ghost the way the website says, from the public
+# address, up to the sign-in (scripts/public-install.sh). mac.yml tests a commit before its release; this tests what
+# people get. With no macOS runner free, run it again by hand.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version expected, e.g. 0.1.7 (empty takes any)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: The published ghost installs on a Mac
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Install it as a new computer would
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          [ -n "$VERSION" ] || VERSION="${TAG#v}"
+          sh scripts/public-install.sh "$VERSION"
