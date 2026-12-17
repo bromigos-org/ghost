@@ -70,6 +70,7 @@ ghost                                      # or: ghost run "@scout where is the 
 ```
 
 `ghost setup` checks the gateway answers, saves it, and shows every job with the model it runs on now.
+No local models? `ghost setup accounts` connects your own ChatGPT or Copilot plan, or an API key.
 Using a hosted or company gateway? `ghost setup --gateway https://your-gateway.example/v1` asks for the
 key and keeps it in your login keyring, never in a config file.
 
@@ -215,6 +216,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | To set | Use |
 | --- | --- |
 | The gateway | `ghost setup` writes `gateway`. `GHOST_GATEWAY_URL` and `GHOST_GATEWAY_KEY` override it for one shell |
+| Your own ChatGPT or Copilot plan, or an API key | `ghost setup accounts` walks you through each and writes `accounts` (model names only; sign-ins and keys stay in ghost's own database) ([docs/accounts.md](docs/accounts.md)) |
 | A private certificate authority | `ghost setup --ca /path/to/ca.pem` |
 | More servers of your own, no gateway needed | `ghost setup --server desk --url http://desk:11434/v1`, or `ghost setup --scan` to find Ollama, LM Studio and vLLM on your network, writes `servers`. Keys stay in your keyring |
 | Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |

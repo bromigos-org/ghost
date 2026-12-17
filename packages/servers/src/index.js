@@ -45,7 +45,8 @@ export function validateServers(servers) {
 // The named servers' names, in ghost.json's order (the gateway is not among them).
 export const serverNames = (user = {}) => Object.keys((user && typeof user.servers === "object" && !Array.isArray(user.servers) && user.servers) || {}).filter((name) => name !== DEFAULT_SERVER)
 
-export const providerId = (name) => (name === DEFAULT_SERVER ? "lab" : `ghost-${name}`)
+// An account of yours (packages/providers) is a server with no address: OpenCode's own provider for it, as `entry.account`.
+export const providerId = (name, entry = null) => (name === DEFAULT_SERVER ? "lab" : (entry?.account ?? `ghost-${name}`))
 export const keyEnv = (name) => (name === DEFAULT_SERVER ? "GHOST_GATEWAY_KEY" : `GHOST_SERVER_${name.toUpperCase().replace(/-/g, "_")}_KEY`)
 const trim = (url) => (url || "").trim().replace(/\/+$/, "")
 
@@ -86,7 +87,7 @@ export async function listServers({ gateway = null, servers = [], timeoutMs = 40
 export function pluginServers({ gatewayUrl = null, servers = [] } = {}) {
   return Object.fromEntries([
     ...(gatewayUrl ? [[DEFAULT_SERVER, { provider: providerId(DEFAULT_SERVER), url: gatewayUrl, keyEnv: keyEnv(DEFAULT_SERVER) }]] : []),
-    ...servers.map((server) => [server.name, { provider: providerId(server.name), url: server.url, keyEnv: keyEnv(server.name) }]),
+    ...servers.map((server) => [server.name, server.account ? { provider: server.account, account: true } : { provider: providerId(server.name), url: server.url, keyEnv: keyEnv(server.name) }]),
   ])
 }
 

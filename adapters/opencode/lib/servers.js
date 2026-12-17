@@ -38,6 +38,8 @@ export function serverMap(options = {}, provider = options.provider ?? "lab") {
 // Whether a server answers: its /models, with its key from the environment ghost set for OpenCode. Any
 // answer below 500 counts (a 401 is a server that is up and wants a key).
 export async function probeServer(entry, { env = process.env, timeoutMs = 5000 } = {}) {
+  // An account has no address to ask: its next turn says whether it answers.
+  if (entry?.account) return true
   if (!entry?.url) return false
   const key = entry.keyEnv ? env[entry.keyEnv] : ""
   try {

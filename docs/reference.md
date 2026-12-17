@@ -482,6 +482,7 @@ packages/control     the control socket: protocol, same-user Unix socket, permis
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code and Codex sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
+packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)
 packages/claude      your own Claude Code program: found, asked if it is signed in, run with ghost's tools  (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts

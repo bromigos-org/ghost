@@ -64,6 +64,7 @@ function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.lo
       writeConfig: (next) => fs.writeFileSync(configFile, JSON.stringify(next)),
       saveGateway: async (gate) => (w.saved.push(gate), { url: gate.url, models: ["a", "b"] }),
       handoffKey: () => KEY,
+      ...(w.extra ?? {}),
       open: (url) => w.opened.push(url),
       sleep: async () => {},
       waitMs: 60,
@@ -168,6 +169,20 @@ test("an account with no lab is never shown, offered or connected to anyone else
   assert.deepEqual(w.opened, ["https://account.example.org/device?user_code=BCDFGHJK"])
   // With the real defaults, the words name no host of Bromigos's.
   assert.doesNotMatch(w.said(), /bromigos\.org|tailscale|network/i)
+})
+
+test("an account with no lab goes on to its own accounts, and only such an account does", async (t) => {
+  const none = world(t, { labs: [], joined: false, server: null })
+  none.net.loggedOut = true
+  let walked = 0
+  none.extra = { ownAccounts: () => (walked++, 7) }
+  assert.equal(await none.run(), 7, "what the walk-through answers")
+  assert.equal(walked, 1)
+  assert.deepEqual([...new Set(none.requests.map(({ url }) => new URL(url).hostname))].sort(), ["account.example.org", "auth.example.org"])
+  assert.deepEqual([none.commands, none.saved, none.keys.size, none.config()], [[], [], 0, {}], "no network, key or setting of a lab")
+  const lab = world(t)
+  lab.extra = { ownAccounts: () => assert.fail("this account has a lab") }
+  assert.equal(await lab.run(), 0, lab.said())
 })
 
 test("several labs, bad addresses, a lab with no gateway", async (t) => {

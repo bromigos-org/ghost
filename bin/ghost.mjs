@@ -14,6 +14,8 @@
 //               [--key-stdin | --no-key] [--ca <file>]   computer's Ollama, under a name: "desk"
 //   ghost setup --scan [--host <name>]...   find Ollama, LM Studio and vLLM on your own network (mDNS, this
 //               [--no-mdns] [--json]         computer and the hosts you name) and keep the ones you name
+//   ghost setup accounts                connect your own accounts, one at a time: ChatGPT, Copilot, an API key, Claude
+//                                       Code, local models or a gateway; shows what is connected (docs/accounts.md)
 //   ghost setup --claude [--lead]       let the jobs' CC: rungs (and, with --lead, the Lead) run on your own signed-in
 //                                       Claude Code, on your Claude plan; --no-claude stops it (docs/claude-code.md)
 //   ghost doctor --models [--json]      every role's server and model and whether it is up, every job and
@@ -134,13 +136,16 @@ import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
 import { claudeConfig, claudeStatus, validateClaude, withLead } from "../packages/claude/src/index.js"
+import { accountsCommand } from "../packages/providers/src/cli.js"
+import { validateAccounts, withAccounts } from "../packages/providers/src/index.js"
+import { openHost } from "../adapters/opencode/lib/private.js"
 import { claudeSetup } from "../packages/claude/src/cli.js"
 import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand } from "../packages/account/src/index.js"
-import { computerCommand, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
+import { computerCommand, OWN_ACCOUNTS, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
 import { handoffKey } from "../packages/transfer/src/handoff.js"
 import { createImporter, transcript as importBody } from "../adapters/opencode/lib/native.js"
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
@@ -254,6 +259,8 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  const accountProblems = validateAccounts(config.accounts)
+  if (accountProblems.length) throw new Error(`${file}: ${accountProblems.join("; ")}`)
   const claudeProblems = validateClaude(config.claude)
   if (claudeProblems.length) throw new Error(`${file}: ${claudeProblems.join("; ")}`)
   const jobProblems = validateJobOverrides(config.jobs)
@@ -273,7 +280,7 @@ export function userConfig(file = userConfigPath()) {
 // lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
 // each server's list by name (null: it did not answer; missing: not asked).
 export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null, claude = null } = {}) {
-  user = withLead(user)
+  user = withAccounts(withLead(user), { gateway: Boolean(gateway), live: live ?? lives?.[DEFAULT_SERVER] ?? null, claude })
   if (serverNames(user).length) return withContext(serverSettings({ gateway, user, claude, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
@@ -355,6 +362,11 @@ function serverSettings({ gateway, user, lives, claude = null }) {
   const available = []
   const down = []
   for (const server of [DEFAULT_SERVER, ...names]) {
+    // An account of yours: OpenCode has its provider and its sign-in; ghost names the models it may use.
+    if (user.servers?.[server]?.account) {
+      available.push(...user.servers[server].models.map((id) => qualify(server, id)))
+      continue
+    }
     if (!urls[server]) continue
     const listed = lives?.[server]
     if (listed === null) down.push(server)
@@ -367,12 +379,12 @@ function serverSettings({ gateway, user, lives, claude = null }) {
   const config = baseSettings(user, {
     models,
     available,
-    servers: pluginServers({ gatewayUrl: urls[DEFAULT_SERVER], servers: names.map((name) => ({ name, url: urls[name] })) }),
+    servers: pluginServers({ gatewayUrl: urls[DEFAULT_SERVER], servers: names.map((name) => ({ name, url: urls[name], account: user.servers[name].account })) }),
     ...(down.length ? { serversDown: down } : {}),
     ...claudeOptions(claude),
   })
   const lead = resolve("lead", { available: new Set(available), models, chains, servers: names, down: new Set(down), engines: enginesOf(claude) })
-  if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `${providerId(lead.server)}/${lead.model}`
+  if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `${providerId(lead.server, user.servers[lead.server])}/${lead.model}`
   if (Object.keys(providers).length) config.providers = providers
   return config
 }
@@ -419,6 +431,7 @@ const SETUP_USAGE = [
   "       ghost setup --server <name> --url <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]",
   "       ghost setup --scan [--host <name>]... [--no-mdns] [--json]",
   "       ghost setup bromigos   (a computer of yours, with your Bromigos account)",
+  "       ghost setup accounts [--chatgpt [--device] | --copilot | --key openai|anthropic|gemini|openrouter | --claude | --forget <account>]",
   "       ghost setup --claude [--lead | --no-lead] | --no-claude",
 ].join("\n")
 
@@ -505,10 +518,11 @@ async function main(argv) {
       console.error("usage: ghost doctor --models [--json]")
       return 2
     }
-    const user = withLead(userConfig())
-    const named = serverNames(user).length
-    const { gateway: gatewayState, named: servers } = named ? await allLives() : { gateway: await gatewayModels(), named: null }
-    const claude = await claudeNow(user)
+    const named = serverNames(userConfig()).length
+    const [{ gateway: gatewayState, named: found }, claude] = await Promise.all([named ? allLives() : gatewayModels().then((state) => ({ gateway: state, named: null })), claudeNow()])
+    const user = withAccounts(withLead(userConfig()), { gateway: Boolean(gatewayUrl()), live: gatewayState?.models ?? null, claude })
+    const own = Object.entries(user.servers ?? {}).filter(([, entry]) => entry.account).map(([name, entry]) => [name, { account: true, checked: true, models: entry.models }])
+    const servers = named || own.length ? { ...(found ?? {}), ...Object.fromEntries(own) } : null
     const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
     console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report))
     return 0
@@ -530,6 +544,7 @@ async function main(argv) {
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
   if (command === "setup" && rest[0] === "bromigos") return bromigosCommand(rest.slice(1))
+  if (command === "setup" && rest[0] === "accounts") return accountsSetup(rest.slice(1))
   if (command === "setup") return setupCommand(rest)
   // The ticket service is the lab's, like the gateway: trust the CA `ghost setup` kept for it (Node reads
   // its own bundle, not the system's store), so `ghost ticket` and `ghost tickets setup` reach it.
@@ -675,6 +690,12 @@ function bromigosCommand(args) {
     writeConfig: writeUserConfig,
     saveGateway: ({ url, key, store }) => setup({ url, key, store: store || defaultStore(), configFile: userConfigPath(), readConfig: () => userConfig() }),
     handoffKey: ownHandoffKey,
+    // An account with no lab connects its own models, right here when there is someone to ask.
+    ownAccounts: () => {
+      if (!(process.stdin.isTTY && process.stdout.isTTY)) return console.log(OWN_ACCOUNTS), 0
+      console.log("\nYou are signed in. Now connect your own models.")
+      return accountsSetup([])
+    },
   })
 }
 
@@ -692,6 +713,30 @@ async function registerKeyCommand(args) {
   const words = { registered: "takes hand-offs from this computer now", kept: "takes hand-offs from this computer already", full: "has as many computers as it may", not_owner: "takes keys only from an owner", failed: "did not take the key" }
   for (const { company, status } of results) console.log(`${company}: ${words[status] ?? status}`)
   return results.every(({ status }) => ["registered", "kept"].includes(status)) ? 0 : 3
+}
+
+// `ghost setup accounts`: packages/providers/src/cli.js, with OpenCode doing the sign-ins (lib/private.js).
+function accountsSetup(args) {
+  const binary = opencodeHost().binary
+  const env = { ...process.env, OPENCODE_DB: path.join(ROOT, "ghost.db") }
+  fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 })
+  return accountsCommand(args, {
+    readConfig: () => userConfig(),
+    writeConfig: writeUserConfig,
+    host: () => openHost({ binary, env }),
+    claude: claudeNow,
+    claudeSetup: (flags) => claudeSetup(flags, { readConfig: () => userConfig(), writeConfig: writeUserConfig }),
+    localSetup: () => setupCommand(["--scan", "--no-doctor"]),
+    gatewaySetup: (url) => setupCommand(["--gateway", url, "--no-doctor"]),
+    gateway: () => gatewayUrl(),
+    report: async () => {
+      const named = serverNames(userConfig()).length
+      const [lives, claude] = await Promise.all([named ? allLives().then((all) => all.lives) : gatewayUrl() ? gatewayModels().then(({ models }) => ({ [DEFAULT_SERVER]: models })) : {}, claudeNow()])
+      const { plugins } = settings({ lives, live: lives[DEFAULT_SERVER] ?? null, claude })
+      const options = plugins[0].options
+      return resolveAll({ available: new Set(options.available ?? []), models: options.models, servers: Object.keys(options.servers ?? {}).filter((name) => name !== DEFAULT_SERVER), chains: options.fallover?.chains ?? {}, engines: enginesOf(claude) })
+    },
+  })
 }
 
 function writeUserConfig(next) {
@@ -713,7 +758,7 @@ function caBundle(files) {
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(argv, { session = true } = {}) {
   const host = opencodeHost()
-  if (session && !gatewayUrl()) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is.")
+  if (session && !gatewayUrl() && !Object.keys(userConfig().accounts ?? {}).length && !serverNames(userConfig()).length && !claudeConfig(userConfig())) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is. Your own accounts: ghost setup accounts.")
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()

@@ -37,9 +37,10 @@ export const accountSiteOf = (env = process.env) => trim(env.BROMIGOS_ACCOUNT_UR
 export const OWN_ACCOUNTS = [
   "",
   "You are signed in. Now connect your own models; ghost uses only what you connect:",
+  "  each kind, one at a time                       ghost setup accounts",
   "  Ollama, LM Studio or vLLM on your computers    ghost setup --scan",
   "  a gateway or server of your own                ghost setup --gateway <url>",
-  "  an API key of your own (OpenAI, for example)   ghost setup --server openai --url https://api.openai.com/v1",
+  "  an API key of your own (or anthropic, gemini)  ghost setup accounts --key openai",
   "Then: cd your-project && ghost",
 ].join("\n")
 

@@ -148,7 +148,8 @@ A role with no entry is asked for by its own name, so a gateway that serves the 
 needs no map at all. `GHOST_GATEWAY_URL` and `GHOST_GATEWAY_KEY` in the environment override what setup
 kept, for one shell.
 
-**A ChatGPT or Copilot plan.** *Not yet walked for this page.* ghost reaches a plan the same way: through
+**A ChatGPT or Copilot plan, or an API key.** `ghost setup accounts` connects your own ([accounts.md](accounts.md)).
+*Not yet walked for this page.* A plan can also come through
 a gateway that signs in to it (LiteLLM has sign-in providers for both), with the `chatgpt-` or `copilot-`
 roles mapped to the models it serves. A Claude plan is used through the `CC:` rungs on your own
 signed-in Claude Code, never through a gateway ([claude-code.md](claude-code.md)).

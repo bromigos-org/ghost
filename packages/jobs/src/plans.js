@@ -23,6 +23,8 @@ export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server
 export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2 }
 
 const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)|claude_code_usage_limit|resource_exhausted|crossed budget/i
+// OpenCode's own names for a plan that ran out, spelled from their parts as the down kinds below are.
+const PLAN_KINDS = new Set(["quota", "chatgpt-limit", "chatgpt-workspace-limit", "free-limit"].map((name) => `provider.${name}`))
 const RATE = /rate_limit_error|rate_limit_exceeded|rate limit|too many requests/i
 
 const text = (value) => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value))
@@ -66,7 +68,7 @@ export function limitFrom(error, { now = Date.now(), minRetryMs = DEFAULTS.minRe
   if (!error) return null
   const raw = `${text(error.message)}\n${text(error.body)}`
   const status = Number.isInteger(error.status) ? error.status : null
-  const quota = error.kind === "provider.quota" || status === 402 || QUOTA.test(raw)
+  const quota = PLAN_KINDS.has(error.kind) || status === 402 || QUOTA.test(raw)
   const rate = error.kind === "provider.rate-limit" || status === 429 || RATE.test(raw)
   if (raw.includes("claude_code_signed_out")) return { provider: "claude-code", status, resets_at: null, why: "signed_out" }
   if (!quota && !rate) return null

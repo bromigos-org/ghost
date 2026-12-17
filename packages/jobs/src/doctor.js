@@ -38,7 +38,7 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
   })
   const serverRows = [
     { name: DEFAULT_SERVER, url: gateway.url ?? null, checked: Boolean(gateway.checked), up: upOf(DEFAULT_SERVER), models: gateway.models?.length ?? null, error: gateway.error ?? null },
-    ...names.map((name) => ({ name, url: servers[name]?.url ?? null, checked: Boolean(servers[name]?.checked), up: upOf(name), models: servers[name]?.models?.length ?? null, error: servers[name]?.error ?? null })),
+    ...names.map((name) => ({ name, ...(servers[name]?.account ? { account: true } : {}), url: servers[name]?.url ?? null, checked: Boolean(servers[name]?.checked), up: upOf(name), models: servers[name]?.models?.length ?? null, error: servers[name]?.error ?? null })),
   ]
   return { gateway, servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
 }
@@ -66,6 +66,10 @@ export function formatDoctor(report) {
         : "gateway: not checked (set the gateway URL and key to check live routes)",
   )
   for (const server of named) {
+    if (server.account) {
+      out.push(`account ${server.name}: connected, ${count(server.models, "model", "models")} in use (ghost setup accounts)`)
+      continue
+    }
     out.push(
       server.up
         ? `server ${server.name}: up, ${count(server.models, "model", "models")} (${server.url})`
