@@ -37,7 +37,7 @@
       },
       "models": {
         "chatgpt-main": {
-          "name": "chatgpt-main",
+          "name": "chatgpt-main · ChatGPT plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -53,7 +53,39 @@
           }
         },
         "qwen3:8b": {
-          "name": "qwen3:8b",
+          "name": "qwen3:8b · own model",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "local": {
+          "name": "local · own model",
+          "package": "@opencode/ai/providers/openai-compatible",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "name": "gpt-6.2-sol",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,

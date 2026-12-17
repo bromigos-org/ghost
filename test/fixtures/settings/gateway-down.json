@@ -30,7 +30,7 @@
       },
       "models": {
         "chatgpt-main": {
-          "name": "chatgpt-main",
+          "name": "chatgpt-main · ChatGPT plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -46,7 +46,7 @@
           }
         },
         "chatgpt-previous": {
-          "name": "chatgpt-previous",
+          "name": "chatgpt-previous · ChatGPT plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -62,7 +62,7 @@
           }
         },
         "local": {
-          "name": "local",
+          "name": "local · own model",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -78,7 +78,7 @@
           }
         },
         "copilot-claude-deep": {
-          "name": "copilot-claude-deep",
+          "name": "copilot-claude-deep · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -94,7 +94,7 @@
           }
         },
         "chatgpt-deep": {
-          "name": "chatgpt-deep",
+          "name": "chatgpt-deep · ChatGPT plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -110,7 +110,7 @@
           }
         },
         "copilot-gpt-deep": {
-          "name": "copilot-gpt-deep",
+          "name": "copilot-gpt-deep · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -126,7 +126,7 @@
           }
         },
         "gemini-deep": {
-          "name": "gemini-deep",
+          "name": "gemini-deep · Gemini API",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -142,7 +142,7 @@
           }
         },
         "copilot-claude-alt": {
-          "name": "copilot-claude-alt",
+          "name": "copilot-claude-alt · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -158,7 +158,7 @@
           }
         },
         "chatgpt-small": {
-          "name": "chatgpt-small",
+          "name": "chatgpt-small · ChatGPT plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -174,7 +174,7 @@
           }
         },
         "copilot-gpt-small": {
-          "name": "copilot-gpt-small",
+          "name": "copilot-gpt-small · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -190,7 +190,7 @@
           }
         },
         "copilot-claude-small": {
-          "name": "copilot-claude-small",
+          "name": "copilot-claude-small · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -206,7 +206,7 @@
           }
         },
         "gemini-small": {
-          "name": "gemini-small",
+          "name": "gemini-small · Gemini API",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -222,7 +222,7 @@
           }
         },
         "gemini-long": {
-          "name": "gemini-long",
+          "name": "gemini-long · Gemini API",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -238,7 +238,7 @@
           }
         },
         "local-coder": {
-          "name": "local-coder",
+          "name": "local-coder · own model",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -254,7 +254,7 @@
           }
         },
         "copilot-gpt-main": {
-          "name": "copilot-gpt-main",
+          "name": "copilot-gpt-main · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -270,7 +270,7 @@
           }
         },
         "copilot-claude-main": {
-          "name": "copilot-claude-main",
+          "name": "copilot-claude-main · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -286,7 +286,7 @@
           }
         },
         "copilot-gemini": {
-          "name": "copilot-gemini",
+          "name": "copilot-gemini · Copilot plan",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
@@ -302,7 +302,7 @@
           }
         },
         "gemini-main": {
-          "name": "gemini-main",
+          "name": "gemini-main · Gemini API",
           "package": "@opencode/ai/providers/openai-compatible",
           "limit": {
             "context": 128000,
