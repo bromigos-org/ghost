@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
+import crypto from "node:crypto"
 import http from "node:http"
+import zlib from "node:zlib"
 
 // The store's own rules for a device's events (agents sessions/sessions.py and agentlib/sessionids.py):
 // the anchor, the interactive key, and the registration's endpoint.
@@ -10,17 +12,24 @@ export const KEY_RE = new RegExp(`^(?:claude|codex|ghost)/${MACHINE}/${UUID}/[a-
 export const PANE_RE = /^[A-Za-z0-9%][A-Za-z0-9._:%-]{0,63}$/
 export const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 
+// The store names a session after its anchor: the same one for its events, its words and its history.
+export const sessionIdOf = (anchor) => `ses_${crypto.createHash("sha256").update(anchor).digest("hex").slice(0, 26)}`
+
 // A stand-in for the session store's people's port: POST /v1/t/<company>/own/append with a person's token.
 // Like the store, it puts the token's account on every event, lets the first account own an anchor, keeps
 // one event per key, and is 404 for a company the account is not a member of.
-export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] } } = {}) {
+export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] }, histories: keepsHistories = true, failPut = null } = {}) {
+  const histories = new Map() // anchor -> { session_id, sub, label, streams }
+  const historyPuts = []
   const sessions = new Map() // anchor -> { company, opened_by, events: [] }
   const keys = new Set()
   const requests = []
   const server = http.createServer((req, res) => {
-    let body = ""
-    req.on("data", (chunk) => (body += chunk))
+    const chunks = []
+    req.on("data", (chunk) => chunks.push(chunk))
     req.on("end", () => {
+      const sent = Buffer.concat(chunks)
+      const body = sent.toString("utf8")
       const reply = (status, value) => {
         res.writeHead(status, { "content-type": "application/json" })
         res.end(JSON.stringify(value))
@@ -31,8 +40,59 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
       const notFound = () => reply(404, { error: { code: "not_found", message: "not found" } })
       const tenant = /^\/v1\/t\/([a-z0-9-]+)\//.exec(req.url)?.[1]
       if (tenant && !(members[tenant] ?? []).includes(sub)) return notFound()
-      const idOf = (anchor) => `ses_${anchor}`
+      const idOf = sessionIdOf
       const byId = (id) => [...sessions.entries()].find(([anchor]) => idOf(anchor) === id)
+      // Your sessions' whole histories (own/history; agents sessions/history.py), with the store's own rules.
+      const url = new URL(req.url, "http://x")
+      const own = new RegExp(`^/v1/t/${tenant}/own/history(?:/([^/]+)(?:/([^/]+)(?:/(\\d+))?)?)?$`).exec(url.pathname)
+      if (own) {
+        if (!keepsHistories) return reply(409, { error: { code: "not_enabled", message: "this lab keeps no full histories yet" } })
+        const mine = own[1] ? [...histories.values()].find((entry) => entry.session_id === own[1] && entry.sub === sub) : null
+        if (own[1] && !mine) return notFound()
+        if (req.method === "POST" && own[1] && own[2] === "forget") {
+          histories.delete(mine.anchor)
+          return reply(200, { status: "forgotten" })
+        }
+        if (req.method === "POST") {
+          const q = Object.fromEntries(url.searchParams)
+          assert.deepEqual(Object.keys(q).sort(), ["anchor", "epoch", "first_turn", "part", "sha256", "stream", "turns"])
+          assert.match(q.anchor, new RegExp(`^(?:claude|codex|ghost):${MACHINE}/${UUID}$`))
+          assert.match(q.stream, /^(main|sub-[A-Za-z0-9][A-Za-z0-9_-]{0,90})$/)
+          assert.equal(crypto.createHash("sha256").update(sent).digest("hex"), q.sha256)
+          assert.ok(sent.length <= 8 * 1024 * 1024)
+          const [epoch, part, first_turn, turns] = [q.epoch, q.part, q.first_turn, q.turns].map(Number)
+          historyPuts.push({ anchor: q.anchor, stream: q.stream, epoch, part, bytes: sent.length })
+          if (failPut?.(historyPuts.length)) return reply(503, { error: { code: "unavailable", message: "the history's storage did not answer" } })
+          const entry = histories.get(q.anchor) ?? { anchor: q.anchor, session_id: sessionIdOf(q.anchor), sub, label: null, streams: {} }
+          if (entry.sub !== sub) return notFound()
+          let stream = entry.streams[q.stream] ?? { epoch: 0, parts: [] }
+          const refuse = (code) => reply(409, { error: { code, message: code, epoch: stream.epoch, next: stream.parts.length + 1 } })
+          if (epoch < stream.epoch) return refuse("older_epoch")
+          if (epoch > stream.epoch) {
+            if (part !== 1) return refuse("part_missing")
+            stream = { epoch, parts: [] }
+          }
+          if (part > stream.parts.length + 1) return refuse("part_missing")
+          const there = stream.parts[part - 1]
+          if (there?.sha256 === q.sha256) return reply(200, { session_id: entry.session_id, status: "present" })
+          if (there && part !== stream.parts.length) return refuse("part_settled")
+          if (there && first_turn + turns < there.first_turn + there.turns) return refuse("part_behind")
+          stream.parts[part - 1] = { part, sha256: q.sha256, bytes: sent.length, raw_bytes: zlib.gunzipSync(sent).length, first_turn, turns, body: sent }
+          entry.streams[q.stream] = stream
+          if (q.stream === "main" && part === 1) entry.label = JSON.parse(zlib.gunzipSync(sent).toString("utf8").split("\n")[0]).label ?? null
+          histories.set(q.anchor, entry)
+          return reply(200, { session_id: entry.session_id, status: "kept", bytes: sent.length })
+        }
+        if (own[3]) {
+          const part = mine.streams[own[2]]?.parts[Number(own[3]) - 1]
+          if (!part) return notFound()
+          res.writeHead(200, { "content-type": "application/gzip" })
+          return res.end(part.body)
+        }
+        if (own[1]) return reply(200, { session_id: mine.session_id, anchor: mine.anchor, label: mine.label, streams: Object.fromEntries(Object.entries(mine.streams).map(([name, { epoch, parts }]) => [name, { epoch, parts: parts.map(({ body: _, ...part }) => part) }])) })
+        const rows = [...histories.values()].filter((entry) => entry.sub === sub)
+        return reply(200, { histories: rows.map((entry) => ({ session_id: entry.session_id, short_id: null, engine: entry.anchor.split(":")[0], anchor: entry.anchor, label: entry.label, turns: entry.streams.main?.parts.reduce((sum, part) => sum + part.turns, 0) ?? 0, bytes: 1, subagents: Object.keys(entry.streams).filter((name) => name !== "main").length, updated_at: "2026-12-16T20:00:00Z" })) })
+      }
       // Your own session's transcript (own/transcript): a ghost: anchor this account opened; read back by it alone.
       if (req.method === "POST" && req.url === `/v1/t/${tenant}/own/transcript`) {
         const { anchor, run, lines, ...rest } = JSON.parse(body)
@@ -92,19 +152,19 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
         }
         const kept = sessions.get(anchor)
         if (kept && kept.opened_by !== sub) return { status: "refused", reason: "anchor_not_yours" }
-        if (keys.has(event.source.key)) return { status: "duplicate", session_id: `ses_${anchor}` }
+        if (keys.has(event.source.key)) return { status: "duplicate", session_id: sessionIdOf(anchor) }
         keys.add(event.source.key)
         const session = kept ?? { company: match[1], opened_by: sub, title: null, events: [] }
         if (event.session.title) session.title = event.session.title
         session.events.push({ type: event.type, payload: event.payload, actor: { kind: "person", id: sub } })
         sessions.set(anchor, session)
-        return { status: "appended", session_id: `ses_${anchor}` }
+        return { status: "appended", session_id: sessionIdOf(anchor) }
       })
       reply(200, { receipts })
     })
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
-  return { url: `http://127.0.0.1:${server.address().port}`, sessions, requests, close: () => new Promise((resolve) => server.close(resolve)) }
+  return { url: `http://127.0.0.1:${server.address().port}`, sessions, histories, historyPuts, requests, close: () => new Promise((resolve) => server.close(resolve)) }
 }
 
 

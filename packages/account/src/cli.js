@@ -2,13 +2,13 @@
 // While ghost runs it syncs by itself; this is for a check, or after the store was down.
 
 import path from "node:path"
-import { accountConfig, createAccountSync } from "./index.js"
+import { accountConfig, createAccountSync, lockHistory } from "./index.js"
 import { currentToken, keptSignIn, signIn, signOut } from "./signin.js"
 
-export const SYNC_USAGE = "usage: ghost sync [--json]"
+export const SYNC_USAGE = "usage: ghost sync [--json] [--history] [--quiet]"
 
 export async function syncCommand(args, { config, configFile, stateHome, env = process.env, fetchImpl = fetch, token, log = console.log, error = console.error }) {
-  const unknown = args.filter((arg) => arg !== "--json")
+  const unknown = args.filter((arg) => !["--json", "--history", "--quiet"].includes(arg))
   if (unknown.length) {
     error(SYNC_USAGE)
     return 2
@@ -19,11 +19,16 @@ export async function syncCommand(args, { config, configFile, stateHome, env = p
     return 2
   }
   const sync = createAccountSync(
-    { events: path.join(stateHome, "ghost-shift", "sessions"), account, company: config.company ?? null, companyFolders: config.companyFolders ?? {} },
+    { events: path.join(stateHome, "ghost-shift", "sessions"), account, company: config.company ?? null, companyFolders: config.companyFolders ?? {}, mirror: config.mirror },
     { env, fetchImpl, configFile, ...(token ? { token } : {}) },
   )
+  const json = args.includes("--json")
+  // `--history`: the whole histories alone (what a running ghost starts by itself, history.js); `--quiet`: no words.
+  const only = args.includes("--history")
+  const say = args.includes("--quiet") ? () => {} : log
+  if (only) return syncWhole(sync, { account, json, say, error: args.includes("--quiet") ? () => {} : error })
   const result = await sync.pass()
-  if (args.includes("--json")) log(JSON.stringify(result))
+  if (json) log(JSON.stringify(result))
   else if (result.error === "signed_out" && !result.message) error("ghost sync: not signed in to your Bromigos account: run ghost login")
   else if (result.message) error(`ghost sync: ${result.message}`)
   else {
@@ -32,6 +37,39 @@ export async function syncCommand(args, { config, configFile, stateHome, env = p
     if (result.skipped) log(`${result.skipped} session${result.skipped === 1 ? " belongs" : "s belong"} to no company of your account here (ghost.json "companyFolders" or "company" says which), so stayed on this computer.`)
     for (const refused of result.refused) log(`The store refused an event of ${refused.session}: ${refused.reason ?? "no reason given"}.`)
   }
+  if (result.error || !account.history || json) return result.error ? (result.error === "unreachable" ? 4 : 3) : 0
+  return syncWhole(sync, { account, json, say, error })
+}
+
+async function syncWhole(sync, { account, json, say, error }) {
+  if (!sync.history) {
+    error('ghost sync: whole histories stay on this computer: "account": { "history": true } in ghost.json sends them')
+    return 2
+  }
+  const unlock = lockHistory(sync.stateDir)
+  if (!unlock) {
+    say("Your sessions' histories are being sent already (by the ghost that is running).")
+    return 0
+  }
+  let told = Date.now()
+  let result
+  try {
+    result = await sync.history({
+      onProgress({ parts, bytes }) {
+        if (json || Date.now() - told < 5000) return
+        told = Date.now()
+        say(`  ${parts} parts, ${(bytes / 1e6).toFixed(1)} MB so far`)
+      },
+    })
+  } finally {
+    unlock()
+  }
+  if (json) say(JSON.stringify(result))
+  else if (result.error) error(`ghost sync: ${result.message ?? result.error}; what went up stays, and the next run carries on from there`)
+  else if (!result.kept) say("This store keeps no whole histories; it has your ghost sessions' words.")
+  else say(`Histories: ${result.parts} new part${result.parts === 1 ? "" : "s"} of ${result.sessions} session${result.sessions === 1 ? "" : "s"}, ${(result.bytes / 1e6).toFixed(1)} MB compressed.`)
+  if (!json) for (const full of result.full) say(`${full.key}: ${full.message}`)
+  if (!json) for (const held of result.held) say(`Not sent (${held.message}): ${held.key}`)
   return result.error ? (result.error === "unreachable" ? 4 : 3) : 0
 }
 

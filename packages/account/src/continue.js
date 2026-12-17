@@ -1,15 +1,18 @@
-// Continuing one of your ghost sessions on another of your computers, through your Bromigos account: the
-// session store keeps the session's words when ghost.json's "account.transcripts" is on where it ran
-// (sync.js), and only your own account reads them back. `ghost continue` here lists your ghost sessions in
-// the store, reads one's words, and makes it a session of this computer's ghost with that history (the
-// same import the Claude Code and Codex sessions use, adapters/opencode/lib/native.js), in ASK mode on
-// the Lead. From then on it is a session of this computer: you work in it, steer it over the control
-// socket, and with "transcripts" on here too, it goes back up for the next computer.
+// Continuing one of your sessions on another of your computers, through your Bromigos account: the session
+// store keeps its whole history when ghost.json's "account.history" is on where it ran (history.js), and
+// only your own account reads it back. `ghost continue` here lists them, brings one here (pull.js) and makes it
+// a session of this computer's ghost (adapters/opencode/lib/continued.js), in ASK mode on the Lead: every turn
+// is in the session to look back through; the model is told a brief and the newest turns, and where the rest is.
+// A session sent with "account.transcripts" alone has only its words (sync.js): those, by the routes below. From then on it is a session of this computer: you work in it, steer it over the control
+// socket, and with the same setting on here, it goes back up for the next computer.
 //
 //   GET <store>/v1/t/<company>/sessions?kind=interactive      your company's own sessions (engine ghost)
 //   GET <store>/v1/t/<company>/sessions/<id>/transcript       its lines (yours alone; 404 for anyone else)
 
-export const CONTINUE_USAGE = "usage: ghost continue [<GS-n | ses_…>] [--company <c>] [--folder <dir>] [--again] [--json]"
+export const CONTINUE_USAGE = "usage: ghost continue [<session>] [--company <c>] [--folder <dir>] [--again] [--no-subagents] [--json]"
+
+import { bringMain, bringSubagents, findHistory, handleOf, historyLine, noteLink, noteRow, readStream } from "./pull.js"
+import { SyncError } from "./sync.js"
 
 export class ContinueError extends Error {
   constructor(code, message) {
@@ -71,9 +74,10 @@ export function introOf({ row, company, turns }) {
 export const refOf = ({ where, row, turns, again = false }) => `store:${where}/${row.session_id}${again ? `#${turns.length}` : ""}`
 
 // `ghost continue`: with no session, the list; with one, it is made a session here.
-// deps: { store, company, token(), folder, importSession({ ref, row, turns, intro, folder }) -> { session, created }, log, error }
-export async function continueCommand(args, { store, company, token, folder, importSession, log = console.log, error = console.error, fetchImpl = fetch }) {
-  const known = new Set(["--company", "--folder", "--again", "--json"])
+// deps: { store, company, token(), folder, importSession({ ref, row, turns, intro, folder, history }) -> { session, created },
+//   history(company) -> the store's client for whole histories (history.js) and stateDir, log, error, progress(text) }
+export async function continueCommand(args, { store, company, token, folder, importSession, history = null, stateDir = null, progress = () => {}, log = console.log, error = console.error, fetchImpl = fetch }) {
+  const known = new Set(["--company", "--folder", "--again", "--json", "--no-subagents"])
   const valued = new Set(["--company", "--folder"])
   const positional = args.filter((arg, i) => !arg.startsWith("--") && !valued.has(args[i - 1]))
   const unknown = args.find((arg) => arg.startsWith("--") && !known.has(arg))
@@ -83,7 +87,7 @@ export async function continueCommand(args, { store, company, token, folder, imp
     return 2
   }
   if (!store) {
-    error('ghost continue: no session store set: ghost.json "account": { "store": "https://…", "transcripts": true }')
+    error('ghost continue: no session store set: ghost.json "account": { "store": "https://…" }')
     return 2
   }
   const where = value("--company") || company
@@ -97,6 +101,8 @@ export async function continueCommand(args, { store, company, token, folder, imp
     return 1
   }
   try {
+    const whole = history ? await continueWhole(args, { key: positional[0] ?? null, words: () => ghostSessions({ store, token: bearer, company: where, fetchImpl }), where, dir: value("--folder") || folder, client: history(where), stateDir, importSession, progress, log }) : null
+    if (whole !== null) return whole
     const rows = await ghostSessions({ store, token: bearer, company: where, fetchImpl })
     const json = args.includes("--json")
     if (!positional.length) {
@@ -114,7 +120,7 @@ export async function continueCommand(args, { store, company, token, folder, imp
     const lines = await transcriptOf({ store, token: bearer, company: where, session: row.session_id, fetchImpl })
     const turns = turnsOf(lines)
     if (!turns.length) {
-      error(`ghost continue: ${row.short_id} has no words in the store: turn on "account": { "transcripts": true } where it runs, then ghost sync there`)
+      error(`ghost continue: ${row.short_id} has no words in the store: turn on "account": { "transcripts": true } (its words) or { "history": true } (all of it) where it runs, then ghost sync there`)
       return 1
     }
     const dir = value("--folder") || folder
@@ -127,8 +133,54 @@ export async function continueCommand(args, { store, company, token, folder, imp
     }
     return 0
   } catch (caught) {
-    if (!(caught instanceof ContinueError)) throw caught
+    if (!(caught instanceof ContinueError) && !(caught instanceof SyncError)) throw caught
     error(`ghost continue: ${caught.message}`)
     return 1
   }
+}
+
+// The whole history, where the store keeps them; null when it does not, or has none of this one: then its words.
+async function continueWhole(args, { key, words, where, dir, client, stateDir, importSession, progress, log }) {
+  let rows
+  try {
+    rows = await client.list()
+  } catch (error) {
+    if (["not_enabled", "not_found"].includes(error.code)) return null
+    throw error
+  }
+  const json = args.includes("--json")
+  if (!key) {
+    if (!rows.length) return null
+    // The ghost sessions sent as words alone ("transcripts") are listed after the whole ones.
+    const others = (await words()).filter((row) => !rows.some((whole) => whole.session_id === row.session_id))
+    if (json) log(JSON.stringify([...rows, ...others], null, 2))
+    else {
+      for (const row of rows) log(historyLine(row, rows))
+      for (const row of others) log(`${row.short_id}\tghost\t${(row.updated_at ?? "-").replace("T", " ").slice(0, 16)}\tits words\t${row.title ?? ""}`)
+    }
+    return 0
+  }
+  const row = findHistory(rows, key)
+  if (!row) return null
+  const name = handleOf(row, rows)
+  const main = await bringMain({ client, stateDir, company: where, session: row.session_id, onProgress: ({ done, total }) => progress(`history: ${done} of ${total} parts`) })
+  if (!main.turns.length) throw new ContinueError("empty", `${name} has no turns in the store yet`)
+  noteRow(main, row, rows)
+  const made = await importSession({ ref: refOf({ where, row, turns: main.turns, again: args.includes("--again") }), row: { ...row, short_id: name }, turns: main.turns, folder: dir, history: { dir: main.dir, head: main.head, where: `${where}'s session store (it ran on another of your computers)` } })
+  noteLink(stateDir, made.session, { session: row.session_id, company: where, turns: main.head ? main.chain[0].turns.length : 0 })
+  if (!json) {
+    if (made.created) log(`Continued ${name} here as ${made.session}: all ${main.turns.length} turns, the newest ${main.turns.length - made.from} in the model's context after a brief.`)
+    else log(`Already continued ${name} here as ${made.session}. It has ${main.turns.length} turns in the store now; --again makes another session here with all of them.`)
+    log(`Open it:   ghost ${dir} --session ${made.session}`)
+    log(`Read it:   ${main.dir}/main-*.md   or search it: ghost history ${name} "words"`)
+  }
+  let agents = null
+  if (!args.includes("--no-subagents") && main.chain.some((entry) => Object.keys(entry.manifest.streams).length > 1)) {
+    agents = await bringSubagents({ client, chain: main.chain, onProgress: ({ done, total }) => progress(`subagents: ${done} of ${total}`) })
+    await made.addSubagents?.(agents, (agent) => [...readStream(agent.dir, agent.stream)])
+    if (!json) log(`Its ${agents.length} subagents are here too (${main.dir}/subagents.md), the newest ${Math.min(agents.length, 20)} under the session.`)
+  }
+  made.stop?.()
+  if (json) log(JSON.stringify({ session: made.session, created: made.created, turns: main.turns.length, in_context: main.turns.length - made.from, subagents: agents?.length ?? null, from: row.session_id, folder: dir, history: main.dir }, null, 2))
+  return 0
 }

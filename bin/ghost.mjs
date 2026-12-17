@@ -43,9 +43,10 @@
 //                                       or `ghost dossier write <id|words> [file|-]` its next version
 //   ghost sync [--json]                 send your ghost sessions to your company's session store now (BRODEC
 //                                       shows them); with ghost.json "account" and a sign-in it does this by itself
-//   ghost continue [<GS-n>] [--company <c>] [--folder <dir>]   your ghost sessions in the store, or one of them
-//                                       continued here, from another of your computers (its words go up with
-//                                       ghost.json "account.transcripts" there)
+//   ghost continue [<session>] [--company <c>] [--folder <dir>]   your sessions from another of your computers
+//                                       (ghost's, Claude Code's and Codex's; sent up with ghost.json
+//                                       "account.history" there), or one of them continued here, whole
+//   ghost history [<session> ["<words>"]]   the same histories: list them, fetch one to disk, search it
 //   ghost context [folder] [--json]     the instructions (AGENTS.md, CLAUDE.md, your own) and Agent Skills a
 //                                       session there reads, from every tool, each skill checked
 //   ghost skills [check|add|pack] ...   your skills: list and check them, add one (a folder or a zip) to
@@ -144,7 +145,8 @@ import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
-import { accessToken, continueCommand } from "../packages/account/src/index.js"
+import { accessToken, continueCommand, historyClient, historyCommand } from "../packages/account/src/index.js"
+import { importContinued } from "../adapters/opencode/lib/continued.js"
 import { computerCommand, OWN_ACCOUNTS, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
 import { handoffKey } from "../packages/transfer/src/handoff.js"
 import { createImporter, transcript as importBody } from "../adapters/opencode/lib/native.js"
@@ -567,6 +569,17 @@ async function main(argv) {
     gateway()
     return syncCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateHome }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
+  if (command === "history") {
+    gateway()
+    const user = userConfig()
+    const account = accountConfig(user, { where: userConfigPath() })
+    const token = () => accessToken({ configFile: userConfigPath() })
+    const client = (company) => {
+      if (!account) throw new Error('no session store set: ghost.json "account": { "store": "https://…" }')
+      return historyClient({ store: account.store, company, token })
+    }
+    return historyCommand(rest, { company: process.env.GHOST_COMPANY || user.company || null, stateDir: path.join(stateHome, "ghost-shift"), client }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
+  }
   if (command === "continue") {
     gateway()
     return continueSession(rest).catch((error) => (console.error(`ghost: ${error.message}`), 1))
@@ -651,13 +664,20 @@ async function main(argv) {
 async function continueSession(args) {
   const user = userConfig()
   const account = accountConfig(user, { where: userConfigPath() })
+  const token = () => accessToken({ configFile: userConfigPath() })
   return continueCommand(args, {
     store: account?.store ?? null,
     company: process.env.GHOST_COMPANY || user.company || null,
-    token: () => accessToken({ configFile: userConfigPath() }),
+    token,
     folder: process.cwd(),
-    async importSession({ ref, row, turns, intro, folder }) {
+    history: (company) => historyClient({ store: account.store, company, token }),
+    stateDir: path.join(stateHome, "ghost-shift"),
+    progress: (text) => process.stderr.isTTY && process.stderr.write(`\r\x1b[K${text}`),
+    log: (line) => (process.stderr.isTTY && process.stderr.write("\r\x1b[K"), console.log(line)),
+    async importSession({ ref, row, turns, intro, folder, history }) {
       const host = opencodeHost()
+      fs.mkdirSync(ROOT, { recursive: true })
+      if (history) return importContinued({ ref, row, turns, folder, history }, { binary: host.binary, env: { ...process.env, OPENCODE_DB: path.join(ROOT, "ghost.db") }, lead: settings({ live: null, user }).model })
       const lead = settings({ live: null, user }).model?.split("/") ?? []
       const spec = {
         agent: agentId("lead"),
@@ -668,7 +688,6 @@ async function continueSession(args) {
       }
       const first = turns.find((turn) => turn.role === "user")?.text.replace(/\s+/g, " ") ?? ""
       const body = importBody({ ref, tool: "ghost", title: `ghost · ${row.short_id} · ${first}`, folder, intro, turns, spec, updated: turns.at(-1)?.at ?? null })
-      fs.mkdirSync(ROOT, { recursive: true })
       const importer = createImporter({ binary: host.binary, env: { ...process.env, OPENCODE_DB: path.join(ROOT, "ghost.db") } })
       try {
         const made = await importer.import(body)
@@ -763,7 +782,7 @@ async function runHost(argv, { session = true } = {}) {
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary }
+  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"

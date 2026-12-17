@@ -31,6 +31,13 @@ export const NATIVE_LIMITS = { sessions: 20, subagents: 20, idleMs: 60_000, read
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex")
 export const nativeSessionId = (ref) => `ses_${hash(ref).slice(0, 26)}`
 const messageId = (ref, i) => `msg_${hash(ref).slice(0, 12)}${String(i).padStart(14, "0")}`
+// Ids for a session imported whole (continued.js), in order: its messages and its tool calls.
+export function importIds(ref) {
+  const own = hash(ref).slice(0, 12)
+  let messages = 0
+  let calls = 0
+  return { message: () => `msg_${own}${String(messages++).padStart(14, "0")}`, call: () => `call_${own}${String(calls++).padStart(10, "0")}` }
+}
 const ms = (at, fallback) => {
   const t = Date.parse(at ?? "")
   return Number.isFinite(t) ? t : fallback
