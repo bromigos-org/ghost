@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { createControl, listSessions } from "../../control/src/index.js"
 import { bundleText, handoffKey, handoffPayload, HANDOFF_DOMAIN, keyFingerprint, keyFromSeed, makeBundle, makeHandoff, readCodex, readGhost, signHandoff, verifyHandoff } from "../src/index.js"
 import { codexFixture, GH_TOKEN, OPENAI_KEY } from "./fixtures.js"
+import { tempDir } from "../../../test/temp.js"
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "handoff-"))
+const tmp = () => tempDir("handoff-")
 const NOW = "2026-12-16T20:00:00.000Z"
 // RFC 8032, section 7.1, test 1: a known seed, its public key, and its signature of the empty message.
 const RFC_SEED = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"

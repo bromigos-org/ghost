@@ -1,13 +1,13 @@
 // Mirrored Claude Code and Codex sessions as real sessions in OpenCode's own list (synthetic homes only).
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { materialize, nativeTitle, startMirror } from "../lib/mirror.js"
 import { nativeSessionId } from "../lib/native.js"
 import { createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { GH_TOKEN, OPENAI_KEY, sessionHome } from "../../../packages/transfer/test/fixtures.js"
+import { tempDir } from "../../../test/temp.js"
 
 // OpenCode's import API, as far as ghost uses it: sessions by id, 409 for one that is there.
 function fakeOpenCode() {
@@ -36,7 +36,7 @@ function fakeOpenCode() {
 }
 
 test("the newest mirrored sessions are imported into OpenCode's list with their history, secrets masked before import (a ghp_ token and an sk- key, also in a turn added later); kept current until someone writes there", async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-mirror-"))
+  const home = tempDir("tui-mirror-")
   const work = path.join(home, "work")
   const files = sessionHome(home, { claude: 1, codex: 3, cwdOf: (tool, i) => (i === 2 ? "/nowhere/gone" : path.join(work, `${tool}-${i}`)), firstLine: (tool, i) => (tool === "codex" && i === 0 ? `use ${OPENAI_KEY}` : tool === "claude-code" ? `${tool} task ${i} with ${GH_TOKEN}` : `${tool} task ${i}`) })
   for (const tool of ["claude-code", "codex"]) for (const i of [0, 1]) fs.mkdirSync(path.join(work, `${tool}-${i}`), { recursive: true })
@@ -97,7 +97,7 @@ test("a mirrored session continued in ghost can be read, followed, steered and d
   const { createControl } = await import("../../../packages/control/src/index.js")
   const { createOpenCodeEngine } = await import("../lib/engine.js")
   const { createTranslator } = await import("../lib/translate.js")
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-continue-"))
+  const home = tempDir("tui-continue-")
   const work = path.join(home, "work")
   fs.mkdirSync(work, { recursive: true })
   sessionHome(home, { claude: 1, codex: 0, cwdOf: () => work })

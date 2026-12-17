@@ -4,12 +4,12 @@ import { execFileSync, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
 import https from "node:https"
-import os from "node:os"
 import path from "node:path"
 import tls from "node:tls"
 import { fileURLToPath } from "node:url"
 import { after, before, describe, it } from "node:test"
 import { sessionHome } from "../packages/transfer/test/fixtures.js"
+import { tempDir } from "./temp.js"
 
 // Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
 const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
@@ -36,7 +36,7 @@ after(() => server.close())
 
 // A clean home: no gateway in the environment, no keyring, XDG folders of its own.
 function clean() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-cli-"))
+  const home = tempDir("ghost-cli-")
   // PATH has nothing on it, so no secret-tool: keys go to a file, never the keyring of whoever runs the tests.
   fs.mkdirSync(path.join(home, "empty-bin"))
   const env = { PATH: path.join(home, "empty-bin"), HOME: home }
@@ -385,7 +385,7 @@ describe("ghost tickets over HTTPS with the lab's own CA", () => {
   let dir
   const canTrust = typeof tls.setDefaultCACertificates === "function"
   before(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-ca-"))
+    dir = tempDir("ghost-ca-")
     const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lab-test-ca",
       "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
       "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem")], { encoding: "utf8", ...SYNC })

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
@@ -8,9 +7,10 @@ import { companyResolver } from "../../transfer/src/mirror.js"
 import { accountConfig, batches, createAccountSync, machineId, sessionUuid, storeEvents, syncOnce, MAX_BATCH } from "../src/index.js"
 import { syncCommand } from "../src/cli.js"
 import { fakeStore, KEY_RE, PANE_RE, UUID } from "./fakes.mjs"
+import { tempDir } from "../../../test/temp.js"
 
 function place() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-account-"))
+  const root = tempDir("ghost-account-")
   const events = path.join(root, "sessions")
   const log = createEventLog({ sinks: [jsonlSink(events)] })
   return { root, events, log, cursorFile: path.join(root, "account-sync.json"), work: path.join(root, "work", "acme") }
@@ -110,7 +110,7 @@ test("the store's shapes: one uuid per session, keys that name their session, ba
 })
 
 test("this computer's id is a hash of its machine id, or one made once and kept", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-machine-"))
+  const root = tempDir("ghost-machine-")
   const file = path.join(root, "machine-id")
   fs.writeFileSync(file, "0123456789abcdef0123456789abcdef\n")
   const id = machineId({ file, stateDir: root })
@@ -133,7 +133,7 @@ test("ghost.json account: off by default, checked, GHOST_STORE_URL overrides", (
 
 test("ghost sync sends now and says what it did; the plugin's sync is off without a store", async () => {
   const store = await fakeStore()
-  const stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-state-"))
+  const stateHome = tempDir("ghost-state-")
   const events = path.join(stateHome, "ghost-shift", "sessions")
   const log = createEventLog({ sinks: [jsonlSink(events)] })
   const work = path.join(stateHome, "work")

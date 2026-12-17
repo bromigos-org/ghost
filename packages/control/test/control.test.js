@@ -16,9 +16,10 @@ import {
   request,
   startControlServer,
 } from "../src/index.js"
+import { tempDir } from "../../../test/temp.js"
 
 // Unix socket paths are short (108 bytes), so the runtime folder lives directly under a short temp root.
-const shortTmp = () => fs.mkdtempSync(path.join(os.tmpdir().length < 40 ? os.tmpdir() : "/tmp", "gs-"))
+const shortTmp = () => tempDir("gs-", os.tmpdir().length < 40 ? os.tmpdir() : "/tmp")
 
 test("permission requests: categories, options, and DENY says what it also does", () => {
   assert.equal(categorize({ action: "shell", detail: "vault read app/db-password" }), "secret")

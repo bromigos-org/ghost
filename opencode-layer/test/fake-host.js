@@ -12,6 +12,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { tempDir as removedTempDir } from "../../test/temp.js"
 
 export class ToolError extends Error {
   constructor(fields) {
@@ -28,7 +29,7 @@ const toolError = (error) =>
 export function tempDir(prefix = "layer-") {
   const base = process.env.LAYER_TEST_TMP ?? os.tmpdir()
   fs.mkdirSync(base, { recursive: true })
-  return fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)))
+  return fs.realpathSync(removedTempDir(prefix, base))
 }
 
 export function fakeHost({ directory, options = {} } = {}) {

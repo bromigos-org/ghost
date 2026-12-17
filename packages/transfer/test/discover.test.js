@@ -1,14 +1,14 @@
 // Finding this computer's Claude Code and Codex sessions: in synthetic homes only, never the tester's own.
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createDiscovery, DISCOVER_LIMITS, foundLine, parseRef, sessionRoots } from "../src/index.js"
 import { transfer } from "../src/cli.js"
 import { GH_TOKEN, jsonl, OPENAI_KEY, sessionHome } from "./fixtures.js"
+import { tempDir } from "../../../test/temp.js"
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "discover-"))
+const tmp = () => tempDir("discover-")
 
 test("lists both tools' sessions, newest first, with folder, last activity and the first line typed; subagents left out", () => {
   const home = tmp()

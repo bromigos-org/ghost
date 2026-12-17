@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import http from "node:http"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import {
@@ -23,6 +22,7 @@ import {
   ticketsConfig,
   titleProblems,
 } from "../src/index.js"
+import { tempDir } from "../../../test/temp.js"
 
 const GOOD = {
   title: "Stop the lab console's tests from failing at random",
@@ -55,7 +55,7 @@ const MAP = {
 }
 
 function tmp() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-tickets-"))
+  const dir = tempDir("ghost-tickets-")
   fs.writeFileSync(path.join(dir, "companies.json"), JSON.stringify(MAP))
   return dir
 }

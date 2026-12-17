@@ -3,10 +3,10 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
+import { tempDir } from "./temp.js"
 
 // Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
 const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
@@ -22,7 +22,7 @@ const NODE = "a packed node"
 const NODE_SUM = crypto.createHash("sha256").update(NODE).digest("hex")
 const SUM = crypto.createHash("sha256").update(PACKAGE).digest("hex")
 function sandbox({ nodeVersion = "24.1.0", npm = true, published = true, badSum = false, badNode = false, setupExit = 0 } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-install-"))
+  const home = tempDir("ghost-install-")
   const bin = path.join(home, "stub-bin")
   fs.mkdirSync(bin)
   const log = path.join(home, "calls.log")

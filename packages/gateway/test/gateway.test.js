@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import http from "node:http"
-import os from "node:os"
 import path from "node:path"
 import { after, before, describe, it } from "node:test"
 import { defaultStore, keyFilePath, resolveGateway, setup } from "../src/index.js"
+import { tempDir } from "../../../test/temp.js"
 
 const KEY = "sk-test-0123456789"
 
@@ -24,7 +24,7 @@ before(async () => {
 after(() => server.close())
 
 function home() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-gateway-"))
+  const dir = tempDir("ghost-gateway-")
   const configFile = path.join(dir, "ghost-shift", "ghost.json")
   const readConfig = () => (fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, "utf8")) : {})
   return { dir, configFile, readConfig }

@@ -1,5 +1,6 @@
 // Your own Claude Code as a child engine: found, asked whether it is signed in, never enabled by itself.
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -9,6 +10,7 @@ import { JOBS, resolve, validateRegistry } from "../../jobs/src/index.js"
 import { claudeArgs } from "../src/child.js"
 import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, systemText, validateClaude } from "../src/index.js"
 import { claudeProvider } from "../src/opencode.js"
+import { tempDir } from "../../../test/temp.js"
 
 const FAKE = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url))
 const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
@@ -102,4 +104,21 @@ test("OpenCode gets the models the CC: rungs name, only when the engine is ready
   const { "claude-code": provider } = claudeProvider({ ready: true }, { scout: ["CC:haiku-4.5", "local"] })
   assert.ok("opus-5.5" in provider.models && "haiku-4.5" in provider.models)
   assert.equal(provider.settings, undefined, "no URL and no key")
+})
+
+test("ghost ending before the program has takes the program's folder with it", () => {
+  const base = tempDir("cc-exit-")
+  const child = fileURLToPath(new URL("../src/child.js", import.meta.url))
+  // stop() only asks: this process is gone before the program's end could be seen.
+  const ends = `
+    import fs from "node:fs"
+    import { createClaudeChild } from ${JSON.stringify(child)}
+    const program = await createClaudeChild({ file: ${JSON.stringify(FAKE)}, model: "opus-5.5", system: "s", tools: [], env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: ${JSON.stringify(base)} }, on: () => {} })
+    console.log(fs.readdirSync(${JSON.stringify(base)}).length)
+    program.stop()
+    process.exit(0)`
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", ends], { encoding: "utf8", timeout: 30_000 })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout.trim(), "1", "the folder was there while it ran")
+  assert.deepEqual(fs.readdirSync(base), [])
 })
