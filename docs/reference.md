@@ -6,7 +6,7 @@ contract rig. For a first walk-through, start with [your first session](first-se
 
 ## The jobs
 
-Every ghost is named "Job · Character" and called by its job. Characters are not cast yet. The roster, the
+Every ghost is named "Job · Character" and called by its job: Builder · Max is `@builder`. The roster, the
 model chains, the strict flag and the tool policy of every job are data in
 [`packages/jobs/src/registry.js`](../packages/jobs/src/registry.js). The first model of each chain follows
 local-first routing: your own models for scouting, research, triage, notes and first-pass checks,
@@ -14,13 +14,17 @@ frontier models for planning, hard building and the final review.
 
 | Job | Called as | Writes |
 |---|---|---|
-| Lead | the session's own seat | nothing; delegates |
-| Planner, Plan Reviewer, Architect | `@planner`, `@plan-reviewer`, `@architect` | plans only / nothing |
-| Scout, Researcher | `@scout`, `@researcher` | nothing |
-| Builder (quick, standard, deep lanes) | `@builder:quick`, `@builder`, `@builder:deep` | its worktree; never pushes |
-| Designer, Writer, Tester | `@designer`, `@writer`, `@tester` | worktree / docs / tests |
-| Reviewer, Risk Reviewer, Verifier, Design Judge | `@reviewer`, `@risk-reviewer`, `@verifier`, `@judge` | nothing |
-| CI Doctor, Security, Archivist, Triage, Ops, Release, Analyst | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
+| Lead · VECTOR | the session's own seat | nothing; delegates |
+| Planner · Owen, Plan Reviewer · Lena, Architect · Hugo | `@planner`, `@plan-reviewer`, `@architect` | plans only / nothing |
+| Scout · Skye, Researcher · Ian | `@scout`, `@researcher` | nothing |
+| Builder · Max (quick, standard, deep lanes) | `@builder:quick`, `@builder`, `@builder:deep` | its worktree; never pushes |
+| Designer · Diego, Writer · Paige, Tester · Tess | `@designer`, `@writer`, `@tester` | worktree / docs / tests |
+| Reviewer · Ruth, Risk Reviewer · Zoe, Verifier · Vera, Design Judge · June | `@reviewer`, `@risk-reviewer`, `@verifier`, `@judge` | nothing |
+| CI Doctor · Cole, Security · Kai, Archivist · Ada, Triage · Tom, Ops · Otto, Release · Leo, Analyst · Nate | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
+
+The names show in OpenCode's agent list, in each job's session title ("Builder · Max: <the goal>") and in the
+job's own instructions ("You are Max, the Builder, on a Ghost Shift crew."). OpenCode 2.4 labels a session
+by its agent's id ("Builder-Quick"), so the title carries the name.
 
 **Your models.** A chain is a list of roles, not model names: `local` and `local-coder` are your own
 models (on no plan), `chatgpt-main`, `chatgpt-previous`, `chatgpt-deep` and `chatgpt-small` spend a ChatGPT

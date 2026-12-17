@@ -105,8 +105,17 @@ export const BUILDER_LANES = {
   deep: ["CC:opus-5.5", "chatgpt-deep"],
 }
 
+// How a job is shown: its job, then its character ("Builder · Max"), then a lane other than the standard
+// one ("Builder · Max · quick"). People call it by its job (@builder).
+export function displayName(jobId, lane = null) {
+  const entry = JOBS.find((job) => job.id === jobId)
+  if (!entry) return jobId
+  return [entry.name, entry.character, lane && lane !== "standard" ? lane : null].filter(Boolean).join(" · ")
+}
+
 export const JOBS = [
   job("lead", "Lead", {
+    character: "VECTOR",
     purpose: "Talks with the person, sizes the work, writes briefs, delegates one goal per job, steers and stops jobs, files tickets. Writes no code.",
     chain: ["chatgpt-main", "chatgpt-previous", LAB_SHORT],
     policy: "lead",
@@ -114,6 +123,7 @@ export const JOBS = [
     primary: true,
   }),
   job("planner", "Planner", {
+    character: "Owen",
     purpose: "Turns heavy work into a contract: who is affected, what is true now, what must become true, and an exact check for each row.",
     chain: ["CC:opus-5.5", "copilot-claude-deep"],
     strict: true,
@@ -121,6 +131,7 @@ export const JOBS = [
     when: "Heavy tickets and size-check splits; quick tickets skip planning.",
   }),
   job("plan-reviewer", "Plan Reviewer", {
+    character: "Lena",
     purpose: "Blocks a plan only on verified gaps: a missing reference, a row with no starting point or no exact check.",
     chain: ["chatgpt-deep", "copilot-gpt-deep", "gemini-deep"],
     firstPass: { model: LAB_SHORT, may: "reject" },
@@ -130,6 +141,7 @@ export const JOBS = [
     when: "After every heavy plan, before any build starts.",
   }),
   job("architect", "Architect", {
+    character: "Hugo",
     purpose: "Settles hard design and debugging decisions and answers an ESCALATE.",
     chain: ["chatgpt-deep", "CC:opus-5.5", "copilot-claude-alt", "gemini-deep"],
     strict: true,
@@ -137,18 +149,21 @@ export const JOBS = [
     when: "When a Builder escalates, or on the Lead's call.",
   }),
   job("scout", "Scout", {
+    character: "Skye",
     purpose: "Fast search inside our own code: where things are and what calls what. Short answers with paths.",
     chain: [LAB_SHORT, "chatgpt-small", "copilot-gpt-small", "copilot-claude-small", "gemini-small"],
     policy: "readOnly",
     when: "Start of almost every job; many run at once.",
   }),
   job("researcher", "Researcher", {
+    character: "Ian",
     purpose: "Outside knowledge: library docs, other projects' code and the web, with pinned links.",
     chain: [LAB_SHORT, "chatgpt-small", "chatgpt-main", "gemini-long"],
     policy: "readOnlyWeb",
     when: "Unfamiliar libraries, reference projects, how others do something.",
   }),
   job("builder", "Builder", {
+    character: "Max",
     purpose: "Writes the code for one goal in its own worktree. Never pushes or merges.",
     chain: BUILDER_LANES.standard,
     lanes: BUILDER_LANES,
@@ -156,12 +171,14 @@ export const JOBS = [
     when: "All implementation work: quick, standard or deep lane.",
   }),
   job("designer", "Designer", {
+    character: "Diego",
     purpose: "Screens, icons and motion to the approved design, with before and after renders.",
     chain: ["CC:opus-5.5", "chatgpt-main", "copilot-gemini"],
     policy: "worktree",
     when: "UI tickets.",
   }),
   job("writer", "Writer", {
+    character: "Paige",
     purpose: "Docs, manual and site pages kept current with every feature.",
     chain: [LAB_CODING, "CC:opus-5.5", "chatgpt-main", "copilot-claude-main"],
     frontierFor: "public pages, canon and lore",
@@ -169,12 +186,14 @@ export const JOBS = [
     when: "Every feature that changes what a user sees; doc audits.",
   }),
   job("tester", "Tester", {
+    character: "Tess",
     purpose: "Runs the contract's checks for real and returns evidence for every pass. Writes tests and reports, never product code.",
     chain: [LAB_SHORT, "chatgpt-main", "copilot-gpt-main"],
     policy: "tester",
     when: "After a Builder finishes, before review.",
   }),
   job("reviewer", "Reviewer", {
+    character: "Ruth",
     purpose: "Gate review: approves unless a contract line fails, citing evidence; rejects faked or overfit tests (rule test_faked). A light review reads the change and its tests; a heavy one also runs the checks.",
     chain: ["chatgpt-main", "copilot-gpt-main", "gemini-main"],
     byWriterFamily: {
@@ -188,6 +207,7 @@ export const JOBS = [
     when: "Every change, at most two rounds, then the Lead. Light for small changes, heavy for large or risky ones.",
   }),
   job("risk-reviewer", "Risk Reviewer", {
+    character: "Zoe",
     purpose: "Second review on payments, sign-in, data deletion and other wide-impact paths.",
     chain: ["CC:opus-5.5", "chatgpt-deep", "gemini-deep"],
     strict: true,
@@ -195,12 +215,14 @@ export const JOBS = [
     when: "Heavy reviews: large changes and risky paths, which always go heavy.",
   }),
   job("verifier", "Verifier", {
+    character: "Vera",
     purpose: "Claim receipts: matches 'tests pass' or 'done' against the commands that actually ran.",
     chain: [LAB_SHORT, "chatgpt-small", "gemini-small"],
     policy: "readOnly",
     when: "After every answer that claims success.",
   }),
   job("judge", "Design Judge", {
+    character: "June",
     purpose: "Scores renders against the approved design, never with the model that made them.",
     chain: ["chatgpt-deep", "copilot-gemini", "gemini-main", "copilot-claude-deep"],
     strict: true,
@@ -208,12 +230,14 @@ export const JOBS = [
     when: "Every UI change before merge.",
   }),
   job("ci-doctor", "CI Doctor", {
+    character: "Cole",
     purpose: "Red builds, flaky tests and broken dependencies, one fix at a time.",
     chain: [LAB_SHORT, "chatgpt-main", "CC:opus-5.5"],
     policy: "worktree",
     when: "On a CI failure.",
   }),
   job("security", "Security", {
+    character: "Kai",
     purpose: "Leaked secrets, odd outbound traffic, risky dependencies and per-job access.",
     chain: ["chatgpt-main", "CC:opus-5.5"],
     firstPass: { model: LAB_SHORT, may: "presort" },
@@ -222,18 +246,21 @@ export const JOBS = [
     when: "Dependency changes, new outbound hosts, a schedule.",
   }),
   job("archivist", "Archivist", {
+    character: "Ada",
     purpose: "Handoff briefs, decision records, session export briefs and notes kept current.",
     chain: [LAB_SHORT, "chatgpt-small", "gemini-small"],
     policy: "notes",
     when: "End of every session; on switch, handoff or export.",
   }),
   job("triage", "Triage", {
+    character: "Tom",
     purpose: "Sorts new tickets: priority, duplicates, vague ones sent back.",
     chain: [LAB_SHORT, LAB_CODING, "chatgpt-main"],
     policy: "triage",
     when: "Every new ticket.",
   }),
   job("ops", "Ops", {
+    character: "Otto",
     purpose: "Lab changes through the infrastructure repository, applied only from merged config.",
     chain: [LAB_SHORT, "CC:opus-5.5", "chatgpt-main"],
     frontierFor: "any change to the lab's config",
@@ -241,12 +268,14 @@ export const JOBS = [
     when: "Fleet only.",
   }),
   job("release", "Release", {
+    character: "Leo",
     purpose: "Changelogs, release notes and version rules.",
     chain: [LAB_SHORT, "chatgpt-main"],
     policy: "changelog",
     when: "On release.",
   }),
   job("analyst", "Analyst", {
+    character: "Nate",
     purpose: "Plan headroom, cost, routing doctor, keep-or-revert calls after a change.",
     chain: [LAB_SHORT, "chatgpt-main"],
     policy: "readOnly",

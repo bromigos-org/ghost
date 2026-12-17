@@ -37,9 +37,9 @@ export function systemPrompt(jobId, family = "other", { lane, jobs = {} } = {}) 
   const entry = getJob(jobId)
   if (!entry) throw new Error(`unknown job: ${jobId}`)
   const policy = policyOf(jobId, jobs)
-  const title = entry.character ? `${entry.name} · ${entry.character}` : entry.name
+  const role = `the ${entry.name}${lane ? ` (${lane} lane)` : ""}`
   const lines = [
-    `You are the ${title}${lane ? ` (${lane} lane)` : ""} on a Ghost Shift crew.`,
+    `You are ${entry.character ? `${entry.character}, ${role},` : role} on a Ghost Shift crew.`,
     entry.purpose,
     POLICY_TEXT[policy.files] ?? POLICY_TEXT.none,
   ]

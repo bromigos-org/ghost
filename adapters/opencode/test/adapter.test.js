@@ -156,7 +156,7 @@ test("agentFor gives the job's prompt for the model family that runs it", () => 
   const row = { job: "builder", lane: "quick", ...resolve("builder", { lane: "quick" }) }
   const agent = agentFor(row, "lab")
   assert.equal(agent.id, "builder-quick")
-  assert.equal(agent.name, "Builder · quick")
+  assert.equal(agent.name, "Builder · Max · quick")
   assert.match(agent.system, /ESCALATE/)
 })
 
