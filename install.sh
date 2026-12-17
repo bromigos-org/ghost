@@ -16,7 +16,8 @@
 # --setup bromigos sets this computer up with your Bromigos account: the steps above, Node.js fetched from
 # nodejs.org into ghost's own folder (checked against its sha256) if it is missing or too old, ~/.local/bin put
 # on your PATH in your shell's startup file, and then `ghost setup bromigos`.
-# --uninstall removes the package. Your settings and sessions stay; it says where they are.
+# --uninstall removes the package, the Node.js fetched for it and the PATH line. Your settings and sessions stay, as
+# does bromigos-mcp; it says where they are and how to remove them.
 #
 # Settings: GHOST_PREFIX (default ~/.local) and GHOST_SOURCE (an npm spec or tarball to install instead).
 #
@@ -275,15 +276,82 @@ install() {
   say "First session, step by step: $repo/blob/main/docs/first-session.md"
 }
 
+# Takes back what keep_on_path wrote: the line under its "# ghost" heading, and no other. The file itself stays
+# where it is (it may be a link into someone's dotfiles).
+off_path() {
+  line="export PATH=\"$prefix/bin:\$PATH\""
+  for rc in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    if [ ! -f "$rc" ] || ! grep -qF "$line" "$rc"; then continue; fi
+    tmp=$(mktemp) || fail "could not make a temporary file"
+    GHOST_LINE="$line" awk '
+      { text[NR] = $0 }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if (text[i] == "# ghost" && text[i + 1] == ENVIRON["GHOST_LINE"]) { if (n && kept[n] == "") n--; i++; continue }
+          kept[++n] = text[i]
+        }
+        for (i = 1; i <= n; i++) print kept[i]
+      }' "$rc" > "$tmp" || { rm -f "$tmp"; fail "could not read $(shown "$rc")"; }
+    if ! cmp -s "$tmp" "$rc"; then
+      cat "$tmp" > "$rc" || { rm -f "$tmp"; fail "could not change $(shown "$rc"); ghost's line in it is: $line"; }
+      say "Took ghost's PATH line out of $(shown "$rc")."
+    fi
+    rm -f "$tmp"
+  done
+}
+
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
 uninstall() {
-  command -v npm >/dev/null 2>&1 || fail "npm is not installed, so there is nothing of ghost's to remove here"
+  ghost="$prefix/bin/ghost"
+  files="$prefix/lib/node_modules/$package"
+  data="${XDG_DATA_HOME:-$HOME/.local/share}/ghost-shift"
+  node="$data/node" # fetch_node's
+  if ! exists "$ghost" && ! exists "$files" && ! exists "$node"; then
+    say "ghost is not installed in $(shown "$prefix"): there is nothing to remove."
+    return 0
+  fi
   step "Removing ghost from $(shown "$prefix")"
-  npm uninstall --global --prefix "$prefix" --loglevel=error "$package" || fail "npm could not remove $package"
-  say "ghost is removed. Your settings and sessions are still here, to delete by hand if you want:"
-  say "  ${XDG_CONFIG_HOME:-$HOME/.config}/ghost-shift   settings (and the gateway key, if it's kept in a file)"
-  say "  ${XDG_DATA_HOME:-$HOME/.local/share}/ghost-shift   OpenCode builds and the session database"
-  say "  ${XDG_STATE_HOME:-$HOME/.local/state}/ghost-shift   session logs and bundles"
-  say "A key kept in the login keyring stays there: secret-tool clear service ghost account gateway"
+  if exists "$ghost" || exists "$files"; then
+    # npm is a Node.js program: with ghost's own Node.js, both come from that folder.
+    if [ -x "$node/bin/npm" ]; then PATH="$node/bin:$PATH"; export PATH; fi
+    if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+      npm uninstall --global --prefix "$prefix" --loglevel=error "$package" || say "npm could not remove $package; removing its files"
+    fi
+    # What npm left, or everything when there is no npm any more. Only this package's command, never another `ghost`.
+    if [ -L "$ghost" ]; then
+      case "$(readlink "$ghost")" in *"node_modules/$package/"*) rm -f "$ghost" ;; esac
+    fi
+    rm -rf "$files" || fail "could not remove $(shown "$files")"
+  fi
+  if exists "$ghost"; then fail "$(shown "$ghost") is still there: this installer did not make it, so it stays"; fi
+  if exists "$node"; then
+    for tool in node npm npx; do
+      if [ -L "$prefix/bin/$tool" ] && [ "$(readlink "$prefix/bin/$tool")" = "$node/bin/$tool" ]; then rm -f "$prefix/bin/$tool"; fi
+    done
+    rm -rf "$node" || fail "could not remove $(shown "$node")"
+    say "Removed the Node.js that came with ghost."
+  fi
+  off_path
+  say "ghost is removed."
+  left=""
+  for dir in "${XDG_CONFIG_HOME:-$HOME/.config}/ghost-shift" "$data" "${XDG_STATE_HOME:-$HOME/.local/state}/ghost-shift"; do
+    if exists "$dir"; then left="$left $(shown "$dir")"; fi
+  done
+  if [ -n "$left" ]; then
+    say ""
+    say "Your settings, sign-ins and sessions are still here. To delete them too:"
+    say "  rm -rf$left"
+  fi
+  if command -v secret-tool >/dev/null 2>&1; then
+    say "A key kept in the login keyring stays there. To delete it: secret-tool clear service ghost account gateway"
+  fi
+  if exists "$HOME/.local/bin/bromigos-mcp"; then
+    say ""
+    say "Your companies' tools (bromigos-mcp) are still installed. To disconnect and remove them:"
+    say "  ~/.local/bin/bromigos-mcp disconnect"
+    say "  rm -rf ~/.local/share/bromigos-mcp ~/.local/bin/bromigos-mcp"
+  fi
 }
 
 main "$@"

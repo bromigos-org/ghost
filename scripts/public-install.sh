@@ -45,5 +45,9 @@ if [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ]; then
 fi
 
 fresh sh -c "curl -fsSL $address | sh -s -- --uninstall"
-[ ! -e "$home/.local/bin/ghost" ] || stop "it did not uninstall"
+for gone in .local/bin/ghost .local/bin/node .local/bin/npm .local/lib/node_modules/@bromigos/ghost .local/share/ghost-shift/node; do
+  [ ! -e "$home/$gone" ] && [ ! -L "$home/$gone" ] || stop "it left ~/$gone"
+done
+# shellcheck disable=SC2016 # the line is written with $PATH in it, unexpanded
+if grep -qsF '.local/bin:$PATH' "$home/.zprofile" "$home/.bash_profile" "$home/.bashrc"; then stop "it left its PATH line"; fi
 echo "public-install: passed"

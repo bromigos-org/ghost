@@ -56,7 +56,7 @@ jobs:
           ls "$HOME/.local/share/ghost-shift/hosts/"
           sh install.sh --uninstall
           test ! -e "$HOME/.local/bin/ghost"
-      - name: install.sh --setup on a Mac with no Node.js, up to the sign-in
+      - name: install.sh --setup on a Mac with no Node.js, up to the sign-in, then --uninstall
         # What a new computer runs. The sign-in points at an address that answers nothing, so it stops there: no
         # account, no network and no lab is touched. Tailscale and everything after the sign-in are not tried here.
         if: ${{ !cancelled() }}
@@ -78,3 +78,7 @@ jobs:
           grep -q "finish with: ~/.local/bin/ghost setup bromigos" "$RUNNER_TEMP/setup.log"
           # A new terminal finds ghost and the Node.js it came with.
           new_mac zsh -lc 'node --version && ghost --version'
+          # And it goes again, with no Node.js but its own.
+          new_mac sh install.sh --uninstall
+          for gone in bin/ghost bin/node bin/npm share/ghost-shift/node; do test ! -e "$home/.local/$gone" && test ! -L "$home/.local/$gone"; done
+          if grep -F '.local/bin' "$home/.zprofile"; then exit 1; fi

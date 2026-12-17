@@ -54,7 +54,8 @@ against the release's sha256.
 
 ghost runs on [OpenCode](https://www.npmjs.com/package/@opencode/cli), unmodified. `ghost host pin`
 fetches the OpenCode build ghost is tested with into ghost's own folder; nothing is installed system-wide.
-To remove ghost: `curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --uninstall`.
+To remove ghost: `curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --uninstall`. It says what it leaves (your settings and
+sessions) and how to delete that too.
 
 ## ⏱️ First session in 60 seconds
 
