@@ -66,8 +66,12 @@ export function introOf({ row, company, turns }) {
   ].join("\n\n")
 }
 
+// What the session made here is named after: the same one each time, so continuing twice finds the first. `again`
+// names another, after how far it goes: it never takes the place of the first, which you may have worked in.
+export const refOf = ({ where, row, turns, again = false }) => `store:${where}/${row.session_id}${again ? `#${turns.length}` : ""}`
+
 // `ghost continue`: with no session, the list; with one, it is made a session here.
-// deps: { store, company, token(), folder, importSession({ ref, row, turns, intro, folder, again }) -> { session, created }, log, error }
+// deps: { store, company, token(), folder, importSession({ ref, row, turns, intro, folder }) -> { session, created }, log, error }
 export async function continueCommand(args, { store, company, token, folder, importSession, log = console.log, error = console.error, fetchImpl = fetch }) {
   const known = new Set(["--company", "--folder", "--again", "--json"])
   const valued = new Set(["--company", "--folder"])
@@ -114,10 +118,10 @@ export async function continueCommand(args, { store, company, token, folder, imp
       return 1
     }
     const dir = value("--folder") || folder
-    const made = await importSession({ ref: `store:${where}/${row.session_id}`, row, turns, intro: introOf({ row, company: where, turns: turns.length }), folder: dir, again: args.includes("--again") })
+    const made = await importSession({ ref: refOf({ where, row, turns, again: args.includes("--again") }), row, turns, intro: introOf({ row, company: where, turns: turns.length }), folder: dir })
     if (json) log(JSON.stringify({ session: made.session, created: made.created, turns: turns.length, from: row.session_id, folder: dir }, null, 2))
     else {
-      log(`${made.created ? "Continued" : "Already continued"} ${row.short_id} here as ${made.session}, with ${turns.length} turns${made.created ? "" : " (--again makes it anew with the newest)"}.`)
+      log(`${made.created ? "Continued" : "Already continued"} ${row.short_id} here as ${made.session}, with ${turns.length} turns${made.created ? "" : " (--again makes another beside it with the newest)"}.`)
       log(`Open it:   ghost ${dir} --session ${made.session}`)
       log(`Steer it:  ghost ctl steer '{"session":"${made.session}","kind":"message","text":"…"}'   (while ghost runs here)`)
     }

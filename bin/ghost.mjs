@@ -608,7 +608,7 @@ async function continueSession(args) {
     company: process.env.GHOST_COMPANY || user.company || null,
     token: () => accessToken({ configFile: userConfigPath() }),
     folder: process.cwd(),
-    async importSession({ ref, row, turns, intro, folder, again }) {
+    async importSession({ ref, row, turns, intro, folder }) {
       const host = opencodeHost()
       const lead = settings({ live: null, user }).model?.split("/") ?? []
       const spec = {
@@ -623,7 +623,6 @@ async function continueSession(args) {
       fs.mkdirSync(ROOT, { recursive: true })
       const importer = createImporter({ binary: host.binary, env: { ...process.env, OPENCODE_DB: path.join(ROOT, "ghost.db") } })
       try {
-        if (again) await importer.remove(body.info.id)
         const made = await importer.import(body)
         return { session: body.info.id, created: made.created }
       } finally {
