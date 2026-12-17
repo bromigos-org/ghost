@@ -139,6 +139,7 @@ function createHub(options, { applySteer, tool, forget }) {
         options: typeof options.fallover === "object" ? options.fallover : {},
         servers,
         down: Array.isArray(options.serversDown) ? options.serversDown : [],
+        modelError: (session) => hub.claude?.errorOf(session),
         onServers: (change) => {
           for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})
         },

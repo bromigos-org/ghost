@@ -34,7 +34,8 @@ export function clockTime(iso, timeZone, now = Date.now()) {
 
 // options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone, probeMs,
 // downAfterRetries }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
-// (server) => Promise<boolean>, by default its /models; `onServers`: called when a server goes down or up.
+// (server) => Promise<boolean>, by default its /models; `modelError`: (session) => the last error of a model
+// ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up.
 export function createFallover({
   ctx,
   provider,
@@ -50,6 +51,7 @@ export function createFallover({
   down = [],
   probe = null,
   onServers = null,
+  modelError = null,
 }) {
   const settings = { ...DEFAULTS, ...options }
   const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
@@ -74,7 +76,8 @@ export function createFallover({
   // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
   function reasonOf(data, retrying) {
     const error = data.error ?? {}
-    const reported = { kind: error.type, status: error.status, message: error.message, body: error.response?.body, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+    const own = modelError?.(data.sessionID)
+    const reported = { kind: error.type, status: error.status ?? own?.statusCode, message: error.message, body: error.response?.body ?? own?.responseBody, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
     const limit = limitFrom(reported, { now: now(), minRetryMs: settings.minRetryMs })
     if (limit) return { why: "plan_limit", limit }
     if (!servers.on) return null

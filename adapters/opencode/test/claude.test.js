@@ -133,13 +133,14 @@ test("a request with no tools is one answer from a program of its own", async (t
 })
 
 test("a usage limit, a lost sign-in and a crash are errors OpenCode and plan fallover can read", async (t) => {
-  const { step } = rig(t)
+  const { step, models } = rig(t)
   const reset = Math.floor(Date.now() / 1000) + 3600
   const failure = (message) => step([message]).then(() => assert.fail("no error"), (error) => error)
   const read = (error) => limitFrom({ status: error.statusCode, message: error.message, body: error.responseBody })
   const limited = await failure(fake({ limit: reset }))
   assert.equal(limited.statusCode, 402)
   assert.equal(limited.isRetryable, false)
+  assert.equal(models.errorOf("ses_1"), limited, "kept for a host that drops its status and body")
   assert.match(limited.message, /hit your session limit/)
   assert.equal(read(limited).provider, "claude-code")
   assert.equal(read(limited).resets_at, new Date(reset * 1000).toISOString())
@@ -167,6 +168,7 @@ test("when the Claude plan runs out the session moves down its chain, and back a
   assert.deepEqual(servers.ref(row), { providerID: "claude-code", id: "opus-5.5" })
   let model = servers.ref(row)
   let now = Date.now()
+  let dropped = null
   const prompts = []
   const events = []
   const fallover = createFallover({
@@ -177,6 +179,7 @@ test("when the Claude plan runs out the session moves down its chain, and back a
     options: { chains },
     now: () => now,
     servers,
+    modelError: () => dropped,
   })
   const limited = errorOf({ kind: "rate_limit", text: "You've hit your weekly limit", limit: { resetsAt: Math.floor(now / 1000) + 600 } })
   const asOpenCode = (error) => ({ sessionID: "s", error: { type: "provider.unknown", status: error.statusCode, message: error.message, response: { body: error.responseBody } } })
@@ -187,7 +190,9 @@ test("when the Claude plan runs out the session moves down its chain, and back a
   now += 601_000
   await fallover.restoreDue()
   assert.deepEqual(model, { providerID: "claude-code", id: "opus-5.5" })
-  await fallover.handle({ type: "session.execution.failed", data: asOpenCode(errorOf({ kind: "authentication_failed", text: "Not logged in" })) })
+  // a host that passes on the words alone
+  dropped = errorOf({ kind: "authentication_failed", text: "Not logged in" })
+  await fallover.handle({ type: "session.execution.failed", data: { sessionID: "s", error: { type: "provider.unknown", message: dropped.message } } })
   assert.deepEqual([model.id, prompts.at(-1), events.at(-1).data.why], ["chatgpt-deep", SIGNED_OUT_TEXT, "signed_out"])
   fallover.close()
 })

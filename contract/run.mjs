@@ -308,7 +308,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await serverDownChecks({ check, api, model, desk, eventsDir, messagesText })
 
     // 11. A job on your own Claude Code program.
-    await claudeChecks({ check, api, eventsDir, messagesText })
+    await claudeChecks({ check, api, eventsDir })
 
     // 7. When a plan runs out (last: a plan that is out changes every later pick until it resets).
     await falloverChecks({ check, api, model, eventsDir, messagesText })
@@ -434,7 +434,7 @@ async function guardChecks({ check, project, runtime }) {
   check("a claim that the tests pass with no test run is caught, the tests run, and the claim is then confirmed", claim.finished && ran && verdicts.join(",") === "unproven,confirmed", verdicts.join(","))
 }
 
-async function claudeChecks({ check, api, eventsDir, messagesText }) {
+async function claudeChecks({ check, api, eventsDir }) {
   const events = (session) => {
     const file = path.join(eventsDir, `${session}.jsonl`)
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []
@@ -442,9 +442,10 @@ async function claudeChecks({ check, api, eventsDir, messagesText }) {
   const session = await api("POST", "/api/session", { agent: "builder-deep", title: "contract: Claude Code", permissions: [{ action: "shell", resource: "git push*", effect: "deny" }] })
   const id = session.data?.id ?? session.id
   const say = (steps) => api("POST", `/api/session/${id}/prompt`, { text: `FAKE:${JSON.stringify(steps)}` })
-  const said = (text) => until(`Claude Code's "${text}"`, async () => ((await messagesText(id)) ?? "").includes(text), { timeout: 45_000 }).catch(() => false)
+  const said = (pattern) => until(`Claude Code's ${pattern}`, async () => events(id).some((e) => e.type === "message.assistant" && pattern.test(e.data.text)), { timeout: 45_000 }).catch(() => false)
   await say([{ call: [{ name: "shell", input: { command: "echo from-$((40+2))" } }, { name: "shell", input: { command: "git push origin main" } }] }, { text: "FIRST-TURN [$1]" }])
-  const first = await said("FIRST-TURN [from-42")
+  // A build whose shell is a Code Mode tool puts a line of its own before the output.
+  const first = await said(/^FIRST-TURN \[[^]*from-42/)
   const tools = events(id).filter((e) => e.type === "tool.finished").map((e) => e.data)
   check("Claude Code's tool calls run in OpenCode and their results go back to it", first && tools.some((tool) => tool.ok), first ? "" : "no answer from the Claude Code stand-in")
   check("a denied command is refused for a job on Claude Code", tools.some((tool) => !tool.ok && /denied|rejected/i.test(tool.error ?? "")), tools.map((tool) => tool.error ?? "ran").join(", "))
@@ -455,7 +456,7 @@ async function claudeChecks({ check, api, eventsDir, messagesText }) {
   const back = await until("the Claude plan's reset", async () => events(id).find((e) => e.type === "model.switched" && e.data.reason === "plan_reset"), { timeout: 30_000 }).catch(() => null)
   await until("the session to be idle", async () => events(id).at(-1)?.data.state === "idle", { timeout: 30_000 }).catch(() => null)
   await say([{ text: "BACK-ON-CLAUDE" }])
-  check("when it resets the session goes back, and its next turn runs there", back?.data.to === "CC:opus-5.5" && Boolean(await said("\"BACK-ON-CLAUDE\"")), back ? `back to ${back.data.to}` : "no plan_reset")
+  check("when it resets the session goes back, and its next turn runs there", back?.data.to === "CC:opus-5.5" && Boolean(await said(/^BACK-ON-CLAUDE$/)), back ? `back to ${back.data.to}` : "no plan_reset")
 }
 
 async function falloverChecks({ check, api, model, eventsDir, messagesText }) {

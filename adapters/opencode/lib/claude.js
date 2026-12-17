@@ -119,6 +119,7 @@ const usageOf = (usage = {}) => {
 export function createClaudeModels({ file, node, folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild }) {
   const settings = { ...CLAUDE_DEFAULTS, ...own }
   const sessions = new Map() // OpenCode session -> its running program and what it has seen
+  const errors = new Map() // OpenCode session -> the error its last step ended on
 
   function drop(run) {
     if (sessions.get(run.session) === run) sessions.delete(run.session)
@@ -259,6 +260,7 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
 
   function fail(run, error) {
     run.failed = error
+    if (typeof run.session === "string" && error.statusCode) errors.set(run.session, error)
     const { out } = run
     run.out = null
     out?.error(error)
@@ -343,6 +345,7 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
       return { stream: stream(run, options.abortSignal, () => run.child.say(replay(messages, settings))).pipeThrough(new TransformStream({ flush: () => drop(run) })) }
     }
 
+    errors.delete(session)
     const key = sha([model, systemText(system, tools)])
     const cwd = await folderOf(session)
     let run = sessions.get(session)
@@ -395,6 +398,8 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
 
   return {
     sessions,
+    // The status and body of a session's last error, which not every OpenCode passes on from a model's stream.
+    errorOf: (session) => errors.get(session) ?? null,
     languageModel,
     sdk: { languageModel },
     close() {
