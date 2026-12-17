@@ -17,8 +17,11 @@ const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", 
 // when `published`; `npm install` makes $prefix/bin/ghost, which logs its arguments. `curl` serves a
 // release: the package, and its sha256 (or a wrong one when `badSum`).
 const PACKAGE = "a packed ghost"
+// Node.js's own archive, as nodejs.org lists it beside its sha256; `tar` unpacks it into stand-ins.
+const NODE = "a packed node"
+const NODE_SUM = crypto.createHash("sha256").update(NODE).digest("hex")
 const SUM = crypto.createHash("sha256").update(PACKAGE).digest("hex")
-function sandbox({ nodeVersion = "24.1.0", npm = true, published = true, badSum = false } = {}) {
+function sandbox({ nodeVersion = "24.1.0", npm = true, published = true, badSum = false, badNode = false, setupExit = 0 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-install-"))
   const bin = path.join(home, "stub-bin")
   fs.mkdirSync(bin)
@@ -35,7 +38,7 @@ case "$1" in
   view) ${published ? 'echo "0.1.0"' : "exit 1"} ;;
   install)
     mkdir -p "$prefix/bin"
-    printf '#!/bin/sh\\necho "ghost $*" >> "${log}"\\n' > "$prefix/bin/ghost"
+    printf '#!/bin/sh\\necho "ghost $*" >> "${log}"\\n[ "$1" != setup ] || exit ${setupExit}\\n' > "$prefix/bin/ghost"
     chmod +x "$prefix/bin/ghost" ;;
   uninstall) rm -f "$prefix/bin/ghost" ;;
 esac`,
@@ -45,12 +48,22 @@ esac`,
     `out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
 echo "curl $a" >> "${log}"
 case "$a" in
+  */SHASUMS256.txt) for p in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do printf '%s  node-v24.9.9-%s.tar.gz\\n' "${badNode ? "0".repeat(64) : NODE_SUM}" "$p"; done > "$out" ;;
+  *nodejs.org*) printf '%s' "${NODE}" > "$out" ;;
   *.sha256) printf '%s  bromigos-ghost.tgz\\n' "${badSum ? "0".repeat(64) : SUM}" > "$out" ;;
   *) printf '%s' "${PACKAGE}" > "$out" ;;
 esac`,
   )
+  write(
+    "tar",
+    `dir=""; prev=""; for a in "$@"; do [ "$prev" = "-C" ] && dir="$a"; prev="$a"; done
+mkdir -p "$dir/bin"; echo "tar" >> "${log}"
+printf '#!/bin/sh\\necho 24.9.9\\n' > "$dir/bin/node"
+cp "${path.join(bin, "npm.real")}" "$dir/bin/npm"; cp "$dir/bin/node" "$dir/bin/npx"; chmod +x "$dir/bin/"*`,
+  )
+  if (npm) fs.copyFileSync(path.join(bin, "npm"), path.join(bin, "npm.real"))
   // The few system tools the script uses, and nothing else, so the stand-ins are what it finds.
-  for (const tool of ["uname", "mkdir", "sed", "cat", "rm", "chmod", "printf", "mktemp", "sha256sum", "shasum"]) {
+  for (const tool of ["uname", "mkdir", "sed", "cat", "rm", "chmod", "printf", "mktemp", "sha256sum", "shasum", "ln", "mv", "cp", "grep"]) {
     const real = ["/usr/bin", "/bin"].map((dir) => path.join(dir, tool)).find((file) => fs.existsSync(file))
     if (real) fs.symlinkSync(real, path.join(bin, tool))
   }
@@ -157,5 +170,36 @@ describe("install.sh", () => {
     const result = sandbox().run("--frobnicate")
     assert.equal(result.status, 1)
     assert.match(result.stderr, /unknown option --frobnicate/)
+  })
+
+  it("--setup bromigos: fetches Node.js when there is none, keeps ghost on PATH, and sets the computer up", () => {
+    const box = sandbox({ nodeVersion: null })
+    box.env.SHELL = "/bin/zsh"
+    const result = box.run("--setup", "bromigos")
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.calls[0], /^curl https:\/\/nodejs\.org\/dist\/latest-v24\.x\/SHASUMS256\.txt$/)
+    assert.match(result.calls[1], /^curl https:\/\/nodejs\.org\/dist\/latest-v24\.x\/node-v24\.9\.9-(linux|darwin)-(x64|arm64)\.tar\.gz$/)
+    assert.deepEqual(result.calls.slice(-2), ["ghost host pin", "ghost setup bromigos"])
+    assert.equal(fs.readlinkSync(path.join(box.home, ".local", "bin", "node")), path.join(box.home, ".local", "share", "ghost-shift", "node", "bin", "node"))
+    const line = `export PATH="${box.home}/.local/bin:$PATH"`
+    assert.equal(fs.readFileSync(path.join(box.home, ".zprofile"), "utf8").split(line).length, 2)
+    box.run("--setup", "bromigos")
+    assert.equal(fs.readFileSync(path.join(box.home, ".zprofile"), "utf8").split(line).length, 2, "added once")
+  })
+
+  it("--setup keeps a Node.js that is new enough, and says how to finish when the setup stops", () => {
+    const box = sandbox({ setupExit: 3 })
+    const result = box.run("--setup", "bromigos")
+    assert.ok(!result.calls.some((call) => call.includes("nodejs.org")))
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /ghost is installed; finish with: ~\/\.local\/bin\/ghost setup bromigos/)
+    assert.equal(sandbox().run("--setup", "else").status, 1)
+  })
+
+  it("--setup installs nothing when Node.js does not match its sha256", () => {
+    const result = sandbox({ nodeVersion: null, badNode: true }).run("--setup", "bromigos")
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Node\.js does not match its sha256; nothing was installed/)
+    assert.ok(!result.calls.some((call) => call === "tar" || call.startsWith("npm install")))
   })
 })

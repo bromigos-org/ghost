@@ -6,6 +6,8 @@
 //   ghost run "<message>"               send one message, print its answer, and wait for the jobs the Lead hands work to
 //   ghost serve [--port <n>]            no screen: a host that keeps running, holds the control socket, and
 //                                       runs the sessions other programs start there (`ghost ctl session.start`)
+//   ghost setup bromigos                set up a computer of yours with your Bromigos account and nothing else:
+//                                       sign in, join your lab's network, get its models, see your sessions
 //   ghost setup --gateway <url>         connect a gateway once: checks it, keeps the URL and key, shows the jobs
 //               [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]
 //   ghost setup --server <name> --url <url>   keep one more model server of your own, such as another
@@ -26,7 +28,8 @@
 //   ghost bundles --company <c>         the company's saved session bundles
 //   ghost handoff <session> --company <c> [--out <file>]   hand a ghost session to the company's fleet: a
 //                                       signed hand-off with a brief, for the company's lead; the session stops
-//   ghost handoff key                   this computer's hand-off key, for the company to pin
+//   ghost handoff key [--register]      this computer's hand-off key, for the company to pin; --register has
+//                                       the companies you own take it (signed in, with a session store set)
 //   ghost ticket "<title>" [...]        file a ticket in your company's tracker (with a ticket service set up)
 //   ghost tickets setup|where           connect a ticket service and your company map; where this folder's go
 //   ghost login [--store keyring|file]  sign in to your Bromigos account (a code you approve on any device);
@@ -134,6 +137,8 @@ import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand } from "../packages/account/src/index.js"
+import { computerCommand, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
+import { handoffKey } from "../packages/transfer/src/handoff.js"
 import { createImporter, transcript as importBody } from "../adapters/opencode/lib/native.js"
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
 import { agentId, getJob } from "../packages/jobs/src/index.js"
@@ -409,6 +414,7 @@ const SETUP_USAGE = [
   "usage: ghost setup --gateway <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]",
   "       ghost setup --server <name> --url <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]",
   "       ghost setup --scan [--host <name>]... [--no-mdns] [--json]",
+  "       ghost setup bromigos   (a computer of yours, with your Bromigos account)",
 ].join("\n")
 
 async function setupCommand(args) {
@@ -517,6 +523,7 @@ async function main(argv) {
     return 0
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
+  if (command === "setup" && rest[0] === "bromigos") return bromigosCommand(rest.slice(1))
   if (command === "setup") return setupCommand(rest)
   // The ticket service is the lab's, like the gateway: trust the CA `ghost setup` kept for it (Node reads
   // its own bundle, not the system's store), so `ghost ticket` and `ghost tickets setup` reach it.
@@ -564,6 +571,7 @@ async function main(argv) {
       runHost: (args) => runHost(args, { session: false }),
     })
   }
+  if (command === "handoff" && rest[0] === "key" && rest[1] === "--register") return registerKeyCommand(rest.slice(2)).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "handoff") {
     return handoffCommand(rest, {
       stateHome,
@@ -649,6 +657,35 @@ async function continueSession(args) {
       }
     },
   })
+}
+
+const ownHandoffKey = () => handoffKey(path.join(stateHome, "ghost-shift", "handoff")).key
+
+// `ghost setup bromigos`: packages/account/src/computer.js.
+function bromigosCommand(args) {
+  return computerCommand(args, {
+    configFile: userConfigPath(),
+    readConfig: () => userConfig(),
+    writeConfig: writeUserConfig,
+    saveGateway: ({ url, key, store }) => setup({ url, key, store: store || defaultStore(), configFile: userConfigPath(), readConfig: () => userConfig() }),
+    handoffKey: ownHandoffKey,
+  })
+}
+
+// `ghost handoff key --register`: this computer's key for every company you own.
+async function registerKeyCommand(args) {
+  if (args.length) return console.error("usage: ghost handoff key --register"), 2
+  const account = accountConfig(userConfig(), { where: userConfigPath() })
+  if (!account) return console.error("ghost: no session store set: run ghost setup bromigos"), 2
+  const token = await accessToken({ configFile: userConfigPath() })
+  if (!token) return console.error("ghost: not signed in to your Bromigos account: run ghost login"), 3
+  const answer = await fetch(`${account.store}/v1/me`, { headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(15_000) })
+  const companies = answer.ok ? ownedBy(await answer.json()) : []
+  if (!companies.length) return console.error(answer.ok ? "ghost: you own no company there, so there is none to take this computer's key" : `ghost: the session store answered HTTP ${answer.status}`), 3
+  const results = await registerHandoffKey({ store: account.store, token, key: ownHandoffKey(), companies })
+  const words = { registered: "takes hand-offs from this computer now", kept: "takes hand-offs from this computer already", full: "has as many computers as it may", not_owner: "takes keys only from an owner", failed: "did not take the key" }
+  for (const { company, status } of results) console.log(`${company}: ${words[status] ?? status}`)
+  return results.every(({ status }) => ["registered", "kept"].includes(status)) ? 0 : 3
 }
 
 function writeUserConfig(next) {

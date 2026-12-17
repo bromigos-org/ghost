@@ -18,6 +18,8 @@ export const RULES = [
   ["a private network address", /(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\d.])/, false],
   ["a shared-address-space (tailnet) address", /(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d.])/, false],
   ["a host of a private network", /(?<![\w.-])(?!(?:self|cls)\.)(?:[a-z0-9-]+\.)+(?<!cluster\.)(?<!svc\.)(?:local|lan|internal|home\.arpa)\b(?![\w(.-])|\b[\w-]+\.ts\.net\b/, false],
+  // Bromigos's own lab: a computer learns its addresses from the signed-in account, never from this repository.
+  ["a Bromigos host other than the site and the account service", /(?<![\w.-])(?!(?:auth|account|www)\.bromigos\.org)(?:[a-z0-9-]+\.)+bromigos\.org\b/, false],
   ["a Vault path", /\b(?:secret|kv)\/(?:data|metadata)\/[\w.-]+|\bsecret\/[\w-]+\/[\w-]+\//, false],
   ["a Vault command", /\bvault\s+(?:kv|login|token)\b/, false],
   ["a session link", /claude\.ai\/code\/session_|\bsession_01[A-Za-z0-9]{16,}/, false],
