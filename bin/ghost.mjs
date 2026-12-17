@@ -126,7 +126,7 @@ import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { handoffCommand, transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
-import { DEFAULT_SERVER, doctorModels, formatDoctor, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, doctorModels, formatDoctor, modelLabel, NOT_CHAT, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { hostArgs, serveHost } from "./serve.mjs"
 import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
@@ -293,9 +293,18 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   if (gateway || claude?.ready) {
     const lead = resolve("lead", { available: new Set(gateway ? routes : []), models, chains, engines: enginesOf(claude) })
     if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `lab/${lead.model}`
-    config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, routes) } : {}), ...claudeProvider(claude, chains) }
+    config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, [...routes, ...byName(live, routes)], (id) => modelLabel(id, models)) } : {}), ...claudeProvider(claude, chains) }
   }
   return withContext(config, context)
+}
+
+// The models a server lists that no role asks for, such as a newer one than your ghost.json names: each is
+// in the model picker by its own name (and `ghost run -m lab/<id>`), so you can pick it before any role
+// runs on it. The jobs still run only on their roles' models; ghost.json "models" puts a role on one.
+function byName(listed, routes) {
+  if (!Array.isArray(listed)) return []
+  const taken = new Set(routes)
+  return listed.filter((id) => !taken.has(id) && !NOT_CHAT.test(id))
 }
 
 // Your own Claude Code (ghost.json "claude", packages/claude), asked whether it is signed in: null when it is
@@ -374,7 +383,9 @@ function serverSettings({ gateway, user, lives, claude = null }) {
     if (listed === null) down.push(server)
     const ids = [...(wanted.get(server) ?? [])]
     const routes = Array.isArray(listed) ? ids.filter((id) => served(id, new Set(listed))) : ids
-    providers[providerId(server)] = openCodeProvider(server, urls[server], routes)
+    // Which role each of this server's models plays, so its display name says who pays for it.
+    const here = Object.fromEntries(Object.keys(models).map((role) => [role, parseRung(role, models, names)]).filter(([, rung]) => rung.server === server).map(([role, rung]) => [role, rung.model]))
+    providers[providerId(server)] = openCodeProvider(server, urls[server], [...routes, ...byName(listed, routes)], (id) => modelLabel(id, here))
     available.push(...routes.map((id) => qualify(server, id)))
   }
   Object.assign(providers, claudeProvider(claude, chains))

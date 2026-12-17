@@ -92,7 +92,8 @@ export function pluginServers({ gatewayUrl = null, servers = [] } = {}) {
 }
 
 // One OpenCode provider for a server, listing `routes` (its model ids).
-export function openCodeProvider(name, url, routes) {
+// `label`: a model id's display name (packages/jobs payers.js: who pays for it); the id itself by default.
+export function openCodeProvider(name, url, routes, label = (id) => id) {
   return {
     name: name === DEFAULT_SERVER ? "ghost gateway" : `ghost server ${name}`,
     settings: { baseURL: url, apiKey: `{env:${keyEnv(name)}}` },
@@ -100,7 +101,7 @@ export function openCodeProvider(name, url, routes) {
       routes.map((id) => [
         id,
         {
-          name: id,
+          name: label(id),
           package: "@opencode/ai/providers/openai-compatible",
           limit: { context: 128000, output: 32000 },
           cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },

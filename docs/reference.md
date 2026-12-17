@@ -49,6 +49,15 @@ no map. ghost asks the gateway which models it serves when it starts and offers 
 name with no tag counts when Ollama lists its `:latest`. The same file may set the plugin's `fallover`
 and `guard` options. `ghost doctor --models` shows each job's chain with your model next to each role.
 
+**Every model your gateway serves, by name.** The models no role asks for, such as one newer than your
+ghost.json names, are in OpenCode's model picker too, by their own names, and `ghost run -m lab/<model>`
+uses one for a single run. Picking one changes nothing for the jobs: they run on their roles' models until
+you put a role on the new one in ghost.json (`"chatgpt-main": "gpt-6.3-astra"`). Embedding and speech
+models are left out. Each model's name in the picker says who pays for it, from its role: `chatgpt-main ·
+ChatGPT plan`, `copilot-gpt-main · Copilot plan`, `gemini-long · Gemini API` (by the token),
+`local-coder · own model`. A model no role plays is shown by its name alone, because ghost can't know which
+plan or key the gateway bills it to.
+
 A rung written `CC:<model>` runs on your own, unmodified Claude Code program, signed in to your own Claude
 plan (never through a gateway), once ghost.json has `"claude": true` ([claude-code.md](claude-code.md)).
 Until then, or while it is signed out, those rungs are skipped and the job runs on its next one; `doctor`
