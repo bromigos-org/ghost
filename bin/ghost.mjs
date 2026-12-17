@@ -3,6 +3,7 @@
 // OpenCode 2 program with the ghost jobs loaded, plus a doctor. Works with no account.
 //
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
+//   ghost run "<message>"               send one message, print its answer, and wait for the jobs the Lead hands work to
 //   ghost serve [--port <n>]            no screen: a host that keeps running, holds the control socket, and
 //                                       runs the sessions other programs start there (`ghost ctl session.start`)
 //   ghost setup --gateway <url>         connect a gateway once: checks it, keeps the URL and key, shows the jobs
