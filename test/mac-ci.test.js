@@ -28,9 +28,12 @@ test("a pull request that changes what asks which platform it is on runs on a Ma
   assert.deepEqual(asks.filter((file) => !listed.includes(file)), [], "add these to macos.yml's paths")
 })
 
-test("one Mac job, and no release or npm package without its pass", () => {
+test("one Mac job before a release, one after it, and no release or npm package without its pass", () => {
   const runners = fs.readdirSync(path.join(ROOT, ".github/workflows")).flatMap((file) => (read(`.github/workflows/${file}`).match(/runs-on: macos-\S+/g) ?? []).map(() => file))
-  assert.deepEqual(runners, ["mac.yml"])
+  assert.deepEqual(runners, ["mac.yml", "public-install.yml"])
+  const after = read(".github/workflows/public-install.yml")
+  assert.match(after, /workflows: \[Release\]/)
+  assert.match(after, /sh scripts\/public-install\.sh "\$VERSION"/)
   assert.ok(read(".github/workflows/mac.yml").includes(`name: ${JOB.replace("macOS / ", "")}`), "mac-runs.sh looks for the job by this name")
   assert.ok(read("scripts/mac-runs.sh").includes(`job="${JOB.replace("macOS / ", "")}"`))
   const release = read(".github/workflows/release.yml")
