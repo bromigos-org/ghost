@@ -1,7 +1,7 @@
 name: On a Mac
 
 # The one macOS job: the unit tests on Node 22 and 24 and the installer in a clean home, one after the other on
-# one runner. GitHub gives a project few macOS runners at a time, so three jobs a run meant three places in that
+# one runner; then the installer's --setup on a Mac with no Node.js. GitHub gives a project few macOS runners at a time, so three jobs a run meant three places in that
 # queue. macos.yml calls this for main and for pull requests, release.yml before a release.
 #
 # Nothing here publishes: the installer step packs this commit into a local tarball and installs it in a
@@ -56,3 +56,25 @@ jobs:
           ls "$HOME/.local/share/ghost-shift/hosts/"
           sh install.sh --uninstall
           test ! -e "$HOME/.local/bin/ghost"
+      - name: install.sh --setup on a Mac with no Node.js, up to the sign-in
+        # What a new computer runs. The sign-in points at an address that answers nothing, so it stops there: no
+        # account, no network and no lab is touched. Tailscale and everything after the sign-in are not tried here.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -eu
+          tarball="$PWD/$(npm pack --silent | tail -n 1)"
+          home="$RUNNER_TEMP/new-mac"
+          mkdir -p "$home"
+          # Only what macOS itself has: no Node.js, no Homebrew.
+          new_mac() { env -i HOME="$home" USER="$USER" SHELL=/bin/zsh TERM=dumb PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"; }
+          if new_mac sh -c 'command -v node'; then echo "::error::this Mac has a Node.js of its own"; exit 1; fi
+          code=0
+          new_mac BROMIGOS_AUTH_URL=https://127.0.0.1:1 GHOST_SOURCE="$tarball" sh install.sh --setup bromigos > "$RUNNER_TEMP/setup.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/setup.log"
+          test "$code" = 1
+          grep -q "Fetching Node.js" "$RUNNER_TEMP/setup.log"
+          grep -q "the account service at 127.0.0.1:1 did not answer" "$RUNNER_TEMP/setup.log"
+          grep -q "finish with: ~/.local/bin/ghost setup bromigos" "$RUNNER_TEMP/setup.log"
+          # A new terminal finds ghost and the Node.js it came with.
+          new_mac zsh -lc 'node --version && ghost --version'
