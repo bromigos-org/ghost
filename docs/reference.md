@@ -373,8 +373,8 @@ the session's registration and its state (waiting, working, needs you, finished:
 `working`, `needs_you` and `done` BRODEC's boards group by), as
 `ghost:<machine>/<uuid>`: the machine a hash of `/etc/machine-id` (the same one `bromigos ghosts register`
 uses), the uuid derived from ghost's session id. The store keeps it under the account your token names,
-and only that account writes to it. Nothing you or the model said, no file and no folder goes up; the
-title only with `"shareTitles": true`. A session goes to the company its folder belongs to
+and only that account writes to it. Nothing you or the model said, no file and no folder goes up unless you
+turn on `transcripts` or `history` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
 (`companyFolders`, `GHOST_COMPANY`, `company`); a `personal` one stays on this computer, as do the Claude
 Code and Codex sessions ghost mirrors (their own hooks register those). The log on disk is the source, so
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
@@ -403,31 +403,61 @@ your account has several, `--no-network` leaves the network to you.
 
 ### Continue a session on another of your computers
 
-Your ghost session from one computer carries on on another (your desktop's, on your laptop), through your
-account and the session store, with no files copied. Where it runs, turn on its words too:
+A session from one computer carries on on another (your desktop's, on your laptop), whole, through your
+account and the session store, with no files copied. Both settings are off by default; turn one on where you
+work:
 
 ```
-{ "account": { "store": "https://sessions.example.org", "transcripts": true } }
+{ "account": { "store": "https://sessions.example.org", "history": true } }
 ```
 
-Then what you typed and what ghost answered go up with each pass as well, scrubbed of secret shapes (and
-scrubbed again by the store), as your own session's transcript: only your own account reads it back, not
-the company's other people, not even an owner. On the other computer, signed in to the same account
-(`ghost login`), in the folder to work in:
+| Setting | What goes up |
+| --- | --- |
+| `transcripts` | the words of your ghost sessions: what you typed and what ghost answered, at most 8 MB of each. No tool calls, no subagents, nothing of Claude Code or Codex |
+| `history` | whole sessions, the words included: ghost's, and Claude Code's and Codex's, with their tool calls and subagents ("What goes up", below) |
+
+`transcripts` never turns `history` on: a ghost that had it before `history` existed sends what it always did.
+The rest of this section is about `history`; a session sent as words alone is listed and continued the same
+way, with its words.
+
+On the other computer, signed in to the same account (`ghost login`), in the folder to work in:
 
 ```
-ghost continue --company acme          # your ghost sessions in the store: GS-n, state, last change
-ghost continue GS-101 --company acme   # that one, as a session here with its history, in ASK mode
-ghost . --session ses_…                # open it (the line before prints the command); or steer it over
-                                       # the control socket while ghost runs: ghost ctl steer '{…}'
+ghost continue --company acme             # your sessions in the store: ghost's, Claude Code's, Codex's
+ghost continue 6f0c0000 --company acme    # that one, as a session here (a name from the list's first column)
+ghost . --session ses_…                   # open it (the line before prints the command); or steer it over
+                                          # the control socket while ghost runs: ghost ctl steer '{…}'
+ghost history 6f0c0000 "billing webhook"  # search all of it, its subagents too, with no network
 ```
 
-It is a session of this computer from then on: it shows and steers like any other, and with
-`transcripts` on here too it goes up again for the next computer. Continuing the same one again answers
-with the session made the first time; `--again` makes another beside it with the newest words, and leaves the first alone. Tool calls are left
-out of the history (the words only), and a session keeps at most 8 MB of words in the store. The store
-needs own transcripts (the agents repository's docs/sessions.md, "Your own sessions' transcripts"); one
-without them answers that it keeps none.
+**What you get.** Every turn is in the session to scroll back through, with its tool calls. The model is
+given a brief (the goal, the latest asks, files, pull requests, where it stopped) and the newest turns, at
+most 40, so a session of 30,000 turns costs no more to carry on than a short one. The brief says where the
+rest is: the conversation as Markdown under `$XDG_STATE_HOME/ghost-shift/histories/`, which the model may
+read and search without asking. The subagents follow after the session can be opened already: the newest 20
+under it, all of them in `ghost history <session> --subagent <id>` (`--no-subagents` leaves them). It runs in
+ASK mode, and is a session of this computer from then on; with `history` on here too it goes up again,
+linked to what it continues, for the next computer. Continuing the same one again answers with the session
+made the first time; `--again` makes another beside it with what is new since, and leaves the first alone.
+
+**What goes up, with `history` on.** Of the folders that belong to a company (never a `personal` one):
+ghost's sessions, and the Claude Code and Codex sessions you continued in ghost or worked in during the
+last 30 days, which need no continuing first. All of each: what was typed and answered, tool calls with
+their input and output (4,000 characters of each, 2,000 in a subagent; longer ones keep head and tail), and
+the subagents. Never the model's hidden reasoning, images, or a tool's settings and sign-ins. Secret shapes
+are masked on your computer before anything is sent, and the store masks the shapes of real credentials
+once more. Masking goes by pattern: it is a last line of defence, not a reason to paste a key.
+
+**Who reads it.** Your own account. Not the company's other people, not its owners, not an agent acting for
+you; a Claude Code or Codex session sent this way shows on nobody's board. `ghost history <session>
+--forget` takes one off the store, and one with nothing new for 90 days goes by itself.
+
+**How it goes.** In compressed parts: a full one is sent once, and after that only what a session grew by.
+While ghost runs, a process of its own at low priority does it every two minutes; `ghost sync` does it now.
+Cut off, it carries on where it was, in both directions. A session of 31,000 turns and 1,950 subagents (7 GB
+of files) was 160 MB to send, once, in under two minutes, and 8 seconds to the first prompt on the other
+computer. The store needs to keep histories (the agents repository's docs/sessions.md, "Your own sessions'
+history"); to one that does not, ghost sends the words of its own sessions alone, as with `transcripts`.
 
 ## Your company's Dossiers
 

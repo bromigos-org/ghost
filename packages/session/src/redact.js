@@ -17,18 +17,22 @@ const PATTERNS = [
   /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, // Slack
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, // AWS access key ids
   /\bAIza[A-Za-z0-9_-]{35}\b/g, // Google API keys
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, // Stripe
+  /\bnpm_[A-Za-z0-9]{36}\b/g,
   /\bhv[sbr]\.[A-Za-z0-9_-]{20,}\b/g, // Vault tokens
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/g,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/g, // credentials in a URL
 ]
 // `password=...`, `"api_key": "..."`, `TOKEN: ...`, `--password ...`: keep the name, mask the value.
+const COOKIE = /\b((?:set-)?cookie\s*:\s*)[^\r\n'"]+/gi // a cookie header, or curl's -H 'cookie: …'
 const ASSIGNMENT = /((?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|auth)[A-Za-z0-9_-]*["']?\s*(?:[:=]|\s)\s*["']?)([^\s"',;]{6,})/gi
 
 export function redact(text, max = TEXT_LIMITS.message) {
   if (text === undefined || text === null) return text
   let out = String(text)
   for (const pattern of PATTERNS) out = out.replace(pattern, (match) => (match.includes("://") ? `${match.split("://")[0]}://${MASK}@` : MASK))
+  out = out.replace(COOKIE, (_, name) => `${name}${MASK}`)
   out = out.replace(ASSIGNMENT, (_, name) => `${name}${MASK}`)
   if (out.length > max) out = `${out.slice(0, max)}… [${out.length - max} more characters cut]`
   return out

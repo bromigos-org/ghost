@@ -16,7 +16,8 @@ export const TOOLS = ["claude-code", "codex", "ghost"]
 
 // A session file's records from byte `start` to `end` (default: its size), read in 8 MB pieces so a file of
 // any size works. Only whole lines count: a last line still being written is left for the next read.
-// Returns the byte offset just past the last whole line, where a later read carries on.
+// `onRecord(record, offset)`: where its line starts. Returns the byte offset just past the last whole line,
+// where a later read carries on.
 const CHUNK = 8 * 1024 * 1024
 export function readRecords(file, onRecord, { start = 0, end = null } = {}) {
   const fd = fs.openSync(file, "r")
@@ -35,6 +36,7 @@ export function readRecords(file, onRecord, { start = 0, end = null } = {}) {
       let newline
       while ((newline = data.indexOf(10, from)) !== -1) {
         const line = data.toString("utf8", from, newline)
+        const offset = done + from
         from = newline + 1
         if (!line.trim()) continue
         let record
@@ -43,7 +45,7 @@ export function readRecords(file, onRecord, { start = 0, end = null } = {}) {
         } catch {
           continue
         }
-        onRecord(record)
+        onRecord(record, offset)
       }
       done += from
       carry = Buffer.from(data.subarray(from))
