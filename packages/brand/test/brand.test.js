@@ -74,15 +74,14 @@ test("every job has one mark of one cell, none twice, and only the Lead uses the
   }
 })
 
-test("a model's display name says who pays, and the cost reads in words until there is one", () => {
+test("a model's display name says who pays, and the cost shows only once there are dollars", () => {
   assert.deepEqual(modelParts("chatgpt-main · ChatGPT plan"), { model: "chatgpt-main", payer: "ChatGPT plan", billing: "flat" })
   assert.deepEqual(modelParts("local-coder · own model"), { model: "local-coder", payer: "own model", billing: "free" })
   assert.deepEqual(modelParts("gemini-long · Gemini API"), { model: "gemini-long", payer: "Gemini API", billing: "per token" })
   assert.deepEqual(modelParts("gpt-6.3-astra"), { model: "gpt-6.3-astra", payer: null, billing: "unknown" })
-  assert.equal(costWords("flat", 0), "$0 extra")
-  assert.equal(costWords("free", 0), "free")
-  assert.equal(costWords("per token", 0.0421), "$0.042")
-  assert.equal(costWords("unknown", 0), "cost unknown")
+  assert.equal(costWords(0), "", "no dollars: nothing, never a guess")
+  assert.equal(costWords(0.0421), "$0.042")
+  assert.equal(costWords(1.5), "$1.50")
 })
 
 test("OpenCode loads the TUI plugin from the adapter package", () => {

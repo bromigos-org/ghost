@@ -243,11 +243,15 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   comes from, and the tests check every text colour reads at 4.5:1 or more.
 - **The crew.** Each job has a mark of one character (the table above) and its "Job · Character" name, in the
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
-  is working, done, failed or stopped), a line above the prompt for each job working now, and a short notice
+  is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
-- **Who answers and who pays.** Under the prompt: the job's mark and name, who pays for its model (ChatGPT
-  plan, Copilot plan, Gemini API, own model) and what the session has cost so far ("$0 extra" on a flat plan,
-  "free" on your own models, "metered" or dollars on an API key).
+- **Who answers and who pays.** Under the prompt: the job's mark and name, and who pays for its model (ChatGPT
+  plan, Copilot plan, Gemini API, own model); on a key billed by the token, the dollars the session has cost
+  once there are any. ghost doesn't know how much of a plan you have used, so it names the plan and nothing
+  more. The prompt itself names the model, by its real name when the gateway says ("GPT-6.2 Sol").
+- **Each job's work as it happens.** Above the prompt, each job working now with its latest steps: the tools
+  it calls and what on (`⋯ bash  rg -n hosts.json bin`), and the first line of what it writes, so the pane
+  shows the work while the Lead waits. Six steps with one job working, three each with two.
 - **The ghost itself.** `ghost` draws the ghost and its wordmark while it asks your models what they serve,
   in the largest of four sizes that fits the terminal (64, 40, 16 or 10 columns), in plain ASCII without a
   UTF-8 locale. `ghost banner` draws it alone; the installer shows it when it finishes. After a session,

@@ -2,7 +2,7 @@
 // ghost's look inside the unmodified OpenCode TUI, through OpenCode's own plugin slots only (no fork):
 //   home.footer.status    the ghost mark, the crew and who answers on the home screen
 //   prompt.footer.status  who answers, who pays and what it cost, under the prompt
-//   session.composer.top  the jobs working for this session now, one line each
+//   session.composer.top  the jobs working for this session now, each with its latest steps as they happen
 //   sidebar.content       the crew of this session: every job that has worked in it, with its state
 // and a toast when the Lead hands work to a job, and when the job hands it back.
 //
@@ -11,7 +11,7 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): everything here is EMBER, colour and words only, no motion. The Lead's mark alone
 // uses the accent (VECTOR is the one FLARE).
-import { createMemo, For, Show } from "solid-js"
+import { createEffect, createMemo, For, Show } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -67,7 +67,8 @@ function HomeLine(props) {
   )
 }
 
-// prompt.footer.status: "◆ VECTOR · ChatGPT plan · $0 extra". The prompt itself already names the job and model.
+// prompt.footer.status: "◆ VECTOR · ChatGPT plan", and the dollars once a key billed by the token has cost
+// some. The prompt itself already names the job and the model.
 function PromptLine(props) {
   const dims = useTerminalDimensions()
   const c = () => colours(props.context)
@@ -77,14 +78,14 @@ function PromptLine(props) {
     const now = props.context.ui.model.current()
     return modelOf(props.context, session()?.model ?? (now ? { providerID: now.providerID, id: now.modelID } : null))
   })
-  const cost = createMemo(() => costWords(model()?.billing, props.sessionID ? props.context.data.session.cost(props.sessionID) : 0))
+  const cost = createMemo(() => costWords(props.sessionID ? props.context.data.session.cost(props.sessionID) : 0))
   return (
     <Show when={dims().width >= 60}>
       <text fg={c().ink3}>
         <Mark context={props.context} mark={who().mark} />
         <span style={{ fg: c().ink2 }}>{` ${getJob(who().job)?.character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
-        <Show when={cost() && dims().width >= 100}>{` · ${cost()}`}</Show>
+        <Show when={cost()}>{` · ${cost()}`}</Show>
       </text>
     </Show>
   )
@@ -105,21 +106,68 @@ function crewOf(context, sessionID) {
 const stateWords = (row) => (row.status === "running" ? "working" : row.session.outcome === "failed" ? "failed" : row.session.outcome === "interrupted" ? "stopped" : "done")
 const goalOf = (row) => (row.session.title ?? "").replace(/^[^:]*:\s*/, "")
 
-// session.composer.top: one line for each job working now, at most three.
+// A job's latest steps, from its own session's messages: each tool call with what it works on, and the
+// first line of what it wrote. Newest last.
+function stepsOf(context, sessionID, limit) {
+  const steps = []
+  for (const message of context.data.session.message.list(sessionID) ?? []) {
+    if (message?.type !== "assistant") continue
+    for (const part of message.content ?? []) {
+      if (part?.type === "tool") steps.push({ tool: part.name, text: toolTarget(part), state: part.state?.status })
+      else if (part?.type === "text" && part.text?.trim()) steps.push({ text: part.text.trim().split("\n")[0] })
+    }
+  }
+  return steps.slice(-limit)
+}
+
+// What a tool call works on, in a few words: its command, file, pattern, address or description.
+function toolTarget(part) {
+  const input = part.state?.input
+  if (!input || typeof input !== "object") return ""
+  const value = input.command ?? input.filePath ?? input.file_path ?? input.path ?? input.pattern ?? input.query ?? input.url ?? input.description ?? ""
+  return String(value).replace(/\s+/g, " ")
+}
+
+const STEP_MARKS = { running: "⋯", streaming: "⋯", error: "✗" }
+
+// session.composer.top: each job working now, with its latest steps under it, so the pane shows the work as it
+// happens: six steps with one job working, three each with two, the job alone with more.
 function Working(props) {
   const c = () => colours(props.context)
   const rows = createMemo(() => crewOf(props.context, props.sessionID).filter((row) => row.status === "running"))
+  // A job's session is loaded once it works; its new steps then arrive as they happen.
+  createEffect(() => {
+    for (const row of rows()) void props.context.data.session.message.sync(row.session.id).catch(() => {})
+  })
+  const depth = () => (rows().length === 1 ? 6 : rows().length === 2 ? 3 : 0)
   return (
     <Show when={rows().length}>
-      <box paddingLeft={2} flexDirection="column" flexShrink={0}>
+      <box paddingLeft={2} paddingBottom={1} flexDirection="column" flexShrink={0}>
         <For each={rows().slice(0, 3)}>
           {(row) => (
-            <text fg={c().ink3} wrapMode="none">
-              <Mark context={props.context} mark={row.who.mark} />
-              <span style={{ fg: c().ink }}>{` ${row.who.name}`}</span>
-              <span style={{ fg: c().info }}> working</span>
-              {` · ${goalOf(row)}`}
-            </text>
+            <box flexDirection="column">
+              <text fg={c().ink3} wrapMode="none">
+                <Mark context={props.context} mark={row.who.mark} />
+                <span style={{ fg: c().ink }}>{` ${row.who.name}`}</span>
+                <span style={{ fg: c().info }}> working</span>
+                {` · ${goalOf(row)}`}
+              </text>
+              <For each={depth() ? stepsOf(props.context, row.session.id, depth()) : []}>
+                {(step) => (
+                  <text fg={c().ink3} wrapMode="none">
+                    {"  "}
+                    <Show when={step.tool} fallback={<span style={{ fg: c().ink2 }}>{`│ ${step.text}`}</span>}>
+                      <span style={{ fg: step.state === "error" ? c().red : step.state === "completed" ? c().ink3 : c().info }}>{`${STEP_MARKS[step.state] ?? "·"} `}</span>
+                      <span style={{ fg: c().ink2 }}>{step.tool}</span>
+                      {step.text ? `  ${step.text}` : ""}
+                      <Show when={step.state === "error"}>
+                        <span style={{ fg: c().red }}> failed</span>
+                      </Show>
+                    </Show>
+                  </text>
+                )}
+              </For>
+            </box>
           )}
         </For>
         <Show when={rows().length > 3}>

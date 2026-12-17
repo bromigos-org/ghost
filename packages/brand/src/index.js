@@ -55,10 +55,10 @@ export function modelParts(name) {
   return { model, payer, billing }
 }
 
-// What a session has cost, in words: dollars once there are any, else what the plan means.
-export function costWords(billing, cost = 0) {
-  if (Number.isFinite(cost) && cost > 0) return `$${cost < 0.1 ? cost.toFixed(3) : cost.toFixed(2)}`
-  return { flat: "$0 extra", free: "free", "per token": "metered", unknown: "cost unknown" }[billing ?? "unknown"] ?? ""
+// What a session has cost, in words: its dollars once there are any (a key billed by the token), else nothing.
+// A plan's use is not known to ghost, so it is named and never guessed at.
+export function costWords(cost = 0) {
+  return Number.isFinite(cost) && cost > 0 ? `$${cost < 0.1 ? cost.toFixed(3) : cost.toFixed(2)}` : ""
 }
 
 // The OpenCode theme (its v1 shape: `defs`, then each key's dark and light), made from the tokens. Which
