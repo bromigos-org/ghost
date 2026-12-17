@@ -44,7 +44,7 @@ test("families", () => {
 test("resolve skips what the host cannot run and stops strict jobs at the end", () => {
   const noClaude = resolve("planner", { available: new Set(["chatgpt-main"]) })
   assert.equal(noClaude.unavailable, true)
-  assert.equal(noClaude.skipped.length, 3)
+  assert.equal(noClaude.skipped.length, 2)
   const viaCopilot = resolve("planner", { available: new Set(["copilot-claude-deep"]) })
   assert.equal(viaCopilot.model, "copilot-claude-deep")
   const withEngine = resolve("planner", { engines: new Set(["claude-code"]) })

@@ -18,10 +18,18 @@ gives it the job.
 
 It is off until you do this, even with `claude` installed: ghost sends your code only to models you connect.
 `"claude": false`, or no `claude` at all, turns it off again. The long form is
-`{ "claude": { "command": "/path/to/claude", "apiKey": false } }`.
+`{ "claude": { "command": "/path/to/claude" } }`.
 
-Claude Code signed in with an API key instead of a plan is billed for what it uses, so ghost leaves it off and
-says so; `"apiKey": true` uses it anyway.
+## Only your own sign-in, and Opus 5.5 at most
+
+- **Your `/login` on this computer, and nothing else.** ghost starts Claude Code without any `ANTHROPIC_*` or
+  `CLAUDE*` variable and without any settings file, yours or a repository's. So a token, API key, gateway
+  address, cloud provider, API key helper or `CLAUDE_CONFIG_DIR` from there never reaches it. When the only
+  sign-in is one of those, the engine stays off and the doctor says why. If Claude Code ever reports that it
+  would use another credential, ghost stops it.
+- **Opus 5.5 and smaller:** a `CC:` rung names a version, such as `CC:opus-5.5`, `CC:sonnet-5` or `CC:haiku-4.5`. A
+  Fable model, a newer Opus, or a name with no version (`opus`, `best`) is skipped in a chain and refused
+  if asked for by name. ghost sets no fallback model, and stops Claude Code if it moves to another one.
 
 ## What ghost does with it, and what it never does
 

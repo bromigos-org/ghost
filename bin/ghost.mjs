@@ -89,7 +89,8 @@
 //
 // Your Claude plan (optional, off by default): with ghost.json "claude": true, the CC: rungs of the jobs' chains run
 // on the `claude` program you installed and signed in to yourself, unmodified. ghost never sees its sign-in;
-// `claude auth status` says whether it is signed in ({ "command": "claude", "apiKey": false } is the long form;
+// only that sign-in is used (nothing from the environment or a settings file), and Opus 5.5 is the largest model it
+// runs; `claude auth status` says whether it is signed in ({ "command": "claude" } is the long form;
 // packages/claude, docs/claude-code.md).
 //
 // Your context: OpenCode reads AGENTS.md and the .agents and .claude skill folders by itself; ghost adds, by

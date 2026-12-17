@@ -32,6 +32,9 @@ export function claudeError({ status, code, message, resetsAt = null, retry = fa
   return Object.assign(error, { url: "claude-code", requestBodyValues: {}, statusCode: status, responseHeaders: {}, responseBody: JSON.stringify(body), data: body, isRetryable: retry })
 }
 
+// The init message's `apiKeySource` when requests go out on the person's own login (Agent SDK, ApiKeySource).
+const OWN_SIGN_IN = new Set([undefined, null, "none", "oauth"])
+
 const LIMIT = /hit your .{0,40}limit|usage limit|limit reached|out of (extra )?usage/i
 const SIGNED_OUT = /not logged in|please run \/login|failed to authenticate|oauth .{0,20}(expired|revoked|invalid)|\b401\b/i
 
@@ -154,6 +157,10 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
     }
     const { message } = event
     if (message.parent_tool_use_id) return
+    // What Claude Code says it runs on, checked before its answer is used: the model and whose sign-in.
+    const model = { system: message.subtype === "init" ? message.model : message.fallback_model, stream_event: message.event?.message?.model }[message.type]
+    if (model && model !== "<synthetic>" && !claudeModel(model)) return refuse(run, "model_refused", `Claude Code moved to ${model}, which ghost does not run there (Opus 5.5 and smaller only); ghost stopped it`)
+    if (message.subtype === "init" && !OWN_SIGN_IN.has(message.apiKeySource)) return refuse(run, "claude_code_signed_out", `Claude Code would not use your own sign-in but ${message.apiKeySource}; ghost stopped it`)
     if (message.type === "rate_limit_event") {
       if (message.rate_limit_info?.status === "rejected") run.limit = { resetsAt: message.rate_limit_info.resetsAt ?? null }
       return
@@ -161,6 +168,11 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
     if (message.type === "stream_event") return streamed(run, message.event ?? {})
     if (message.type === "assistant") return whole(run, message)
     if (message.type === "result") return finished(run, message)
+  }
+
+  function refuse(run, code, message) {
+    fail(run, claudeError({ status: code === "model_refused" ? 400 : 401, code, message }))
+    drop(run)
   }
 
   function streamed(run, event) {
@@ -296,7 +308,8 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
 
   async function start({ session, model, system, tools, key, cwd }) {
     const run = { session, model, key, users: [], state: "new", seen: new Set(), blocks: new Map(), calls: [], asked: [], waiting: new Map(), results: new Map(), early: [], usage: {}, streaming: false }
-    run.child = await startChild({ file, node, model: claudeModel(model), system, tools, cwd, env: childEnv(env), on: (event) => hear(run, event) })
+    if (!claudeModel(model)) throw claudeError({ status: 400, code: "model_refused", message: `ghost does not run ${model} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5` })
+    run.child = await startChild({ file, node, model, system, tools, cwd, env: childEnv(env), on: (event) => hear(run, event) })
     return run
   }
 

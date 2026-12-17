@@ -62,7 +62,7 @@ child engines: none on this host (CC: rungs are skipped)
 
 JOB             LIVE MODEL           VIA      STRICT  CHAIN
 @lead           chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local
-@planner        copilot-claude-deep  gateway  yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
+@planner        copilot-claude-deep  gateway  yes     CC:opus-5.5 > copilot-claude-deep
 @plan-reviewer  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
 @architect      chatgpt-deep         gateway  yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
 ...
@@ -121,7 +121,7 @@ child engines: none on this host (CC: rungs are skipped)
 
 JOB             LIVE MODEL         VIA      STRICT  CHAIN
 @lead           qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)
-@planner        unavailable        -        yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
+@planner        unavailable        -        yes     CC:opus-5.5 > copilot-claude-deep
 @plan-reviewer  unavailable        -        yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
 @architect      unavailable        -        yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
 @scout          qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small

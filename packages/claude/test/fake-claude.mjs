@@ -23,9 +23,10 @@ if (argv[0] === "--version") {
   console.log(`${process.env.FAKE_CLAUDE_VERSION ?? "2.1.350"} (Claude Code)`)
   process.exit(0)
 }
-if (argv[0] === "auth") {
+if (argv.includes("auth")) {
   const method = process.env.FAKE_CLAUDE_AUTH ?? "claude.ai"
-  console.log(JSON.stringify({ loggedIn: method !== "none", authMethod: method, apiProvider: "firstParty" }))
+  log({ asked: argv, env: Object.keys(process.env) })
+  console.log(JSON.stringify({ loggedIn: method !== "none", authMethod: method, apiProvider: process.env.FAKE_CLAUDE_PROVIDER ?? "firstParty", apiKeySource: method === "api_key" ? "ANTHROPIC_API_KEY" : null }))
   process.exit(method === "none" ? 1 : 0)
 }
 
@@ -47,14 +48,14 @@ const rpc = (method, params) =>
   })
 const ready = rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } })
   .then(() => rpc("tools/list", {}))
-  .then((listed) => (log({ tools: listed.tools }), say({ type: "system", subtype: "init", model: flag("--model"), tools: listed.tools.map((tool) => `mcp__ghost__${tool.name}`) })))
+  .then((listed) => (log({ tools: listed.tools }), say({ type: "system", subtype: "init", model: process.env.FAKE_CLAUDE_MODEL ?? flag("--model"), apiKeySource: process.env.FAKE_CLAUDE_KEY_SOURCE ?? "none", tools: listed.tools.map((tool) => `mcp__ghost__${tool.name}`) })))
 
 const usage = { input_tokens: 10, cache_read_input_tokens: 5, cache_creation_input_tokens: 2, output_tokens: 3 }
 // One API message: its stream events, and each block again as an `assistant` message when it is complete.
 function speak(blocks, stop) {
   const id = `msg_${crypto.randomUUID()}`
   const event = (value) => say({ type: "stream_event", parent_tool_use_id: null, event: value })
-  event({ type: "message_start", message: { id, role: "assistant", content: [], usage } })
+  event({ type: "message_start", message: { id, role: "assistant", model: process.env.FAKE_CLAUDE_ANSWERS_AS ?? flag("--model"), content: [], usage } })
   blocks.forEach((block, index) => {
     event({ type: "content_block_start", index, content_block: block.type === "text" ? { type: "text", text: "" } : { ...block, input: {} } })
     if (block.type === "text") for (const part of block.text.match(/[\s\S]{1,5}/g) ?? []) event({ type: "content_block_delta", index, delta: { type: "text_delta", text: part } })

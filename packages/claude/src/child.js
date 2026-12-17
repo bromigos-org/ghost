@@ -7,6 +7,7 @@
 //                                     like any other model's
 //     --mcp-config <file> --strict-mcp-config --allowedTools mcp__ghost   those tools, through bridge.mjs,
 //                                     and no other MCP server
+//     --model <name>                  one version, named whole; no --fallback-model, so nothing else is picked
 //     --setting-sources ""            not your Claude Code settings, hooks or CLAUDE.md (the session's
 //                                     instructions come from the host); your organisation's managed ones apply
 //     --system-prompt-file <file>     the job's own instructions
@@ -22,6 +23,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { claudeModel } from "../../jobs/src/registry.js"
 
 export const SERVER = "ghost"
 export const TOOL_PREFIX = `mcp__${SERVER}__`
@@ -29,6 +31,9 @@ const BRIDGE = fileURLToPath(new URL("./bridge.mjs", import.meta.url))
 // Claude Code cuts a tool's description at 2 KB; a longer one goes into the instructions whole.
 export const DESCRIPTION_MAX = 2000
 const STDERR_MAX = 4000
+// No settings file, yours or a project's: one could hold a token, an address, an API key helper, a fallback model
+// or hooks. Its own `auth status` is asked the same way, so it answers for the sign-in the child will use.
+export const NO_SETTINGS = ["--setting-sources", ""]
 
 const CHILD_ENV = {
   // The host runs long work in the background itself (its shell tool, ghost's monitor).
@@ -56,7 +61,7 @@ export function claudeArgs({ model, mcpFile, systemFile }) {
     "--mcp-config", mcpFile,
     "--strict-mcp-config",
     "--allowedTools", `mcp__${SERVER}`,
-    "--setting-sources", "",
+    ...NO_SETTINGS,
     "--system-prompt-file", systemFile,
     "--no-session-persistence",
     "--disable-slash-commands",
@@ -118,7 +123,10 @@ function sweep(base) {
 }
 
 // tools: [{ name, description, inputSchema }]. node: the Node that runs bridge.mjs.
-export async function createClaudeChild({ file, node = process.execPath, model, system, tools, cwd, env = {}, on }) {
+// Throws for a model ghost never runs on Claude Code, whoever asked for it.
+export async function createClaudeChild({ file, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
+  const model = claudeModel(asked)
+  if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
   const base = env.XDG_RUNTIME_DIR && fs.existsSync(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   sweep(base)
   const dir = fs.mkdtempSync(path.join(base, `ghost-cc-${process.pid}-`))

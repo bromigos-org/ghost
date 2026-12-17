@@ -5,7 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { childEnv, claudeConfig, claudeModel, claudeStatus, findClaude, systemText, validateClaude } from "../src/index.js"
+import { JOBS, resolve, validateRegistry } from "../../jobs/src/index.js"
+import { claudeArgs } from "../src/child.js"
+import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, systemText, validateClaude } from "../src/index.js"
 import { claudeProvider } from "../src/opencode.js"
 
 const FAKE = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url))
@@ -14,24 +16,59 @@ const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
 test("off until ghost.json connects it; a bad setting is refused", () => {
   assert.equal(claudeConfig({}), null)
   assert.equal(claudeConfig({ claude: false }), null)
-  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude", apiKey: false })
-  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude", apiKey: true } }), { command: "/opt/claude", apiKey: true })
+  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude" })
+  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude" })
   for (const good of [undefined, true, false, {}, { command: "claude" }]) assert.deepEqual(validateClaude(good), [])
-  for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: "yes" }]) assert.equal(validateClaude(bad).length, 1)
+  for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: true }]) assert.equal(validateClaude(bad).length, 1)
 })
 
-test("whether it can run comes from its own answers: absent, signed out, an API key, a plan, too old", async () => {
+test("only a claude.ai login made on this computer counts: no API key, helper, token or cloud provider", async () => {
   assert.match((await claudeStatus({ command: "no-such-claude" }, { env: env() })).why, /there is no no-such-claude program/)
-  const status = (more, config = {}) => claudeStatus({ command: FAKE, ...config }, { env: env(more) })
+  const status = (more) => claudeStatus({ command: FAKE }, { env: env(more) })
   assert.deepEqual(await status({}), { ready: true, file: FAKE, version: "2.1.350", method: "claude.ai", why: null })
-  const out = await status({ FAKE_CLAUDE_AUTH: "none" })
-  assert.equal(out.ready, false)
-  assert.match(out.why, /not signed in: run claude and sign in there/)
-  const key = await status({ FAKE_CLAUDE_AUTH: "api_key" })
-  assert.equal(key.ready, false)
-  assert.match(key.why, /an API key, which is billed for what it uses/)
-  assert.equal((await status({ FAKE_CLAUDE_AUTH: "api_key" }, { apiKey: true })).ready, true)
+  for (const [method, words] of [["api_key", /an API key/], ["api_key_helper", /an API key helper/], ["oauth_token", /a token/], ["third_party", /a cloud provider/]]) {
+    const found = await status({ FAKE_CLAUDE_AUTH: method })
+    assert.equal(found.ready, false, method)
+    assert.match(found.why, words)
+  }
+  assert.match((await status({ FAKE_CLAUDE_PROVIDER: "bedrock" })).why, /another provider/)
+  assert.match((await status({ FAKE_CLAUDE_AUTH: "none" })).why, /not signed in: run claude and sign in there/)
   assert.match((await status({ FAKE_CLAUDE_VERSION: "1.0.90" })).why, /too old/)
+})
+
+// What could hand the child someone else's sign-in, another address, a provider, a model or a settings folder.
+const LEAKS = {
+  CLAUDE_CODE_OAUTH_TOKEN: "pool", CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "pool", ANTHROPIC_AUTH_TOKEN: "pool", ANTHROPIC_API_KEY: "pool", ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+  ANTHROPIC_CUSTOM_HEADERS: "x: y", ANTHROPIC_PROFILE: "pool", ANTHROPIC_MODEL: "claude-fable-5-2", ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-fable-5-2",
+  CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_USE_VERTEX: "1", CLAUDE_CODE_USE_FOUNDRY: "1", CLAUDE_CONFIG_DIR: "/pool", CLAUDECODE: "1",
+}
+
+test("the child never gets a token, address, provider, model or settings folder from the environment", async () => {
+  assert.deepEqual(childEnv({ HOME: "/h", PATH: "/bin", GHOST_GATEWAY_KEY: "k", GHOST_SERVER_DESK_KEY: "k", OPENCODE_DB: "x", ...LEAKS }), { HOME: "/h", PATH: "/bin" })
+  // `auth status` is asked the same way, with no settings file, so it answers for the sign-in the child will use.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-"))
+  const log = path.join(dir, "log")
+  const found = await claudeStatus({ command: FAKE }, { env: env({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_AUTH: "none", ...LEAKS }) })
+  assert.match(found.why, /CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CONFIG_DIR in the environment are not used: ghost uses only your own sign-in/)
+  const { asked, env: names } = JSON.parse(fs.readFileSync(log, "utf8"))
+  assert.deepEqual(asked, ["--setting-sources", "", "auth", "status"])
+  assert.deepEqual(names.filter((name) => name in LEAKS), [])
+  fs.rmSync(dir, { recursive: true })
+})
+
+test("no Fable on Claude Code: not in any job's chain, not from a chain of your own, not by name", async () => {
+  const chains = JOBS.flatMap((job) => [job.chain, ...Object.values(job.lanes ?? {}), ...Object.values(job.byWriterFamily ?? {})]).flat()
+  assert.ok(chains.includes("CC:opus-5.5"))
+  assert.deepEqual(chains.filter((rung) => rung.startsWith("CC:") && !claudeModel(rung.slice(3))), [])
+  assert.deepEqual(chains.filter((rung) => /fable/i.test(rung)), [])
+  assert.match(validateRegistry([{ ...JOBS[1], chain: ["CC:fable-5.2"] }]).join(), /CC:fable-5\.2 is not a model ghost runs on Claude Code/)
+  const own = { planner: ["CC:fable-5.2", "CC:opus", "CC:opus-5.5"] }
+  const picked = resolve("planner", { engines: new Set(["claude-code"]), chains: own })
+  assert.equal(picked.model, "opus-5.5")
+  assert.deepEqual(picked.skipped.map((skip) => skip.rung), ["CC:fable-5.2", "CC:opus"])
+  assert.ok(Object.keys(claudeProvider({ ready: true }, own)["claude-code"].models).every((id) => claudeModel(id)))
+  await assert.rejects(createClaudeChild({ file: FAKE, model: "claude-fable-5-2", system: "", tools: [], on() {} }), /Opus 5\.5 and smaller only/)
+  assert.ok(!claudeArgs({ model: "claude-opus-5-5", mcpFile: "m", systemFile: "s" }).some((arg) => /fallback/.test(arg)))
 })
 
 test("the program is found on PATH or by its path", () => {
@@ -44,14 +81,12 @@ test("the program is found on PATH or by its path", () => {
   fs.rmSync(dir, { recursive: true })
 })
 
-test("the child gets your environment without ghost's keys or a parent Claude Code session's marks", () => {
-  assert.deepEqual(childEnv({ HOME: "/h", PATH: "/bin", GHOST_GATEWAY_KEY: "k", GHOST_SERVER_DESK_KEY: "k", OPENCODE_DB: "x", CLAUDECODE: "1", CLAUDE_CONFIG_DIR: "/c" }), { HOME: "/h", PATH: "/bin", CLAUDE_CONFIG_DIR: "/c" })
-})
-
-test("a rung's model is Claude Code's own name for it", () => {
+test("a rung's model is Claude Code's own name for it, by version: Opus up to 5.5, Sonnet and Haiku", () => {
   assert.equal(claudeModel("opus-5.5"), "claude-opus-5-5")
-  assert.equal(claudeModel("fable-5.2"), "claude-fable-5-2")
-  assert.equal(claudeModel("opus"), "opus")
+  assert.equal(claudeModel("claude-opus-5-5"), "claude-opus-5-5")
+  assert.equal(claudeModel("sonnet-5"), "claude-sonnet-5")
+  assert.equal(claudeModel("claude-haiku-4-5-20251001"), "claude-haiku-4-5-20251001")
+  for (const no of ["fable-5.2", "claude-fable-5-2", "FABLE-5", "opus-5.6", "opus-6", "opus", "best", "default", "opusplan", "sonnet[1m]", "chatgpt-main", "", undefined]) assert.equal(claudeModel(no), null, String(no))
 })
 
 test("a tool description too long for Claude Code goes into the instructions whole", () => {

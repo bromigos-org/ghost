@@ -6,36 +6,44 @@
 // Claude sign-in of its own; or send your plan's usage through a gateway. Whether it is signed in comes from
 // its own `claude auth status`.
 //
-// Off until you connect it: ghost.json "claude": true (or { "command", "apiKey" }). Code goes only to the models
-// you connect, and a `claude` on PATH is not yet a yes.
+// Whose sign-in: the one you made on this computer with Claude Code's own /login, and nothing else. A token, key,
+// address, cloud provider or configuration folder in the environment (every ANTHROPIC_* and CLAUDE* variable),
+// and an API key helper or address in a settings file, yours or a repository's, never reach it.
+//
+// Which model: Opus 5.5 and smaller (packages/jobs registry.js claudeModel); anything else is refused here too.
+//
+// Off until you connect it: ghost.json "claude": true (or { "command" }). Code goes only to the models you
+// connect, and a `claude` on PATH is not yet a yes.
 
 import { execFile } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 
+import { NO_SETTINGS } from "./child.js"
+
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
+export { claudeModel } from "../../jobs/src/registry.js"
 
 export const CLAUDE_ENGINE = "claude-code"
 // Flags the engine needs: --system-prompt-file with --tools "" and stream-json both ways.
 export const MIN_VERSION = "2.1.0"
-// The sign-ins `claude auth status` names (cli-reference, authMethod). Only the first two spend a Claude plan.
-const PLAN_METHODS = new Set(["claude.ai", "oauth_token"])
-const METHOD_WORDS = { api_key: "an API key", api_key_helper: "an API key helper", third_party: "a cloud provider" }
+// The sign-ins `claude auth status` names (cli-reference, authMethod). Only a claude.ai login is your own plan's.
+const METHOD_WORDS = { api_key: "an API key", api_key_helper: "an API key helper", oauth_token: "a token", third_party: "a cloud provider" }
 
-// ghost.json "claude" -> null (off) or { command, apiKey }.
+// ghost.json "claude" -> null (off) or { command }.
 export function claudeConfig(config = {}) {
   const own = config.claude
   if (own === undefined || own === null || own === false) return null
-  if (own === true) return { command: "claude", apiKey: false }
-  return { command: own.command ?? "claude", apiKey: own.apiKey === true }
+  if (own === true) return { command: "claude" }
+  return { command: own.command ?? "claude" }
 }
 
 // Problems with ghost.json's "claude" ([] when sound).
 export function validateClaude(own) {
-  const shape = '"claude" is true, false or { "command": "claude", "apiKey": false }'
+  const shape = '"claude" is true, false or { "command": "claude" }'
   if (own === undefined || own === null || typeof own === "boolean") return []
   if (typeof own !== "object" || Array.isArray(own)) return [shape]
-  const known = { command: (v) => typeof v === "string" && v.trim() !== "", apiKey: (v) => typeof v === "boolean" }
+  const known = { command: (v) => typeof v === "string" && v.trim() !== "" }
   return Object.entries(own).some(([key, value]) => !known[key]?.(value)) ? [shape] : []
 }
 
@@ -57,12 +65,13 @@ export function findClaude(command = "claude", env = process.env) {
   return null
 }
 
-// The environment the child gets: yours, without ghost's and OpenCode's own variables (gateway and server
-// keys among them) and without the marks of a Claude Code session ghost itself may have been started from.
+// The environment the child gets: yours, without any variable that could give it a sign-in, an address, a
+// provider, a model or a settings folder (all of ANTHROPIC_* and CLAUDE*), and without ghost's and OpenCode's own
+// (gateway and server keys among them).
 export function childEnv(env = process.env) {
   const out = {}
   for (const [name, value] of Object.entries(env)) {
-    if (/^(GHOST_|OPENCODE)/.test(name) || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "LITELLM_API_KEY"].includes(name)) continue
+    if (/^(ANTHROPIC_|CLAUDE|GHOST_|OPENCODE)/i.test(name)) continue
     out[name] = value
   }
   return out
@@ -79,12 +88,12 @@ const older = (a, b) => {
 
 // Whether the engine can run now, from the program's own answers:
 // { ready, file, version, method, why } (why: plain words when it is not ready).
-export async function claudeStatus({ command = "claude", apiKey = false } = {}, { env = process.env, timeoutMs = 10_000 } = {}) {
+export async function claudeStatus({ command = "claude" } = {}, { env = process.env, timeoutMs = 10_000 } = {}) {
   const file = findClaude(command, env)
   const none = { ready: false, file, version: null, method: null }
   if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in` }
   const own = childEnv(env)
-  const [versionRun, statusRun] = await Promise.all([run(file, ["--version"], own, timeoutMs), run(file, ["auth", "status"], own, timeoutMs)])
+  const [versionRun, statusRun] = await Promise.all([run(file, ["--version"], own, timeoutMs), run(file, [...NO_SETTINGS, "auth", "status"], own, timeoutMs)])
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
@@ -95,13 +104,10 @@ export async function claudeStatus({ command = "claude", apiKey = false } = {}, 
     return { ...none, version, why: "claude auth status gave no answer ghost can read" }
   }
   const method = typeof status.authMethod === "string" ? status.authMethod : null
-  if (!status.loggedIn) return { ...none, version, method, why: "Claude Code is not signed in: run claude and sign in there (/login)" }
-  if (!PLAN_METHODS.has(method) && !apiKey)
-    return { ...none, version, method, why: `Claude Code is signed in with ${METHOD_WORDS[method] ?? method ?? "something else"}, which is billed for what it uses, not a Claude plan; "claude": { "apiKey": true } in ghost.json uses it anyway` }
+  const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
+  const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
+  if (!status.loggedIn) return { ...none, version, method, why: `Claude Code is not signed in: run claude and sign in there (/login)${note}` }
+  if (method !== "claude.ai" || status.apiProvider !== "firstParty" || status.apiKeySource)
+    return { ...none, version, method, why: `Claude Code is signed in with ${status.apiProvider === "firstParty" ? (METHOD_WORDS[method] ?? "something else") : "another provider"}, not with your own Claude plan: run claude and sign in there (/login)${note}` }
   return { ready: true, file, version, method, why: null }
-}
-
-// "opus-5.5" (a CC: rung's model) -> Claude Code's own model name. An alias ("opus") or a full name stays.
-export function claudeModel(model) {
-  return /^(opus|sonnet|haiku|fable)-\d/.test(model) ? `claude-${model.replaceAll(".", "-")}` : model
 }

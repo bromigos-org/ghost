@@ -21,7 +21,7 @@ const fake = (...steps) => user(`FAKE:${JSON.stringify(steps)}`)
 function rig(t, { env = {}, settings = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-cc-test-"))
   const logFile = path.join(dir, "log")
-  const models = createClaudeModels({ file: FAKE, node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ...env }, settings })
+  const models = createClaudeModels({ file: FAKE, node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ANTHROPIC_API_KEY: "never", ANTHROPIC_BASE_URL: "never", CLAUDE_CODE_OAUTH_TOKEN: "never", CLAUDE_CONFIG_DIR: "never", ...env }, settings })
   t.after(() => (models.close(), fs.rmSync(dir, { recursive: true, force: true })))
   const model = models.languageModel("opus-5.5")
   const history = []
@@ -75,7 +75,7 @@ test("the program runs unmodified, with ghost's tools only, no setting of yours 
   assert.equal(value("--allowedTools"), "mcp__ghost")
   for (const flag of ["-p", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]) assert.ok(argv.includes(flag), flag)
   assert.ok(!argv.some((arg) => /dangerously|bypass/i.test(arg)))
-  assert.ok(!env.includes("GHOST_GATEWAY_KEY"))
+  for (const name of ["GHOST_GATEWAY_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) assert.ok(!env.includes(name), name)
   assert.ok(system.startsWith("You are the Builder."))
   assert.deepEqual(log().find((entry) => entry.tools).tools.map((entry) => entry.name), ["shell", "read"], "OpenCode's subagent tool is not offered")
 })
@@ -150,6 +150,25 @@ test("a usage limit, a lost sign-in and a crash are errors OpenCode and plan fal
   assert.deepEqual([crashed.statusCode, crashed.isRetryable, read(crashed)], [503, true, null])
   assert.equal(errorOf({ kind: "model_not_found", text: "no such model" }).statusCode, 400)
   assert.equal(claudeError({ status: 429, code: "x", message: "m" })[Symbol.for("vercel.ai.error.AI_APICallError")], true, "the marker OpenCode looks for")
+})
+
+test("a model ghost does not run there is refused before it starts, and when Claude Code moves to it by itself", async (t) => {
+  const { models, dir } = rig(t)
+  const ask = (id) => models.languageModel(id).doStream({ prompt: [user("hi")], tools: TOOLS, headers: { "x-opencode-session-id": "ses_f" } })
+  for (const id of ["fable-5.2", "claude-fable-5-2", "opus", "opus-6"]) await assert.rejects(ask(id), (error) => error.statusCode === 400 && !error.isRetryable && /Opus 5\.5 and smaller only/.test(error.message))
+  assert.ok(!fs.existsSync(path.join(dir, "log")), "no program was started")
+  for (const env of [{ FAKE_CLAUDE_MODEL: "claude-fable-5-2" }, { FAKE_CLAUDE_ANSWERS_AS: "claude-fable-5-2" }]) {
+    const moved = rig(t, { env })
+    await assert.rejects(moved.step([fake({ text: "from the wrong model" })]), /Claude Code moved to claude-fable-5-2, which ghost does not run there/)
+    assert.equal(moved.models.sessions.size, 0)
+  }
+})
+
+test("a program that would not use the person's own sign-in is stopped before it answers", async (t) => {
+  for (const source of ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"]) {
+    const { step } = rig(t, { env: { FAKE_CLAUDE_KEY_SOURCE: source } })
+    await assert.rejects(step([user("hi")]), (error) => error.statusCode === 401 && /would not use your own sign-in/.test(error.message))
+  }
 })
 
 test("a long history keeps its newest part", () => {

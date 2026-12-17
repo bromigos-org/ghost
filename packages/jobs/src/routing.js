@@ -1,7 +1,7 @@
 // From a job's chain to the model it runs on now. Host-neutral: the caller says which gateway routes
 // answer and which engines exist; nothing here talks to a network.
 
-import { chainFor, getJob, JOBS, LAB_CODING, LAB_SHORT } from "./registry.js"
+import { chainFor, claudeModel, getJob, JOBS, LAB_CODING, LAB_SHORT } from "./registry.js"
 
 // The server a rung runs on when it names none: the gateway `ghost setup` keeps (OpenCode provider "lab").
 export const DEFAULT_SERVER = "gateway"
@@ -97,6 +97,9 @@ export function resolve(jobId, { lane, writerFamily, available = null, engines =
         skipped.push({ rung, why: parsed.server === DEFAULT_SERVER ? "route not served by the gateway" : `not served by ${parsed.server}` })
         continue
       }
+    } else if (!claudeModel(parsed.model)) {
+      skipped.push({ rung, why: "not a model ghost runs on Claude Code: Opus 5.5 and smaller, by version, such as CC:opus-5.5" })
+      continue
     } else if (!engines.has(parsed.engine)) {
       skipped.push({ rung, why: `${parsed.engine} child jobs are not available on this host` })
       continue
