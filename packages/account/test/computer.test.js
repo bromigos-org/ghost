@@ -1,18 +1,21 @@
 // `ghost setup bromigos` (src/computer.js): one sign-in sets a computer up. The account service, the lab's store
 // and Tailscale are stand-ins; nothing here reaches a network or opens a page.
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { accountSiteOf, computerCommand, computerName, registerHandoffKey } from "../src/computer.js"
+import { accountSiteOf, COMPANY_TOOLS, computerCommand, computerName, registerHandoffKey } from "../src/computer.js"
 
 const KEY = `ed25519:${"M".repeat(42)}Q=`
 const LAB = { name: "Example lab", company: "acme", login_server: "https://net.example.org", store: "https://sessions.net.example.org" }
 const SECRET = "sk-the-gateway-key"
+const INSTALLER = "#!/bin/sh\n# a stand-in\n"
+const RELEASE = { version: "9.9.9", url: "https://downloads.example.org/install.sh", sha256: createHash("sha256").update(INSTALLER).digest("hex") }
 
-function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.login_server, loginCode = 0, loginSays = "", tailscale = true, kept = {}, tenants = [{ slug: "acme", role: "owner" }, { slug: "beta", role: "owner" }, { slug: "gamma", role: "member" }], platform = "linux", brew = false } = {}) {
+function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.login_server, loginCode = 0, loginSays = "", tailscale = true, kept = {}, tenants = [{ slug: "acme", role: "owner" }, { slug: "beta", role: "owner" }, { slug: "gamma", role: "member" }], platform = "linux", brew = false, silicon = true, installer = INSTALLER, installed = false, tools = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-computer-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const bin = path.join(dir, "bin")
@@ -21,10 +24,18 @@ function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.lo
   const install = () => fs.writeFileSync(platform === "darwin" ? macApp : path.join(bin, "tailscale"), "")
   if (tailscale) install()
   if (brew) fs.writeFileSync(path.join(bin, "brew"), "")
+  const program = path.join(dir, ".local", "bin", "bromigos-mcp")
+  const installTools = () => {
+    for (const file of [program, path.join(dir, ".local", "share", "bromigos-mcp", RELEASE.version, "bromigos-mcp")]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, "")
+    }
+  }
+  if (installed) installTools()
   const configFile = path.join(dir, "ghost-shift", "ghost.json")
   fs.mkdirSync(path.dirname(configFile))
   fs.writeFileSync(configFile, JSON.stringify(kept))
-  const w = { configFile, lines: [], errors: [], opened: [], commands: [], requests: [], keys: new Map(), saved: [], net: { on: joined, server, loggedOut: false, state: joined ? "Running" : "NeedsLogin" }, approved: 0 }
+  const w = { configFile, program, toolCalls: [], lines: [], errors: [], opened: [], commands: [], requests: [], keys: new Map(), saved: [], net: { on: joined, server, loggedOut: false, state: joined ? "Running" : "NeedsLogin" }, approved: 0 }
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body })
   const fetchImpl = async (url, init = {}) => {
     const { hostname, pathname } = new URL(url)
@@ -36,6 +47,7 @@ function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.lo
       if (pathname === "/oauth2/token") return w.approved++ ? json(200, { access_token: "tok", refresh_token: "ref", expires_in: 3600 }) : json(400, { error: "authorization_pending" })
       if (pathname === "/userinfo") return json(200, { sub: "acct-ana", name: "Ana" })
     }
+    if (url === RELEASE.url) return { ok: installer !== null, status: installer === null ? 503 : 200, arrayBuffer: async () => Buffer.from(installer) }
     if (hostname === "account.example.org" && pathname === "/api/me/labs") return token === "tok" ? json(200, { labs }) : json(401, {})
     if (hostname === "sessions.net.example.org") {
       if (!w.net.on) throw new TypeError("fetch failed")
@@ -59,6 +71,9 @@ function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.lo
       env: { PATH: bin, BROMIGOS_AUTH_URL: "https://auth.example.org" },
       platform,
       macApp,
+      home: dir,
+      silicon: () => silicon,
+      toolsRelease: RELEASE,
       fetchImpl,
       readConfig: () => JSON.parse(fs.readFileSync(configFile, "utf8")),
       writeConfig: (next) => fs.writeFileSync(configFile, JSON.stringify(next)),
@@ -70,7 +85,13 @@ function world(t, { labs = [LAB], gateway = true, joined = true, server = LAB.lo
       waitMs: 60,
       log: (line) => w.lines.push(line),
       error: (line) => w.errors.push(line),
-      run: (program, argv) => {
+      run: (program, argv, options) => {
+        if (program === "/bin/sh" || program === w.program) {
+          const verb = program === "/bin/sh" ? "install" : argv[0]
+          w.toolCalls.push({ argv: program === "/bin/sh" ? ["install", fs.readFileSync(argv[0], "utf8")] : argv, store: options.env.BROMIGOS_STORE_URL })
+          if (verb === "install" && !tools.install) installTools()
+          return { status: tools[verb] ?? 0, stdout: "", stderr: tools[verb] ? `bromigos-mcp: ${verb} trouble\n` : "" }
+        }
         w.commands.push([path.basename(program), ...argv])
         if (path.basename(program) === "brew") install()
         if (argv[0] === "-a") w.net.state = "NeedsLogin"
@@ -107,7 +128,9 @@ test("a new Mac: one sign-in, the network joined, the models kept, sessions on, 
     ["Tailscale", "login", "--login-server=https://net.example.org", "--accept-routes=false"],
   ])
   assert.deepEqual(w.saved, [{ url: "https://models.net.example.org/v1", key: SECRET, store: null }])
-  assert.deepEqual(w.config(), { account: { store: LAB.store, transcripts: true }, company: "acme" })
+  const { mcp, ...config } = w.config()
+  assert.deepEqual(config, { account: { store: LAB.store, transcripts: true, history: true }, company: "acme" })
+  assert.deepEqual(mcp.servers, { bromigos: { type: "local", command: [w.program, "serve", "--delegation"], environment: { BROMIGOS_STORE_URL: LAB.store }, readOnlyTools: ["flow", "search"] } })
   assert.deepEqual([...w.keys.keys()], ["acme", "beta"], "the companies he owns, never one he is only a member of")
   assert.equal(w.keys.get("acme").key, KEY)
   assert.doesNotMatch(w.said(), new RegExp(`${SECRET}|"tok"|\\bref\\b`), "nothing secret is said")
@@ -127,10 +150,75 @@ test("run again it signs in once, changes nothing and asks nothing", async (t) =
 test("what is yours in ghost.json stays: transcripts off, your company, account off", async (t) => {
   const off = world(t, { kept: { company: "beta", account: { store: "https://old.example.org", transcripts: false }, models: { local: "x" } } })
   assert.equal(await off.run(), 0, off.said())
-  assert.deepEqual(off.config(), { company: "beta", account: { store: LAB.store, transcripts: false }, models: { local: "x" } })
+  assert.deepEqual(off.config(), { company: "beta", account: { store: LAB.store, transcripts: false, history: false }, models: { local: "x" } })
   const none = world(t, { kept: { account: false } })
   assert.equal(await none.run(), 0, none.said())
   assert.deepEqual(none.config(), { account: false })
+  assert.doesNotMatch(none.said(), /What goes up/)
+  const local = world(t, { kept: { account: { history: false } } })
+  assert.equal(await local.run(), 0, local.said())
+  assert.deepEqual(local.config().account, { store: LAB.store, transcripts: true, history: false })
+  assert.doesNotMatch(local.said(), /What goes up/)
+})
+
+test("turning history on says what goes up, whose folders, who reads it and how to take it back", async (t) => {
+  const w = world(t)
+  assert.equal(await w.run(), 0, w.said())
+  for (const words of [/tool calls with their input and output/, /last 30 days/, /personal folder's never/, /Only your account/, /ghost history <session> --forget/, /"history": false/]) assert.match(w.said(), words)
+})
+
+test("the companies' tools: installed once from the pinned installer, allowed, checked, then in ghost.json", async (t) => {
+  const w = world(t, { platform: "darwin" })
+  assert.equal(await w.run(), 0, w.said())
+  assert.deepEqual(w.toolCalls.map(({ argv }) => argv), [["install", INSTALLER], ["connect"], ["check", "--delegation", "--companies", "acme,beta"]])
+  assert.deepEqual(w.toolCalls.slice(1).map(({ store }) => store), [LAB.store, LAB.store])
+  const before = fs.readFileSync(w.configFile, "utf8")
+  w.toolCalls.length = 0
+  assert.equal(await w.run(), 0, w.said())
+  assert.deepEqual(w.toolCalls.map(({ argv }) => argv[0]), ["connect", "check"], "not installed again")
+  assert.equal(fs.readFileSync(w.configFile, "utf8"), before)
+  const mine = { docs: { type: "remote", url: "https://mcp.example.com/mcp" }, bromigos: { type: "local", command: ["mine"] } }
+  const kept = world(t, { platform: "darwin", installed: true, kept: { mcp: { servers: mine } } })
+  assert.equal(await kept.run(), 0, kept.said())
+  assert.deepEqual(kept.config().mcp.servers, mine, "an entry of yours stays")
+})
+
+test("the companies' tools: another installer is never run, a no is taken, and trouble is said", async (t) => {
+  const run = async (options, ...args) => {
+    const w = world(t, { platform: "darwin", ...options })
+    return { w, code: await w.run(...args) }
+  }
+  const swapped = await run({ installer: "#!/bin/sh\necho other\n" })
+  assert.equal(swapped.code, 3)
+  assert.match(swapped.w.said(), /✗ your companies' tools: the installer is not the one this ghost expects, so it was not run/)
+  assert.deepEqual(swapped.w.toolCalls, [])
+  const declined = await run({ tools: { connect: 3 } })
+  assert.equal(declined.code, 0, "a no is an answer, not a failure")
+  assert.match(declined.w.said(), /not connected: you did not allow them/)
+  for (const [options, words] of [
+    [{ installer: null }, /did not download \(HTTP 503\)/],
+    [{ tools: { install: 1 } }, /install trouble/],
+    [{ tools: { connect: 5 } }, /nobody answered the page/],
+    [{ tools: { connect: 4 } }, /connect trouble/],
+    [{ tools: { check: 1 } }, /check trouble/],
+  ]) {
+    const { w, code } = await run(options)
+    assert.equal(code, 3)
+    assert.match(w.said(), words)
+    assert.equal(w.keys.size, 2, "the rest is done all the same")
+  }
+  for (const { w } of [swapped, declined]) assert.equal(w.config().mcp, undefined)
+  // Where there is no build, or it is not wanted, nothing is fetched or marked unfinished.
+  for (const [options, ...args] of [[{ silicon: false }], [{ platform: "linux" }], [{}, "--no-tools"]]) {
+    const { w, code } = await run(options, ...args)
+    assert.equal(code, 0, w.said())
+    assert.deepEqual([w.toolCalls, w.config().mcp, w.requests.some(({ url }) => url === RELEASE.url)], [[], undefined, false])
+  }
+})
+
+test("the pinned release is one version, in its address too", () => {
+  assert.match(COMPANY_TOOLS.sha256, /^[0-9a-f]{64}$/)
+  assert.equal(COMPANY_TOOLS.url, `https://github.com/bromigos-org/bromigOS/releases/download/mcp-v${COMPANY_TOOLS.version}/install.sh`)
 })
 
 test("another network is left only when asked to; a refusal says what to do", async (t) => {
@@ -158,14 +246,14 @@ test("only the lab's own server's page is opened", async (t) => {
 })
 
 test("an account with no lab is never shown, offered or connected to anyone else's: it connects its own", async (t) => {
-  const w = world(t, { labs: [], joined: false, server: null })
+  const w = world(t, { platform: "darwin", labs: [], joined: false, server: null })
   w.net.loggedOut = true
   assert.equal(await w.run(), 0, w.said())
   assert.match(w.said(), /connect your own models; ghost uses only what you connect/)
   assert.match(w.said(), /ghost setup --scan/)
   // Nothing of a lab: no request, no Tailscale, no key, no setting, no page but the sign-in's.
   assert.deepEqual([...new Set(w.requests.map(({ url }) => new URL(url).hostname))].sort(), ["account.example.org", "auth.example.org"])
-  assert.deepEqual([w.commands, w.saved, w.keys.size, w.config()], [[], [], 0, {}])
+  assert.deepEqual([w.commands, w.toolCalls, w.saved, w.keys.size, w.config()], [[], [], [], 0, {}])
   assert.deepEqual(w.opened, ["https://account.example.org/device?user_code=BCDFGHJK"])
   // With the real defaults, the words name no host of Bromigos's.
   assert.doesNotMatch(w.said(), /bromigos\.org|tailscale|network/i)

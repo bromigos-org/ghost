@@ -9,14 +9,17 @@
 //                     joined before). On a Mac without Tailscale it is installed first
 //   4. the models     the store hands this account its lab gateway's address and key (POST /v1/me/gateway),
 //                     kept as `ghost setup --gateway` keeps one, never in ghost.json
-//   5. your sessions  ghost.json "account" (the store, and `transcripts` so `ghost continue` works on your
-//                     other computers) and "company"
+//   5. your sessions  ghost.json "account" (the store, with `transcripts` and `history` so `ghost continue` has
+//                     them whole on your other computers) and "company"
 //   6. hand-offs      this computer's hand-off key (made here, its private half never leaves) registered for
 //                     each company you own, so their leads take a session you hand over from here
+//   7. your companies on a Mac with Apple silicon: bromigos-mcp, their tickets, sessions and pages as tools in
+//                     ghost, acting as you once you allow it in the browser. Its installer is pinned below
 //
 // Nothing secret is printed, put on a command line, or sent anywhere but your account service and your lab.
 
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -27,8 +30,14 @@ const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d+)?$/
 const COMPANY = /^[a-z0-9][a-z0-9-]{0,62}$/
 export const MAC_TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 export const TAILSCALE_PKG = "https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg"
+// The bromigos-mcp release this ghost installs. Its installer carries the sha256 of the program it fetches.
+export const COMPANY_TOOLS = {
+  version: "0.1.0",
+  url: "https://github.com/bromigos-org/bromigOS/releases/download/mcp-v0.1.0/install.sh",
+  sha256: "c07e26d090f9d41756a26d552a119580118e8c2a7b045576b18991e95c5ffcdc",
+}
 
-export const COMPUTER_USAGE = "usage: ghost setup bromigos [--company NAME] [--switch-network] [--no-network] [--store keyring|file]"
+export const COMPUTER_USAGE = "usage: ghost setup bromigos [--company NAME] [--switch-network] [--no-network] [--no-tools] [--store keyring|file]"
 
 // The account's own site beside its sign-in service: auth.<domain> signs in, account.<domain> is the account.
 export const accountSiteOf = (env = process.env) => trim(env.BROMIGOS_ACCOUNT_URL) || issuerOf(env).replace("://auth.", "://account.")
@@ -43,6 +52,14 @@ export const OWN_ACCOUNTS = [
   "  an API key of your own (or anthropic, gemini)  ghost setup accounts --key openai",
   "Then: cd your-project && ghost",
 ].join("\n")
+
+// What `account.history` sends, said when it is on.
+export const HISTORY_WORDS = [
+  "What goes up, to your lab's store: your messages, the answers, tool calls with their input and output, and",
+  "subagents. Of ghost's sessions, and of Claude Code and Codex sessions in your companies' folders that you",
+  "continued in ghost or worked in during the last 30 days. A personal folder's never. Only your account reads",
+  'them back. Take one off: ghost history <session> --forget. Turn it off: "history": false under "account" in ghost.json.',
+]
 
 class Step extends Error {}
 
@@ -167,6 +184,46 @@ export async function registerHandoffKey({ store, token, key, name = computerNam
 
 export const ownedBy = (me) => (Array.isArray(me?.tenants) ? me.tenants : []).filter((tenant) => tenant?.role === "owner" && COMPANY.test(tenant.slug ?? "")).map((tenant) => tenant.slug)
 
+// ------------------------------------------------------------------ your companies' tools
+
+const appleSilicon = () => process.arch === "arm64" || spawnSync("sysctl", ["-n", "hw.optional.arm64"], { encoding: "utf8" }).stdout?.trim() === "1"
+
+// Installs bromigos-mcp when this version is not here, has you allow it, and checks it reads your companies.
+// Resolves to { command } once it does, or { declined: true }; throws with what went wrong.
+async function companyTools({ store, companies, home, env, run, fetchImpl, log, release }) {
+  const program = path.join(home, ".local", "bin", "bromigos-mcp")
+  const ask = (args, options = {}) => run(program, args, { encoding: "utf8", env: { ...env, BROMIGOS_STORE_URL: store }, ...options })
+  if (!fs.existsSync(program) || !fs.existsSync(path.join(home, ".local", "share", "bromigos-mcp", release.version, "bromigos-mcp"))) {
+    let script
+    try {
+      const answer = await fetchImpl(release.url, { signal: AbortSignal.timeout(60_000) })
+      if (!answer.ok) throw new Error(`HTTP ${answer.status}`)
+      script = Buffer.from(await answer.arrayBuffer())
+    } catch (failure) {
+      throw new Error(`the installer did not download (${failure.message})`)
+    }
+    if (createHash("sha256").update(script).digest("hex") !== release.sha256) throw new Error("the installer is not the one this ghost expects, so it was not run")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-tools-"))
+    try {
+      const file = path.join(dir, "install.sh")
+      fs.writeFileSync(file, script, { mode: 0o600 })
+      const made = run("/bin/sh", [file], { encoding: "utf8", env, timeout: 600_000 })
+      if (made.status !== 0) throw new Error(lastLine(made) || "the installer failed")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  log("Connecting your companies' tools. If the browser asks whether they may act as you, choose Allow.")
+  const connected = ask(["connect"], { stdio: ["ignore", "inherit", "pipe"] })
+  if (connected.status === 3) return { declined: true }
+  if (connected.status !== 0) throw new Error(connected.status === 5 ? "nobody answered the page in the browser" : lastLine(connected) || "they did not connect")
+  const checked = ask(["check", "--delegation", ...(companies.length ? ["--companies", companies.join(",")] : [])], { timeout: 60_000 })
+  if (checked.status !== 0) throw new Error(lastLine(checked) || "they cannot read your companies")
+  return { command: [program, "serve", "--delegation"] }
+}
+
+const lastLine = (result) => `${result.stderr ?? ""}`.trim().split("\n").at(-1).slice(0, 200)
+
 // ------------------------------------------------------------------ the command
 
 // env, fetchImpl, run (spawnSync), start (spawn), open (a page in the browser) and sleep are the tests' to
@@ -175,12 +232,14 @@ export const ownedBy = (me) => (Array.isArray(me?.tenants) ? me.tenants : []).fi
 export async function computerCommand(args, {
   configFile, readConfig, writeConfig, saveGateway, handoffKey, ownAccounts = () => (log(OWN_ACCOUNTS), 0),
   env = process.env, platform = process.platform, fetchImpl = fetch, run = spawnSync, start = spawn, open = openPage({ env, platform }), macApp = MAC_TAILSCALE,
+  home = env.HOME || os.homedir(), silicon = appleSilicon, toolsRelease = COMPANY_TOOLS,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), waitMs = 120_000, log = console.log, error = console.error,
 }) {
-  const options = { company: null, store: null, switchNetwork: false, network: true }
+  const options = { company: null, store: null, switchNetwork: false, network: true, tools: true }
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--switch-network") options.switchNetwork = true
     else if (args[i] === "--no-network") options.network = false
+    else if (args[i] === "--no-tools") options.tools = false
     else if (args[i] === "--company" && COMPANY.test(args[i + 1] ?? "")) options.company = args[++i]
     else if (args[i] === "--store" && ["keyring", "file"].includes(args[i + 1])) options.store = args[++i]
     else return error(COMPUTER_USAGE), 2
@@ -244,9 +303,15 @@ export async function computerCommand(args, {
     const config = readConfig()
     if (config.account === false) log('  - your sessions stay on this computer (ghost.json "account" is false)')
     else {
-      const next = { ...config, account: { ...(config.account ?? {}), store: lab.store, transcripts: config.account?.transcripts ?? true }, company: config.company ?? lab.company }
+      const transcripts = config.account?.transcripts ?? true
+      // Whoever keeps their words here keeps the rest here too.
+      const history = config.account?.history ?? transcripts
+      const next = { ...config, account: { ...(config.account ?? {}), store: lab.store, transcripts, history }, company: config.company ?? lab.company }
       if (JSON.stringify(next) !== JSON.stringify(config)) writeConfig(next)
-      done(next.account.transcripts ? "your sessions show in BRODEC, and ghost continue picks them up on your other computers" : 'your sessions show in BRODEC; their words stay here ("transcripts" is false)')
+      if (history) {
+        done("your sessions show in BRODEC, and ghost continue has them whole on your other computers")
+        for (const line of HISTORY_WORDS) log(`      ${line}`)
+      } else done(transcripts ? "your sessions show in BRODEC, and ghost continue has their words on your other computers" : 'your sessions show in BRODEC; their words stay here ("transcripts" is false)')
     }
 
     // 6. hand-offs
@@ -257,6 +322,24 @@ export async function computerCommand(args, {
     if (good.length) done(`this computer may hand sessions to ${good.join(", ")}`)
     if (me.status !== 200 || results.length !== good.length)
       later(`handing sessions over: ${results.filter((result) => !good.includes(result.company)).map((result) => (result.status === "full" ? `${result.company} has as many computers as it may` : `${result.company} did not take this computer's key`)).join("; ") || "the lab did not say which companies are yours"}`)
+
+    // 7. your companies' tools
+    if (platform === "darwin" && options.tools && me.status === 200) {
+      if (!silicon()) log("  - your companies' tools need a Mac with Apple silicon; everything else works on this one")
+      else
+        try {
+          const tools = await companyTools({ store: lab.store, companies, home, env, run, fetchImpl, log, release: toolsRelease })
+          if (tools.declined) log("  - your companies' tools are not connected: you did not allow them. To be asked again, run this again")
+          else {
+            const now = readConfig()
+            if (!now.mcp?.servers?.bromigos)
+              writeConfig({ ...now, mcp: { ...(now.mcp ?? {}), servers: { ...(now.mcp?.servers ?? {}), bromigos: { type: "local", command: tools.command, environment: { BROMIGOS_STORE_URL: lab.store }, readOnlyTools: ["flow", "search"] } } } })
+            done("your companies' tickets, sessions and pages are tools in ghost")
+          }
+        } catch (failure) {
+          later(`your companies' tools: ${failure.message}`)
+        }
+    }
   } catch (failure) {
     error(`ghost setup bromigos: ${failure.message}.`)
     return 3
