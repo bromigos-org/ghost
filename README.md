@@ -77,7 +77,7 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 
 ## ✨ What makes it different
 
-- 🔀 **Keeps going when a plan runs out.** A ChatGPT, Claude or Copilot usage limit moves the session to
+- 🔀 **Keeps going when a plan runs out.** A ChatGPT or Copilot usage limit moves the session to
   the next model in the job's chain, on another plan. Same session, same history, nothing for you to do.
   When the limit resets, it moves back.
 - 🧭 **Jobs, each with its own models.** 21 jobs, each with a chain of roles (`local`, `chatgpt-main`,
@@ -192,8 +192,8 @@ ghost is a layer on OpenCode, not a fork: everything OpenCode does, ghost does. 
 | 🚚 **Other tools** | Sessions move to and from Claude Code and Codex |
 | 🧳 **Your settings** | Kept apart: an OpenCode you already use keeps its own |
 
-Rungs marked `CC:` run on your own copy of Claude Code, signed in to your own Claude plan, once you connect it
-(`ghost setup --claude`, [docs/claude-code.md](docs/claude-code.md)). Honest limits: Windows isn't supported yet.
+Honest limits: Windows isn't supported yet, and rungs marked `CC:` are skipped unless you connect your own Claude
+Code ([docs/claude-code.md](docs/claude-code.md)).
 
 ## ⚙️ Config
 
@@ -218,7 +218,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | A private certificate authority | `ghost setup --ca /path/to/ca.pem` |
 | More servers of your own, no gateway needed | `ghost setup --server desk --url http://desk:11434/v1`, or `ghost setup --scan` to find Ollama, LM Studio and vLLM on your network, writes `servers`. Keys stay in your keyring |
 | Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |
-| Your Claude plan, through your own Claude Code (optional) | `ghost setup --claude` lets the `CC:` rungs run on the `claude` you installed and signed in to, `--lead` the Lead too; it writes `claude`. Off until you do ([docs/claude-code.md](docs/claude-code.md)) |
+| Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, `--lead` the Lead too. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
 | How many jobs run at once | `delegation.maxChildren` (3 by default). A `delegate` call past that is queued and starts in order when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |

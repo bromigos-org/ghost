@@ -24,7 +24,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   writeConfig({ ...rest, claude: Object.keys(own).length ? own : true })
   log(`Claude Code ${status.version} is signed in. The jobs' CC: rungs run on it from the next ghost you start, and count against your plan.`)
   if (lead) log(rest.fallover?.chains?.lead ? "The Lead keeps the chain you wrote in ghost.json (fallover.chains.lead)." : `The Lead runs on it too, then on ${LEAD_CHAIN.slice(1).join(", ")} when your plan runs out.`)
-  else log("The Lead stays on its own chain; ghost setup --claude --lead puts it on Claude too.")
+  else log("The Lead keeps its own chain.")
   log("ghost doctor --models shows every job's model.")
   return 0
 }

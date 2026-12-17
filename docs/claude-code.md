@@ -1,10 +1,12 @@
-# Your Claude plan in ghost
+# Claude Code in ghost
 
-Some jobs' chains have rungs written `CC:opus-5.5`. They run on **your own Claude Code program**, signed in to
-**your own Claude plan**. ghost starts the `claude` you installed, exactly as Anthropic published it, and
-gives it the job.
+Some jobs' chains have rungs written `CC:opus-5.5`. They are skipped unless you turn this on. Then they run on the
+Claude Code program you installed, unmodified and signed in by you, and count against your own Claude plan.
 
-## Connect it
+This has been tested with a stand-in program and with the real Claude Code without a plan, not yet on a real Claude
+plan.
+
+## Turn it on
 
 1. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in to it: run `claude`, then `/login`.
 2. Tell ghost to use it:
