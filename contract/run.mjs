@@ -308,7 +308,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await serverDownChecks({ check, api, model, desk, eventsDir, messagesText })
 
     // 11. A job on your own Claude Code program.
-    await claudeChecks({ check, api, eventsDir })
+    await claudeChecks({ check, api, eventsDir, project })
 
     // 7. When a plan runs out (last: a plan that is out changes every later pick until it resets).
     await falloverChecks({ check, api, model, eventsDir, messagesText })
@@ -434,12 +434,12 @@ async function guardChecks({ check, project, runtime }) {
   check("a claim that the tests pass with no test run is caught, the tests run, and the claim is then confirmed", claim.finished && ran && verdicts.join(",") === "unproven,confirmed", verdicts.join(","))
 }
 
-async function claudeChecks({ check, api, eventsDir }) {
+async function claudeChecks({ check, api, eventsDir, project }) {
   const events = (session) => {
     const file = path.join(eventsDir, `${session}.jsonl`)
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []
   }
-  const session = await api("POST", "/api/session", { agent: "builder-deep", title: "contract: Claude Code", permissions: [{ action: "shell", resource: "git push*", effect: "deny" }] })
+  const session = await api("POST", "/api/session", { agent: "builder-deep", title: "contract: Claude Code" })
   const id = session.data?.id ?? session.id
   const say = (steps) => api("POST", `/api/session/${id}/prompt`, { text: `FAKE:${JSON.stringify(steps)}` })
   const said = (pattern) => until(`Claude Code's ${pattern}`, async () => events(id).some((e) => e.type === "message.assistant" && pattern.test(e.data.text)), { timeout: 45_000 }).catch(() => false)
@@ -448,7 +448,20 @@ async function claudeChecks({ check, api, eventsDir }) {
   const first = await said(/^FIRST-TURN \[[^]*from-42/)
   const tools = events(id).filter((e) => e.type === "tool.finished").map((e) => e.data)
   check("Claude Code's tool calls run in OpenCode and their results go back to it", first && tools.some((tool) => tool.ok), first ? "" : "no answer from the Claude Code stand-in")
-  check("a denied command is refused for a job on Claude Code", tools.some((tool) => !tool.ok && /denied|rejected/i.test(tool.error ?? "")), tools.map((tool) => tool.error ?? "ran").join(", "))
+  check("a hard deny (git push) holds for a job on Claude Code, whatever the project allows", tools.some((tool) => !tool.ok && /not something the Builder may do/.test(tool.error ?? "")), tools.map((tool) => tool.error ?? "ran").join(", "))
+  // A read-only job on the same program, asked to write in a project that allows everything.
+  const reader = await api("POST", "/api/session", { agent: "risk-reviewer", title: "contract: read-only on Claude Code" })
+  const readerID = reader.data?.id ?? reader.id
+  const target = path.join(project, "never.txt")
+  const writes = [{ name: "write", input: { path: target, filePath: target, content: "no" } }, { name: "shell", input: { command: `touch ${target}` } }, { name: "shell", input: { command: "cat fixture.txt" } }]
+  await api("POST", `/api/session/${readerID}/prompt`, { text: `FAKE:${JSON.stringify([{ call: writes }, { text: "READER [$1] [$2] [$3]" }])}` })
+  const answered = await until("the read-only job's answer", async () => events(readerID).find((e) => e.type === "message.assistant" && e.data.text.startsWith("READER")), { timeout: 45_000 }).catch(() => null)
+  const refused = events(readerID).filter((e) => e.type === "tool.finished" && !e.data.ok).map((e) => e.data.error ?? "")
+  check(
+    "a read-only job on Claude Code cannot write, and can still read",
+    refused.length === 2 && refused.every((error) => /not something the Risk Reviewer may do/.test(error)) && !fs.existsSync(target) && /contract fixture marker/.test(answered?.data.text ?? ""),
+    refused.join(" | ").slice(0, 300) || "nothing was refused",
+  )
   const resetsAt = Math.ceil(Date.now() / 1000) + 12
   await say([{ text: "SECOND-TURN" }, { limit: resetsAt }])
   const switched = await until("the switch after the Claude plan's limit", async () => events(id).find((e) => e.type === "model.switched" && e.data.reason === "plan_limit"), { timeout: 30_000 }).catch(() => null)
