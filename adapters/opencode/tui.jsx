@@ -125,7 +125,8 @@ function toolTarget(part) {
   const input = part.state?.input
   if (!input || typeof input !== "object") return ""
   const value = input.command ?? input.filePath ?? input.file_path ?? input.path ?? input.pattern ?? input.query ?? input.url ?? input.description ?? ""
-  return String(value).replace(/\s+/g, " ")
+  // A command that starts by changing to the job's own folder says only what it runs there.
+  return String(value).replace(/\s+/g, " ").replace(/^cd \S+ && /, "")
 }
 
 const STEP_MARKS = { running: "⋯", streaming: "⋯", error: "✗" }
