@@ -1,36 +1,37 @@
 #!/bin/sh
 # Keeps the one issue "macOS CI is red" in step with a macOS run on main (.github/workflows/macos.yml).
-# Red (a job failed, or was cancelled, which includes never getting a runner): open the issue with the
-# run's link, or comment on it when it is already open. Green: close it. Skipped: leave it as it is.
+# Red (the job ran and failed): open the issue with the run's link, or comment on it when it is already open.
+# Green: close it. No runner: macos-retry.yml asks again, and only after its last try says so here. Anything else:
+# leave it as it is.
 #
-# Reads UNIT and INSTALL (the jobs' results), RUN_URL, EVENT and SHA; talks to GitHub with `gh`, so
-# GH_TOKEN and GH_REPO must be set.
+# Reads MAC (what scripts/mac-runs.sh result says), RUN_URL, EVENT and SHA; talks to GitHub with `gh`, so
+# GH_TOKEN and GH_REPO must be set. LAST=1 is macos-retry.yml's last try.
 set -eu
 
 title="macOS CI is red"
 
-red=""
-for job in unit install; do
-  if [ "$job" = unit ]; then result="$UNIT" label="unit tests"; else result="$INSTALL" label="installer"; fi
-  case "$result" in
-    success) ;;
-    failure) red="$red- $label: failed
-" ;;
-    cancelled) red="$red- $label: cancelled (with no log, this usually means no hosted macOS runner took the job)
-" ;;
-    *)
-      echo "the $label did not run ($result); the issue stays as it is"
+case "$MAC" in
+  success) red="" ;;
+  failure) red="- unit tests or installer: failed" ;;
+  no_runner)
+    if [ "${LAST:-}" != 1 ]; then
+      echo "no macOS runner yet: it is asked for again; the issue stays as it is"
       exit 0
-      ;;
-  esac
-done
+    fi
+    red="- no hosted macOS runner took the job, at any try"
+    ;;
+  *)
+    echo "the macOS job did not run ($MAC); the issue stays as it is"
+    exit 0
+    ;;
+esac
 
 number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
   --jq "map(select(.title == \"$title\")) | .[0].number // empty")
 
 short=$(printf '%s' "$SHA" | cut -c1-7)
 if [ -n "$red" ]; then
-  body=$(printf 'macOS CI is red on main at %s (%s run).\n\n%s\nRun: %s\n\nThis issue closes itself when a macOS run on main is green again.' "$short" "$EVENT" "$red" "$RUN_URL")
+  body=$(printf 'macOS CI is red on main at %s (%s run).\n\n%s\n\nRun: %s\n\nThis issue closes itself when a macOS run on main is green again.' "$short" "$EVENT" "$red" "$RUN_URL")
   if [ -n "$number" ]; then
     gh issue comment "$number" --body "$body"
     echo "red: commented on #$number"
