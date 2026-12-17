@@ -63,7 +63,7 @@ cp "${path.join(bin, "npm.real")}" "$dir/bin/npm"; cp "$dir/bin/node" "$dir/bin/
   )
   if (npm) fs.copyFileSync(path.join(bin, "npm"), path.join(bin, "npm.real"))
   // The few system tools the script uses, and nothing else, so the stand-ins are what it finds.
-  for (const tool of ["uname", "mkdir", "sed", "cat", "rm", "chmod", "printf", "mktemp", "sha256sum", "shasum", "ln", "mv", "cp", "grep"]) {
+  for (const tool of ["uname", "mkdir", "sed", "cat", "rm", "chmod", "printf", "mktemp", "sha256sum", "shasum", "ln", "mv", "cp", "grep", "readlink", "awk", "cmp"]) {
     const real = ["/usr/bin", "/bin"].map((dir) => path.join(dir, tool)).find((file) => fs.existsSync(file))
     if (real) fs.symlinkSync(real, path.join(bin, tool))
   }
@@ -163,7 +163,63 @@ describe("install.sh", () => {
     assert.ok(!fs.existsSync(path.join(home, ".local", "bin", "ghost")), "removed from the prefix, and nowhere else")
     assert.equal(result.calls.at(-1), `npm uninstall --global --prefix ${home}/.local --loglevel=error @bromigos/ghost`)
     assert.match(result.stdout, /ghost is removed/)
-    assert.match(result.stdout, /\.config\/ghost-shift +settings/)
+    assert.doesNotMatch(result.stdout, /rm -rf|bromigos-mcp|secret-tool/, "nothing is left to name")
+    fs.mkdirSync(path.join(home, ".config", "ghost-shift"), { recursive: true })
+    const again = run("--uninstall")
+    assert.equal(again.status, 0)
+    assert.match(again.stdout, /ghost is not installed in ~\/\.local: there is nothing to remove/)
+  })
+
+  it("--uninstall on a computer that had no Node.js: ghost, its Node.js and its PATH line go, the rest is named", () => {
+    const box = sandbox({ nodeVersion: null })
+    box.env.SHELL = "/bin/zsh"
+    // npm as it is: a program that needs node, so a stand-in with none on PATH fails.
+    const real = path.join(box.home, "stub-bin", "npm.real")
+    fs.writeFileSync(real, fs.readFileSync(real, "utf8").replace("#!/bin/sh\n", "#!/bin/sh\nnode >/dev/null || exit 127\n"))
+    fs.rmSync(path.join(box.home, "stub-bin", "npm"))
+    const rc = path.join(box.home, ".zprofile")
+    const mine = `# mine\nexport EDITOR=vi\n\n# ghost hunting\nexport PATH="${box.home}/.local/bin:$PATH"\nalias g=git\n`
+    fs.writeFileSync(path.join(box.home, "dotfile"), "# mine\nexport EDITOR=vi\n")
+    fs.symlinkSync(path.join(box.home, "dotfile"), rc)
+    assert.equal(box.run("--setup", "bromigos").status, 0)
+    const bin = path.join(box.home, ".local", "bin")
+    for (const tool of ["ghost", "node", "npm", "npx"]) assert.ok(fs.existsSync(path.join(bin, tool)), tool)
+    fs.writeFileSync(path.join(bin, "bromigos-mcp"), "")
+    for (const dir of [".config", ".local/state"]) fs.mkdirSync(path.join(box.home, dir, "ghost-shift"), { recursive: true })
+    const result = box.run("--uninstall")
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(fs.readdirSync(bin), ["bromigos-mcp"])
+    assert.ok(!fs.existsSync(path.join(box.home, ".local/share/ghost-shift/node")))
+    assert.equal(fs.readFileSync(rc, "utf8"), "# mine\nexport EDITOR=vi\n", "as it was before ghost")
+    assert.ok(fs.lstatSync(rc).isSymbolicLink())
+    assert.match(result.stdout, /rm -rf ~\/\.config\/ghost-shift ~\/\.local\/share\/ghost-shift ~\/\.local\/state\/ghost-shift$/m)
+    assert.match(result.stdout, /bromigos-mcp disconnect/)
+    // A PATH line that is the person's own stays.
+    fs.writeFileSync(rc, mine)
+    fs.mkdirSync(path.join(box.home, ".local/share/ghost-shift/node"), { recursive: true })
+    assert.equal(box.run("--uninstall").status, 0, "a Node.js left by an earlier try goes too")
+    assert.equal(fs.readFileSync(rc, "utf8"), mine)
+  })
+
+  it("--uninstall with no npm left removes the package itself, and never someone else's ghost", () => {
+    const box = sandbox({ nodeVersion: null, npm: false })
+    const files = path.join(box.home, ".local/lib/node_modules/@bromigos/ghost")
+    const ghost = path.join(box.home, ".local/bin/ghost")
+    fs.mkdirSync(path.join(files, "bin"), { recursive: true })
+    fs.writeFileSync(path.join(files, "bin", "ghost.mjs"), "")
+    fs.mkdirSync(path.dirname(ghost), { recursive: true })
+    fs.symlinkSync("../lib/node_modules/@bromigos/ghost/bin/ghost.mjs", ghost)
+    const other = path.join(box.home, ".local/bin/node")
+    fs.writeFileSync(other, "theirs")
+    const result = box.run("--uninstall")
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual([fs.existsSync(files), fs.existsSync(ghost), fs.existsSync(other)], [false, false, true])
+    fs.writeFileSync(ghost, "another program")
+    const kept = box.run("--uninstall")
+    assert.equal(kept.status, 1)
+    assert.match(kept.stderr, /~\/\.local\/bin\/ghost is still there: this installer did not make it/)
+    assert.doesNotMatch(kept.stdout + kept.stderr, /nothing (of ghost's )?to remove/)
+    assert.equal(fs.readFileSync(ghost, "utf8"), "another program")
   })
 
   it("refuses an unknown option", () => {
