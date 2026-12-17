@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { bundleStore, claudeProjectDir, conversation, detectTool, fromTrajectory, HISTORY_NOTE, leftoverSecrets, makeBundle, readClaudeCode, readCodex, readGhost, toClaudeCode, toCodex, toGhostText } from "../src/index.js"
 import { transfer } from "../src/cli.js"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { codexFixture, GH_TOKEN, OPENAI_KEY } from "./fixtures.js"
+import { tempDir } from "../../../test/temp.js"
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "transfer-"))
+const tmp = () => tempDir("transfer-")
 import { jsonl } from "./fixtures.js"
 
 function claudeFixture(dir) {

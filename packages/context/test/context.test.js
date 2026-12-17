@@ -1,17 +1,17 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { contextCommand, loadSkill, skillsCommand } from "../src/cli.js"
 import { claudeMemory, claudeProjectSlug, contextFor, listSkills, projectRoot } from "../src/index.js"
 import { check, frontmatter } from "../src/skill.js"
 import { crc32, readZip, writeZip } from "../src/zip.js"
+import { tempDir } from "../../../test/temp.js"
 
 const skillText = (name, description = `Does ${name} things. Use it when ${name} comes up.`, more = "") => `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n# ${name}\n\nSteps.\n`
 
 function sandbox() {
-  const top = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-context-"))
+  const top = tempDir("ghost-context-")
   const home = path.join(top, "home")
   const project = path.join(top, "work", "app")
   const put = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text))

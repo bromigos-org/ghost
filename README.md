@@ -284,6 +284,8 @@ node contract/run.mjs pin     # our plugins in a real OpenCode, about a minute
 
 The code is plain JavaScript with no dependencies. The core packages never import OpenCode; only
 `adapters/opencode` does. The layout and the rules are in [docs/reference.md](docs/reference.md).
+`npm test` fails when a test leaves anything in its temp folder; `tempDir()` in `test/temp.js` makes one
+that removes itself.
 
 ## Licence
 

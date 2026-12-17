@@ -4,17 +4,17 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
-import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { after, before, describe, it } from "node:test"
+import { tempDir } from "./temp.js"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const GHOST = path.join(ROOT, "bin", "ghost.mjs")
 const FIXTURES = path.join(ROOT, "test", "fixtures", "settings")
 
 function clean() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-servers-"))
+  const home = tempDir("ghost-servers-")
   fs.mkdirSync(path.join(home, "empty-bin"))
   const env = { PATH: path.join(home, "empty-bin"), HOME: home }
   for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) env[name] = path.join(home, name.toLowerCase())

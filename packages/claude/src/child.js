@@ -122,6 +122,12 @@ function sweep(base) {
   }
 }
 
+// The folders in use now. A ghost that ends before its program has (stop() only asks) removes them as it goes.
+const inUse = new Set()
+function removeAll() {
+  for (const dir of inUse) fs.rmSync(dir, { recursive: true, force: true })
+}
+
 // tools: [{ name, description, inputSchema }]. node: the Node that runs bridge.mjs.
 // Throws for a model ghost never runs on Claude Code, whoever asked for it.
 export async function createClaudeChild({ file, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
@@ -130,6 +136,8 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
   const base = env.XDG_RUNTIME_DIR && fs.existsSync(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   sweep(base)
   const dir = fs.mkdtempSync(path.join(base, `ghost-cc-${process.pid}-`))
+  if (!inUse.size) process.once("exit", removeAll)
+  inUse.add(dir)
   const at = (name) => path.join(dir, name)
   const write = (name, text) => (fs.writeFileSync(at(name), text, { mode: 0o600 }), at(name))
   let offered = tools
@@ -154,6 +162,8 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
     server.close()
     pipe?.destroy()
     fs.rmSync(dir, { recursive: true, force: true })
+    inUse.delete(dir)
+    if (!inUse.size) process.off("exit", removeAll)
   }
   await new Promise((resolve, reject) => {
     server.once("error", reject)

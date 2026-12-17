@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { skillsCommand } from "../src/cli.js"
@@ -8,6 +7,7 @@ import { detect, fromField, fromText } from "../src/licence.js"
 import { scan } from "../src/scan.js"
 import { archiveUrl, digest, MARKER, parseLock, syncLock } from "../src/sync.js"
 import { readZip, writeZip } from "../src/zip.js"
+import { tempDir } from "../../../test/temp.js"
 
 const COMMIT = "a".repeat(40)
 const SOURCE = "https://github.com/example-org/skills"
@@ -30,7 +30,7 @@ function fakeFetch(files, calls = []) {
 }
 
 function sandbox() {
-  const top = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sync-"))
+  const top = tempDir("ghost-sync-")
   const home = path.join(top, "home")
   fs.mkdirSync(path.join(top, "work", ".git"), { recursive: true })
   fs.mkdirSync(home, { recursive: true })

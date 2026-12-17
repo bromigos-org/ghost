@@ -1,10 +1,10 @@
 // The privacy scan (scripts/privacy-scan.mjs): what it refuses and what it lets through.
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { scan, scanText } from "../scripts/privacy-scan.mjs"
+import { tempDir } from "./temp.js"
 
 // The examples are put together at run time, so this file itself holds none of them.
 const j = (sep, ...parts) => parts.join(sep)
@@ -31,7 +31,7 @@ describe("the privacy scan", () => {
   })
 
   it("reports binary files outside docs/media", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-privacy-"))
+    const dir = tempDir("ghost-privacy-")
     fs.mkdirSync(path.join(dir, "docs", "media"), { recursive: true })
     fs.writeFileSync(path.join(dir, "docs", "media", "a.png"), Buffer.from([0x89, 0, 1]))
     fs.writeFileSync(path.join(dir, "blob.bin"), Buffer.from([0, 1, 2]))

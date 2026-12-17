@@ -1,0 +1,50 @@
+// `npm test`: node's test runner over every test file, with a temp folder of its own that must be empty
+// when the tests end. A test that leaves something behind fails the run, by name: nothing else cleans a
+// developer's temp folder. Arguments are node's (`npm test -- --test-name-pattern x`); a file or a
+// pattern among them runs instead of the whole suite.
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
+const SUITE = ["test/*.test.js", "packages/*/test/*.test.js", "adapters/*/test/*.test.js", "contract/test/*.test.js", "opencode-layer/test/*.test.js", "bench/test/*.test.js"]
+const SHOWN = 10
+
+const args = process.argv.slice(2)
+const named = args.some((arg) => !arg.startsWith("-") && (arg.includes("*") || fs.existsSync(arg)))
+// Unix socket paths are short (104 bytes on macOS), so the folder never sits under a long temp root.
+const temp = fs.mkdtempSync(path.join(os.tmpdir().length < 26 ? os.tmpdir() : "/tmp", "gt-"))
+// npm keeps node's compile cache in the temp folder, for reuse: not a test's leftover, so it is off here.
+const env = { ...process.env, GHOST_MIRROR: "off", NODE_DISABLE_COMPILE_CACHE: "1", TMPDIR: temp, TMP: temp, TEMP: temp }
+const child = spawn(process.execPath, ["--test", "--test-timeout=120000", "--test-force-exit", ...args, ...(named ? [] : SUITE)], { env, stdio: "inherit" })
+
+// Ctrl-C reaches node too; this stays to clean up after it.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal))
+
+const { code, signal } = await new Promise((resolve, reject) => {
+  child.on("error", reject)
+  child.on("exit", (code, signal) => resolve({ code, signal }))
+}).catch((error) => {
+  fs.rmSync(temp, { recursive: true, force: true })
+  throw error
+})
+
+const left = fs.readdirSync(temp).sort()
+const inside = (name) => {
+  try {
+    return fs.readdirSync(path.join(temp, name)).slice(0, 4).join(", ") || "empty"
+  } catch {
+    return "a file"
+  }
+}
+const list = left.slice(0, SHOWN).map((name) => `  ${name} (${inside(name)})`)
+fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
+
+// A run that was stopped had no chance to clean up.
+if (signal) process.exit(1)
+if (left.length) {
+  console.error(`\nThe tests left ${left.length} ${left.length === 1 ? "thing" : "things"} in their temp folder:`)
+  console.error(list.join("\n") + (left.length > SHOWN ? `\n  and ${left.length - SHOWN} more` : ""))
+  console.error("Make temp folders with tempDir() from test/temp.js, which removes them when the test file ends.")
+}
+process.exit(code || (left.length ? 1 : 0))

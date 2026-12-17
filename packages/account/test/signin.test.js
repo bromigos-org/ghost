@@ -1,17 +1,17 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { accessToken, createAccountSync, currentToken, keptSignIn, signInFile } from "../src/index.js"
 import { loginCommand, logoutCommand, whoamiCommand } from "../src/cli.js"
 import { fakeAccountService, fakeStore } from "./fakes.mjs"
+import { tempDir } from "../../../test/temp.js"
 
 const quick = () => Promise.resolve()
 
 function home() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-signin-"))
+  const root = tempDir("ghost-signin-")
   const configFile = path.join(root, "config", "ghost-shift", "ghost.json")
   return { root, configFile, events: path.join(root, "state", "ghost-shift", "sessions"), work: path.join(root, "work") }
 }

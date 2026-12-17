@@ -3,11 +3,11 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import { hostArgs, listeningUrl, maskLine, NO_STANDALONE, warmFolder } from "../bin/serve.mjs"
+import { tempDir } from "./temp.js"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const GHOST = path.join(ROOT, "bin", "ghost.mjs")
@@ -32,7 +32,7 @@ process.on("SIGTERM", () => { fs.appendFileSync(log, JSON.stringify({ stopped: "
 `
 
 function home() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-serve-"))
+  const dir = tempDir("ghost-serve-")
   const bin = path.join(dir, "opencode")
   fs.writeFileSync(bin, FAKE, { mode: 0o755 })
   const env = { PATH: process.env.PATH, HOME: dir, GHOST_OPENCODE: bin, FAKE_LOG: path.join(dir, "log.jsonl"), GHOST_MIRROR: "off" }

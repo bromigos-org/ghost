@@ -2,18 +2,18 @@
 // go up only with "account.transcripts" on, and only the account that ran it reads them back.
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { companyResolver } from "../../transfer/src/mirror.js"
 import { continueCommand, sessionUuid, syncOnce, transcriptLines, turnsOf } from "../src/index.js"
 import { fakeStore } from "./fakes.mjs"
+import { tempDir } from "../../../test/temp.js"
 
 const GITHUB = "ghp_" + "Z".repeat(36)
 
 function computer(name) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `ghost-${name}-`))
+  const root = tempDir(`ghost-${name}-`)
   const events = path.join(root, "state", "sessions")
   return { root, events, log: createEventLog({ sinks: [jsonlSink(events)] }), cursorFile: path.join(root, "state", "account-sync.json"), work: path.join(root, "work", "acme") }
 }

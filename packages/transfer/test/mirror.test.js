@@ -1,15 +1,15 @@
 // The mirror: ghost finds Claude Code and Codex sessions by itself and keeps them current (synthetic homes only).
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createEventLog, jsonlSink, readEvents } from "../../session/src/index.js"
 import { listSessions } from "../../control/src/store.js"
 import { companyResolver, createDiscovery, createMirror, mirrorSessionId, PERSONAL, watchMirror } from "../src/index.js"
 import { GH_TOKEN, OPENAI_KEY, sessionHome } from "./fixtures.js"
+import { tempDir } from "../../../test/temp.js"
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mirror-"))
+const tmp = () => tempDir("mirror-")
 const CLAUDE_ID = "6f0c0000-0000-4000-8000-000000000001"
 const CODEX_ID = "0193f0a0-0000-7000-8000-000000000001"
 
