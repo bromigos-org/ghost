@@ -12,7 +12,7 @@
 //
 // Which model: Opus 5.5 and smaller (packages/jobs registry.js claudeModel); anything else is refused here too.
 //
-// Off until you connect it: ghost.json "claude": true (or { "command" }). Code goes only to the models you
+// Off until you connect it: `ghost setup --claude`, ghost.json "claude": true (or { "command", "lead" }). Code goes only to the models you
 // connect, and a `claude` on PATH is not yet a yes.
 
 import { execFile } from "node:child_process"
@@ -30,20 +30,31 @@ export const MIN_VERSION = "2.1.0"
 // The sign-ins `claude auth status` names (cli-reference, authMethod). Only a claude.ai login is your own plan's.
 const METHOD_WORDS = { api_key: "an API key", api_key_helper: "an API key helper", oauth_token: "a token", third_party: "a cloud provider" }
 
-// ghost.json "claude" -> null (off) or { command }.
+// ghost.json "claude" -> null (off) or { command, lead }.
 export function claudeConfig(config = {}) {
   const own = config.claude
   if (own === undefined || own === null || own === false) return null
-  if (own === true) return { command: "claude" }
-  return { command: own.command ?? "claude" }
+  if (own === true) return { command: "claude", lead: false }
+  return { command: own.command ?? "claude", lead: own.lead === true }
+}
+
+// The Lead's chain with "lead": true: your Claude plan, then ChatGPT's, then Copilot's, then your own model.
+export const LEAD_CHAIN = ["CC:opus-5.5", "chatgpt-main", "chatgpt-previous", "copilot-claude-main", "local"]
+
+// ghost.json as the chains are read from it: with "lead": true the Lead gets LEAD_CHAIN, unless you wrote its
+// chain yourself (`fallover.chains.lead`).
+export function withLead(config = {}) {
+  if (!claudeConfig(config)?.lead || config.fallover?.chains?.lead) return config
+  const fallover = config.fallover === false ? { enabled: false } : (config.fallover ?? {})
+  return { ...config, fallover: { ...fallover, chains: { ...(fallover.chains ?? {}), lead: LEAD_CHAIN } } }
 }
 
 // Problems with ghost.json's "claude" ([] when sound).
 export function validateClaude(own) {
-  const shape = '"claude" is true, false or { "command": "claude" }'
+  const shape = '"claude" is true, false or { "command": "claude", "lead": false }'
   if (own === undefined || own === null || typeof own === "boolean") return []
   if (typeof own !== "object" || Array.isArray(own)) return [shape]
-  const known = { command: (v) => typeof v === "string" && v.trim() !== "" }
+  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean" }
   return Object.entries(own).some(([key, value]) => !known[key]?.(value)) ? [shape] : []
 }
 
@@ -91,7 +102,7 @@ const older = (a, b) => {
 export async function claudeStatus({ command = "claude" } = {}, { env = process.env, timeoutMs = 10_000 } = {}) {
   const file = findClaude(command, env)
   const none = { ready: false, file, version: null, method: null }
-  if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in` }
+  if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in (/login)` }
   const own = childEnv(env)
   const [versionRun, statusRun] = await Promise.all([run(file, ["--version"], own, timeoutMs), run(file, [...NO_SETTINGS, "auth", "status"], own, timeoutMs)])
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
