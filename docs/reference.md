@@ -402,7 +402,7 @@ ghost . --session ses_…                # open it (the line before prints the c
 
 It is a session of this computer from then on: it shows and steers like any other, and with
 `transcripts` on here too it goes up again for the next computer. Continuing the same one again answers
-with the session made the first time; `--again` makes it anew with the newest words. Tool calls are left
+with the session made the first time; `--again` makes another beside it with the newest words, and leaves the first alone. Tool calls are left
 out of the history (the words only), and a session keeps at most 8 MB of words in the store. The store
 needs own transcripts (the agents repository's docs/sessions.md, "Your own sessions' transcripts"); one
 without them answers that it keeps none.
