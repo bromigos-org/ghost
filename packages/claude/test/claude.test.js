@@ -8,7 +8,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { JOBS, resolve, validateRegistry } from "../../jobs/src/index.js"
 import { claudeArgs } from "../src/child.js"
-import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, systemText, validateClaude } from "../src/index.js"
+import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, LEAD_CHAIN, systemText, validateClaude, withLead } from "../src/index.js"
 import { claudeProvider } from "../src/opencode.js"
 import { tempDir } from "../../../test/temp.js"
 
@@ -18,10 +18,10 @@ const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
 test("off until ghost.json connects it; a bad setting is refused", () => {
   assert.equal(claudeConfig({}), null)
   assert.equal(claudeConfig({ claude: false }), null)
-  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude" })
-  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude" })
+  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude", lead: false })
+  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude", lead: false })
   for (const good of [undefined, true, false, {}, { command: "claude" }]) assert.deepEqual(validateClaude(good), [])
-  for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: true }]) assert.equal(validateClaude(bad).length, 1)
+  for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: true }, { lead: 1 }]) assert.equal(validateClaude(bad).length, 1)
 })
 
 test("only a claude.ai login made on this computer counts: no API key, helper, token or cloud provider", async () => {
@@ -71,6 +71,15 @@ test("no Fable on Claude Code: not in any job's chain, not from a chain of your 
   assert.ok(Object.keys(claudeProvider({ ready: true }, own)["claude-code"].models).every((id) => claudeModel(id)))
   await assert.rejects(createClaudeChild({ file: FAKE, model: "claude-fable-5-2", system: "", tools: [], on() {} }), /Opus 5\.5 and smaller only/)
   assert.ok(!claudeArgs({ model: "claude-opus-5-5", mcpFile: "m", systemFile: "s" }).some((arg) => /fallback/.test(arg)))
+})
+
+test("the Lead runs on Claude only when you say so, and never over a chain you wrote", () => {
+  assert.ok(LEAD_CHAIN.every((rung) => !rung.startsWith("CC:") || claudeModel(rung.slice(3))))
+  for (const config of [{}, { claude: true }, { claude: false, fallover: {} }]) assert.equal(withLead(config), config)
+  assert.deepEqual(withLead({ claude: { lead: true }, fallover: { holdMs: 5, chains: { scout: ["local"] } } }).fallover, { holdMs: 5, chains: { scout: ["local"], lead: LEAD_CHAIN } })
+  assert.deepEqual(withLead({ claude: { lead: true }, fallover: false }).fallover, { enabled: false, chains: { lead: LEAD_CHAIN } })
+  const own = { claude: { lead: true }, fallover: { chains: { lead: ["local"] } } }
+  assert.equal(withLead(own), own)
 })
 
 test("the program is found on PATH or by its path", () => {

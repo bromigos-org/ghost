@@ -14,6 +14,8 @@
 //               [--key-stdin | --no-key] [--ca <file>]   computer's Ollama, under a name: "desk"
 //   ghost setup --scan [--host <name>]...   find Ollama, LM Studio and vLLM on your own network (mDNS, this
 //               [--no-mdns] [--json]         computer and the hosts you name) and keep the ones you name
+//   ghost setup --claude [--lead]       let the jobs' CC: rungs (and, with --lead, the Lead) run on your own signed-in
+//                                       Claude Code, on your Claude plan; --no-claude stops it (docs/claude-code.md)
 //   ghost doctor --models [--json]      every role's server and model and whether it is up, every job and
 //                                       lane with the model it runs on now
 //   ghost config                        print the OpenCode settings ghost runs with
@@ -93,7 +95,7 @@
 // Your Claude plan (optional, off by default): with ghost.json "claude": true, the CC: rungs of the jobs' chains run
 // on the `claude` program you installed and signed in to yourself, unmodified. ghost never sees its sign-in;
 // only that sign-in is used (nothing from the environment or a settings file), and Opus 5.5 is the largest model it
-// runs; `claude auth status` says whether it is signed in ({ "command": "claude" } is the long form;
+// runs; `claude auth status` says whether it is signed in ({ "command": "claude", "lead": false } is the long form;
 // packages/claude, docs/claude-code.md).
 //
 // Your context: OpenCode reads AGENTS.md and the .agents and .claude skill folders by itself; ghost adds, by
@@ -131,7 +133,8 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
-import { claudeConfig, claudeStatus, validateClaude } from "../packages/claude/src/index.js"
+import { claudeConfig, claudeStatus, validateClaude, withLead } from "../packages/claude/src/index.js"
+import { claudeSetup } from "../packages/claude/src/cli.js"
 import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
@@ -270,6 +273,7 @@ export function userConfig(file = userConfigPath()) {
 // lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
 // each server's list by name (null: it did not answer; missing: not asked).
 export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null, claude = null } = {}) {
+  user = withLead(user)
   if (serverNames(user).length) return withContext(serverSettings({ gateway, user, claude, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
@@ -415,9 +419,11 @@ const SETUP_USAGE = [
   "       ghost setup --server <name> --url <url> [--key-stdin | --no-key] [--ca <file>] [--store keyring|file]",
   "       ghost setup --scan [--host <name>]... [--no-mdns] [--json]",
   "       ghost setup bromigos   (a computer of yours, with your Bromigos account)",
+  "       ghost setup --claude [--lead | --no-lead] | --no-claude",
 ].join("\n")
 
 async function setupCommand(args) {
+  if (args.includes("--claude") || args.includes("--no-claude")) return claudeSetup(args, { readConfig: () => userConfig(), writeConfig: writeUserConfig })
   const valued = ["--gateway", "--server", "--url", "--ca", "--store", "--host"]
   const known = new Set([...valued, "--key-stdin", "--no-key", "--no-doctor", "--scan", "--no-mdns", "--json"])
   const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !valued.includes(args[i - 1]))
@@ -499,7 +505,7 @@ async function main(argv) {
       console.error("usage: ghost doctor --models [--json]")
       return 2
     }
-    const user = userConfig()
+    const user = withLead(userConfig())
     const named = serverNames(user).length
     const { gateway: gatewayState, named: servers } = named ? await allLives() : { gateway: await gatewayModels(), named: null }
     const claude = await claudeNow(user)

@@ -1,24 +1,27 @@
-# Your Claude plan in ghost
+# Claude Code in ghost
 
-Some jobs' chains have rungs written `CC:opus-5.5`. They run on **your own Claude Code program**, signed in to
-**your own Claude plan**. ghost starts the `claude` you installed, exactly as Anthropic published it, and
-gives it the job.
+Some jobs' chains have rungs written `CC:opus-5.5`. They are skipped unless you turn this on. Then they run on the
+Claude Code program you installed, unmodified and signed in by you, and count against your own Claude plan.
 
-## Connect it
+This has been tested with a stand-in program and with the real Claude Code without a plan, not yet on a real Claude
+plan.
+
+## Turn it on
 
 1. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in to it: run `claude`, then `/login`.
-2. In `~/.config/ghost-shift/ghost.json`:
+2. Tell ghost to use it:
 
-   ```json
-   { "claude": true }
+   ```sh
+   ghost setup --claude          # the jobs whose chains name it
+   ghost setup --claude --lead   # the Lead too: the session you talk to runs on Claude
    ```
 
 3. `ghost doctor --models` says `Claude Code: 2.1.350, signed in; the CC: rungs run on it`, and shows the jobs
    that run on it now.
 
 It is off until you do this, even with `claude` installed: ghost sends your code only to models you connect.
-`"claude": false`, or no `claude` at all, turns it off again. The long form is
-`{ "claude": { "command": "/path/to/claude" } }`.
+`ghost setup --no-claude` turns it off again. It writes ghost.json's `claude`: `true`, or
+`{ "command": "/path/to/claude", "lead": true }`.
 
 ## Only your own sign-in, and Opus 5.5 at most
 
@@ -30,6 +33,14 @@ It is off until you do this, even with `claude` installed: ghost sends your code
 - **Opus 5.5 and smaller:** a `CC:` rung names a version, such as `CC:opus-5.5`, `CC:sonnet-5` or `CC:haiku-4.5`. A
   Fable model, a newer Opus, or a name with no version (`opus`, `best`) is skipped in a chain and refused
   if asked for by name. ghost sets no fallback model, and stops Claude Code if it moves to another one.
+
+## The Lead on Claude
+
+With `--lead`, the Lead's chain is `CC:opus-5.5 > chatgpt-main > chatgpt-previous > copilot-claude-main > local`:
+your Claude plan first, then ChatGPT, Copilot and your own model as each runs out, and back when it resets.
+Delegating, the task list, monitors, tickets and your MCP servers all work there. `--no-lead` gives the Lead its
+usual chain back, and a `fallover.chains.lead` you wrote yourself is always the one used. A Lead on Claude
+spends your plan on every turn, so it is a choice of its own.
 
 ## What ghost does with it, and what it never does
 
