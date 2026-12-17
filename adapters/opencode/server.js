@@ -7,6 +7,7 @@
 //                            and `tasks`: the goal's shared task list (lib/tasks.js)
 //   ctx.session.create/prompt/get   a delegated job runs as a child session of the caller
 //   ctx.session.hook("prompt")      `@job` in the person's message is turned into a delegate instruction
+//   ctx.aisdk.hook("sdk")     your own Claude Code program as a model, for the CC: rungs (lib/claude.js)
 //   ctx.provider.get         which gateway routes this OpenCode is configured with
 //   ctx.event.subscribe      the session's happenings, written to the core's session event stream (lib/translate.js)
 //   ctx.permission.hook("evaluate")  a read-only job's call to an MCP tool not listed read-only is denied
@@ -27,6 +28,7 @@ import {
   fromAgentId,
   getJob,
   parseMentions,
+  pickId,
   policyOf,
   qualify,
   resolveAll,
@@ -34,6 +36,7 @@ import {
 } from "../../packages/jobs/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
+import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
 import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
@@ -48,7 +51,9 @@ export const TOOL = "delegate"
 // options:
 //   provider:  OpenCode provider id of the lab gateway (default "lab", as the fleet configures it)
 //   available: gateway route names to treat as live; default: the models that provider is configured with
-//   engines:   child engines this host can start (CC: rungs need "claude-code"; none until that engine lands)
+//   engines:   child engines this host can start: "claude-code" once `claude` is set (the CC: rungs need it)
+//   claude:    { file, node }: your own signed-in Claude Code program and the Node that runs its tool bridge
+//              (ghost.json "claude"; lib/claude.js, packages/claude)
 //   lead:      make the Lead the session's default agent (default true)
 //   events:    a folder for the session event stream, one JSON Lines file per session (default: none)
 //   control:   serve the control socket at $XDG_RUNTIME_DIR/ghost-shift/control.sock (default: on when
@@ -155,6 +160,14 @@ export async function setup(ctx) {
         await ctx.agent.reload()
       })
     : () => {}
+
+  // Your own Claude Code as the models of the provider "claude-code" (lib/claude.js).
+  if (hub.claude && typeof ctx.aisdk?.hook === "function")
+    registrations.push(
+      await ctx.aisdk.hook("sdk", (event) => {
+        if (event.package === CLAUDE_PACKAGE) event.sdk = hub.claude.sdk
+      }),
+    )
 
   registrations.push(
     await ctx.agent.transform((editor) => {
@@ -276,7 +289,7 @@ export async function applySteer(ctx, steer, { provider = "lab", log, servers = 
   if (steer.kind === "message") return ctx.session.prompt({ sessionID: steer.session, text: steer.text, delivery: "steer" })
   if (steer.kind === "stop") return ctx.session.interrupt({ sessionID: steer.session })
   // With named servers, "desk/qwen3:8b" is that server's model.
-  if (steer.kind === "model") return ctx.session.switchModel({ sessionID: steer.session, model: servers?.on ? servers.refOf(steer.model) : { providerID: provider, id: steer.model } })
+  if (steer.kind === "model") return ctx.session.switchModel({ sessionID: steer.session, model: servers ? servers.refOf(steer.model) : { providerID: provider, id: steer.model } })
 }
 
 export { STEER_SCHEMA }
@@ -297,6 +310,8 @@ export async function moveSession(ctx, sessionID, directory) {
   }
   return false
 }
+
+const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
 export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null, reviews = null, note = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
@@ -343,7 +358,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
       title: `${entry.name}: ${input.goal}`.slice(0, 80),
-      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, caller: context.sessionID, model: row.model, ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, caller: context.sessionID, model: pickId(row), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode
@@ -365,7 +380,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         child: childID,
         job: input.job,
         lane: input.lane ?? null,
-        model: row.model,
+        model: pickId(row),
         skipped: row.skipped,
         brief: input,
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
@@ -379,15 +394,15 @@ export async function delegate(ctx, live, provider, input, context, log, transla
 
   const admitted = children ? children.admit(context.sessionID, start) : { started: start() }
   if (admitted.queued) {
-    await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: row.model, place: admitted.queued, running: children.running(context.sessionID), max: children.max }).catch(() => {})
+    await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: children.running(context.sessionID), max: children.max }).catch(() => {})
     return {
-      content: `Queued ${name}: ${children.max} jobs are already running for this session (at most ${children.max} at once; delegation.maxChildren in ghost.json). It starts on ${row.model} when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`,
+      content: `Queued ${name}: ${children.max} jobs are already running for this session (at most ${children.max} at once; delegation.maxChildren in ghost.json). It starts on ${runsOn(row)} when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`,
     }
   }
   const childID = await admitted.started
   const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
   return {
-    content: `Started ${name} on ${row.model}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.`,
+    content: `Started ${name} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.`,
   }
 }
 

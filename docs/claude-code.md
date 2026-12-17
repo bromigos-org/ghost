@@ -1,0 +1,58 @@
+# Your Claude plan in ghost
+
+Some jobs' chains have rungs written `CC:opus-5.5`. They run on **your own Claude Code program**, signed in to
+**your own Claude plan**. ghost starts the `claude` you installed, exactly as Anthropic published it, and
+gives it the job.
+
+## Connect it
+
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in to it: run `claude`, then `/login`.
+2. In `~/.config/ghost-shift/ghost.json`:
+
+   ```json
+   { "claude": true }
+   ```
+
+3. `ghost doctor --models` says `Claude Code: 2.1.350, signed in; the CC: rungs run on it`, and shows the jobs
+   that run on it now.
+
+It is off until you do this, even with `claude` installed: ghost sends your code only to models you connect.
+`"claude": false`, or no `claude` at all, turns it off again. The long form is
+`{ "claude": { "command": "/path/to/claude", "apiKey": false } }`.
+
+Claude Code signed in with an API key instead of a plan is billed for what it uses, so ghost leaves it off and
+says so; `"apiKey": true` uses it anyway.
+
+## What ghost does with it, and what it never does
+
+- It runs the published program through its documented
+  [non-interactive mode](https://code.claude.com/docs/en/headless), and asks `claude auth status` whether you are
+  signed in.
+- It never reads, copies, keeps or passes on Claude Code's sign-in, has no Claude sign-in of its own, and never
+  sends your plan's usage through a gateway.
+- What you use counts against your plan's limits, like any other `claude -p`
+  ([Anthropic's help page](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)).
+  Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) are between you and Anthropic: the
+  plans assume ordinary, individual use, so sign in with your own account, for your own work.
+
+ghost is not made, endorsed or supported by Anthropic.
+
+## How a job runs on it
+
+A session on a `CC:` rung is a session like any other: it shows in the list and on your phone, you can steer
+it, stop it and answer its questions, and a Builder still works in its own git worktree.
+
+- **Its only tools are ghost's.** Claude Code is started with none of its own (`--tools ""`) and gets the job's
+  over MCP. Each call runs in OpenCode, so the job's permission rules decide it: a read-only job stays
+  read-only, `git push` stays refused, and ASK mode asks you first. Your Claude Code settings, hooks, MCP
+  servers and CLAUDE.md are not loaded there; the job's own instructions, which include your project's, are.
+- **One program per session,** kept for 30 minutes between turns. After that, or when the session was on another
+  model in between, a new one starts from the session's history as text (long tool results are cut).
+- **Nothing lands in Claude Code's own session list:** the session is ghost's.
+- **When your plan runs out,** Claude Code says so and when it resets. The session moves to the next rung of its
+  chain (ChatGPT, then Copilot, then your own models, as the chain says), keeps its history, and goes back
+  after the reset. If Claude Code is signed out, its rungs are held for an hour (`fallover.holdMs`) and the
+  switch says `signed_out`.
+
+The code: [`packages/claude`](../packages/claude/src/index.js) (the program) and
+[`adapters/opencode/lib/claude.js`](../adapters/opencode/lib/claude.js) (how it becomes a model of OpenCode's).

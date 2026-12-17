@@ -1,0 +1,193 @@
+// Claude Code as an OpenCode model (lib/claude.js), against a stand-in program that speaks the documented
+// stream-json and MCP (packages/claude/test/fake-claude.mjs): steps, tool calls, one program per session, what
+// makes it start anew, and its errors as OpenCode and plan fallover read them.
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { limitFrom, pickId, resolve } from "../../../packages/jobs/src/index.js"
+import { claudeError, createClaudeModels, errorOf, replay } from "../lib/claude.js"
+import { createFallover, SIGNED_OUT_TEXT } from "../lib/fallover.js"
+import { serverMap } from "../lib/servers.js"
+
+const FAKE = fileURLToPath(new URL("../../../packages/claude/test/fake-claude.mjs", import.meta.url))
+const tool = (name) => ({ type: "function", name, description: `The ${name} tool.`, inputSchema: { type: "object", properties: {} } })
+const TOOLS = [tool("shell"), tool("read"), tool("subagent")]
+const user = (text) => ({ role: "user", content: [{ type: "text", text }] })
+const fake = (...steps) => user(`FAKE:${JSON.stringify(steps)}`)
+
+function rig(t, { env = {}, settings = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-cc-test-"))
+  const logFile = path.join(dir, "log")
+  const models = createClaudeModels({ file: FAKE, node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ...env }, settings })
+  t.after(() => (models.close(), fs.rmSync(dir, { recursive: true, force: true })))
+  const model = models.languageModel("opus-5.5")
+  const history = []
+  return {
+    dir,
+    models,
+    history,
+    log: () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []),
+    // One step, as OpenCode asks for it; what Claude said joins the history.
+    async step(added = [], { session = "ses_1", signal, tools = TOOLS } = {}) {
+      history.push(...added)
+      const { stream } = await model.doStream({ prompt: [{ role: "system", content: "You are the Builder." }, ...history], tools, headers: { "x-opencode-session-id": session }, abortSignal: signal })
+      const parts = []
+      for await (const part of stream) parts.push(part)
+      const text = parts.filter((part) => part.type === "text-delta").map((part) => part.delta).join("")
+      const calls = parts.filter((part) => part.type === "tool-call")
+      history.push({ role: "assistant", content: [...(text ? [{ type: "text", text }] : []), ...calls.map((call) => ({ ...call, input: JSON.parse(call.input) }))] })
+      return { parts, text, calls, finish: parts.at(-1) }
+    },
+  }
+}
+const result = (call, text) => ({ role: "tool", content: [{ type: "tool-result", toolCallId: call.toolCallId, toolName: call.toolName, output: { type: "text", value: text } }] })
+
+test("a turn: Claude's tool calls are the host's to run, and their results go back to the same program", async (t) => {
+  const { step, log, models, dir } = rig(t)
+  const first = await step([fake({ text: "Looking." }, { call: [{ name: "shell", input: { command: "ls" } }, { name: "read", input: { path: "a" } }] }, { text: "Saw $1 and $2" })])
+  // the text came in its own message, so the step carries both
+  assert.equal(first.text, "Looking.")
+  assert.deepEqual(first.calls.map((call) => [call.toolName, JSON.parse(call.input), call.providerExecuted]), [["shell", { command: "ls" }, undefined], ["read", { path: "a" }, undefined]])
+  assert.equal(first.finish.finishReason.unified, "tool-calls")
+  assert.deepEqual(first.finish.usage.inputTokens, { total: 17, noCache: 10, cacheRead: 5, cacheWrite: 2 })
+  const second = await step(first.calls.map((call, i) => result(call, ["files", "words"][i])))
+  assert.equal(second.text, "Saw files and words")
+  assert.equal(second.finish.finishReason.unified, "stop")
+  const third = await step([user("and now?")])
+  assert.equal(third.text, "HEARD and now?")
+  const starts = log().filter((entry) => entry.argv)
+  assert.equal(starts.length, 1, "one program for the whole session")
+  assert.equal(fs.realpathSync(starts[0].cwd), fs.realpathSync(dir), "in the session's folder")
+  assert.equal(models.sessions.size, 1)
+})
+
+test("the program runs unmodified, with ghost's tools only, no setting of yours and no key of ghost's", async (t) => {
+  const { step, log } = rig(t)
+  await step([user("hi")])
+  const [{ argv, env, system }] = log()
+  const value = (name) => argv[argv.indexOf(name) + 1]
+  assert.equal(value("--tools"), "", "none of Claude Code's own tools: every action passes the host's permission rules")
+  assert.equal(value("--model"), "claude-opus-5-5")
+  assert.equal(value("--setting-sources"), "")
+  assert.equal(value("--allowedTools"), "mcp__ghost")
+  for (const flag of ["-p", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]) assert.ok(argv.includes(flag), flag)
+  assert.ok(!argv.some((arg) => /dangerously|bypass/i.test(arg)))
+  assert.ok(!env.includes("GHOST_GATEWAY_KEY"))
+  assert.ok(system.startsWith("You are the Builder."))
+  assert.deepEqual(log().find((entry) => entry.tools).tools.map((entry) => entry.name), ["shell", "read"], "OpenCode's subagent tool is not offered")
+})
+
+test("a program that gives no tool-use id still gets each result for its own call", async (t) => {
+  const { step } = rig(t, { env: { FAKE_CLAUDE_NO_META: "1" } })
+  const first = await step([fake({ call: [{ name: "shell", input: { command: "a", n: 1 } }, { name: "shell", input: { command: "b" } }] }, { text: "$1 $2" })])
+  assert.equal((await step(first.calls.toReversed().map((call) => result(call, `ran-${JSON.parse(call.input).command}`)))).text, "ran-a ran-b")
+})
+
+test("what the person says while a tool runs reaches Claude in the same turn", async (t) => {
+  const { step, log } = rig(t)
+  const { calls } = await step([fake({ call: [{ name: "shell", input: {} }] }, { text: "ok" })])
+  assert.equal((await step([result(calls[0], "out"), user("stop after this")])).text, "ok")
+  assert.match(log().find((entry) => entry.results).results[0], /^out\nWhile you worked, a new message came in for you.*stop after this$/s)
+})
+
+test("a history it did not see starts a new program from that history; another session has its own", async (t) => {
+  const { step, history, log } = rig(t)
+  await step([user("first")])
+  // Another model answered a turn in between (a plan ran out, then reset).
+  history.push(user("second"), { role: "assistant", content: [{ type: "text", text: "from another model" }] })
+  const back = await step([user("third")])
+  assert.match(back.text, /^HEARD <session-so-far>.*\[user\]\n+first.*\[you\]\n+HEARD first.*\[user\]\n+second.*from another model.*<\/session-so-far>\nthird$/s)
+  assert.equal(log().filter((entry) => entry.argv).length, 2)
+  // A compaction rewrites the history.
+  history.splice(0, history.length, user("summary of it all"))
+  assert.equal((await step([])).text, "HEARD summary of it all")
+  await step([user("elsewhere")], { session: "ses_2" })
+  assert.equal(log().filter((entry) => entry.argv).length, 4)
+})
+
+test("a stop ends the program, and the next message carries the history over", async (t) => {
+  const { step, history, models } = rig(t)
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 700)
+  await assert.rejects(step([fake({ text: "Working" }, { hang: true })], { signal: controller.signal }))
+  assert.equal(models.sessions.size, 0)
+  history.push({ role: "assistant", content: [{ type: "text", text: "Working" }] })
+  assert.match((await step([user("go on")])).text, /\[you\]\n+Working.*go on$/s)
+})
+
+test("idle programs end: after their time, and past the most kept", async (t) => {
+  const { step, models } = rig(t, { settings: { idleMs: 300, maxIdle: 2 } })
+  for (const session of ["a", "b", "c"]) await step([user(session)], { session })
+  assert.deepEqual([...models.sessions.keys()], ["b", "c"], "the longest idle goes first")
+  await new Promise((done) => setTimeout(done, 500))
+  assert.equal(models.sessions.size, 0)
+})
+
+test("a request with no tools is one answer from a program of its own", async (t) => {
+  const { step, models } = rig(t)
+  assert.equal((await step([user("name this")], { tools: [] })).text, "HEARD name this")
+  assert.equal(models.sessions.size, 0)
+})
+
+test("a usage limit, a lost sign-in and a crash are errors OpenCode and plan fallover can read", async (t) => {
+  const { step } = rig(t)
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  const failure = (message) => step([message]).then(() => assert.fail("no error"), (error) => error)
+  const read = (error) => limitFrom({ status: error.statusCode, message: error.message, body: error.responseBody })
+  const limited = await failure(fake({ limit: reset }))
+  assert.equal(limited.statusCode, 402)
+  assert.equal(limited.isRetryable, false)
+  assert.match(limited.message, /hit your session limit/)
+  assert.equal(read(limited).provider, "claude-code")
+  assert.equal(read(limited).resets_at, new Date(reset * 1000).toISOString())
+  const out = await failure(fake({ error: "authentication_failed", text: "Not logged in · Please run /login" }))
+  assert.deepEqual([out.statusCode, read(out).why], [401, "signed_out"])
+  const crashed = await failure(fake({ exit: 3 }))
+  assert.deepEqual([crashed.statusCode, crashed.isRetryable, read(crashed)], [503, true, null])
+  assert.equal(errorOf({ kind: "model_not_found", text: "no such model" }).statusCode, 400)
+  assert.equal(claudeError({ status: 429, code: "x", message: "m" })[Symbol.for("vercel.ai.error.AI_APICallError")], true, "the marker OpenCode looks for")
+})
+
+test("a long history keeps its newest part", () => {
+  const messages = [...Array.from({ length: 20 }, (_, i) => [user(`q${i} ${"x".repeat(100)}`), { role: "assistant", content: [{ type: "text", text: `a${i}` }] }]).flat(), user("now")]
+  const [history, newest] = replay(messages, { historyChars: 600 })
+  assert.match(history.text, /The first \d+ entries are left out/)
+  assert.ok(history.text.includes("a19") && !history.text.includes("q0 "))
+  assert.equal(newest.text, "now")
+})
+
+test("when the Claude plan runs out the session moves down its chain, and back after the reset", async () => {
+  const chains = { "builder:deep": ["CC:opus-5.5", "chatgpt-deep"] }
+  const row = resolve("builder", { lane: "deep", engines: new Set(["claude-code"]), chains })
+  assert.equal(pickId(row), "CC:opus-5.5")
+  const servers = serverMap({}, "lab")
+  assert.deepEqual(servers.ref(row), { providerID: "claude-code", id: "opus-5.5" })
+  let model = servers.ref(row)
+  let now = Date.now()
+  const prompts = []
+  const events = []
+  const fallover = createFallover({
+    ctx: () => ({ session: { get: async () => ({ agent: "builder-deep", model }), switchModel: async (input) => (model = input.model), prompt: async (input) => prompts.push(input.text) } }),
+    provider: "lab",
+    log: { emit: async (session, type, data) => events.push({ type, data }) },
+    engines: () => new Set(["claude-code"]),
+    options: { chains },
+    now: () => now,
+    servers,
+  })
+  const limited = errorOf({ kind: "rate_limit", text: "You've hit your weekly limit", limit: { resetsAt: Math.floor(now / 1000) + 600 } })
+  const asOpenCode = (error) => ({ sessionID: "s", error: { type: "provider.unknown", status: error.statusCode, message: error.message, response: { body: error.responseBody } } })
+  await fallover.handle({ type: "session.execution.failed", data: asOpenCode(limited) })
+  assert.deepEqual(model, { providerID: "lab", id: "chatgpt-deep" })
+  assert.deepEqual([events[0].data.from, events[0].data.to, events[0].data.reason, events[0].data.plan], ["CC:opus-5.5", "chatgpt-deep", "plan_limit", "claude"])
+  assert.equal(fallover.current("builder", "deep", row).model, "chatgpt-deep", "new work skips it too")
+  now += 601_000
+  await fallover.restoreDue()
+  assert.deepEqual(model, { providerID: "claude-code", id: "opus-5.5" })
+  await fallover.handle({ type: "session.execution.failed", data: asOpenCode(errorOf({ kind: "authentication_failed", text: "Not logged in" })) })
+  assert.deepEqual([model.id, prompts.at(-1), events.at(-1).data.why], ["chatgpt-deep", SIGNED_OUT_TEXT, "signed_out"])
+  fallover.close()
+})

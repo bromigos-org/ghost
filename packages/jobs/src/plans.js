@@ -4,9 +4,11 @@
 //
 // What counts as "out of plan" is read from the answer, never guessed:
 //   - the host already classed it as a quota error (OpenCode 2: error.type "provider.quota");
-//   - HTTP 402, or a body that names a quota or usage limit: OpenAI's `insufficient_quota`, ChatGPT's
+//   - HTTP 402 (your own Claude Code's plan limit comes as one), or a body that names a quota or usage limit: OpenAI's `insufficient_quota`, ChatGPT's
 //     `usage_limit_reached`, Copilot's `quota_exceeded` or "premium requests", "usage limit", Google's
 //     `RESOURCE_EXHAUSTED`, or a gateway's spend budget for the route (LiteLLM's "crossed budget");
+//   - your own Claude Code program saying it is signed out (`claude_code_signed_out`): nothing on that plan runs
+//     until you sign in again, so its rungs are held like an out plan's (`why: "signed_out"`);
 //   - a rate-limit answer (429, Anthropic's `rate_limit_error`, OpenAI's `rate_limit_exceeded`) whose retry
 //     is at least `minRetryMs` away. A shorter one is a passing rate limit: the host retries it itself.
 //
@@ -20,7 +22,7 @@ import { DEFAULT_SERVER, isLab, roleOf, splitServer } from "./routing.js"
 export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server_up"]
 export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2 }
 
-const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)|resource_exhausted|crossed budget/i
+const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)|claude_code_usage_limit|resource_exhausted|crossed budget/i
 const RATE = /rate_limit_error|rate_limit_exceeded|rate limit|too many requests/i
 
 const text = (value) => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value))
@@ -38,6 +40,7 @@ function parsed(body) {
 export function providerOf(body) {
   const raw = text(body)
   const data = parsed(body)
+  if (/claude_code_/.test(raw)) return "claude-code"
   if (/copilot|premium request|quota_exceeded/i.test(raw)) return "copilot"
   if (data?.type === "error" && data?.error?.type) return "anthropic"
   if (/anthropic|rate_limit_error|overloaded_error/i.test(raw)) return "anthropic"
@@ -65,6 +68,7 @@ export function limitFrom(error, { now = Date.now(), minRetryMs = DEFAULTS.minRe
   const status = Number.isInteger(error.status) ? error.status : null
   const quota = error.kind === "provider.quota" || status === 402 || QUOTA.test(raw)
   const rate = error.kind === "provider.rate-limit" || status === 429 || RATE.test(raw)
+  if (raw.includes("claude_code_signed_out")) return { provider: "claude-code", status, resets_at: null, why: "signed_out" }
   if (!quota && !rate) return null
   if (!quota && !(Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= minRetryMs)) return null
   return { provider: providerOf(error.body ?? error.message), status, resets_at: resetFrom(error, now) }

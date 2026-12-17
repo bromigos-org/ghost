@@ -21,6 +21,9 @@ export function splitServer(id, servers = []) {
 // The one name for a model on a server: the bare id on the default server, "server/id" on any other.
 export const qualify = (server, model) => (!server || server === DEFAULT_SERVER ? model : `${server}/${model}`)
 
+// The one name for a resolved pick: its model on its server, or the rung itself ("CC:opus-5.5") on a child engine.
+export const pickId = (pick) => (pick.engine === "claude-code" ? `CC:${pick.model}` : qualify(pick.server, pick.model))
+
 // "CC:opus-5.5" -> a Claude Code child; anything else -> a model on an OpenAI-compatible server: the id the
 // `models` map gives the role, or the role's own name when the map has none, on the server its
 // "server/" prefix names (`servers`: the named servers; none means everything is on the gateway).

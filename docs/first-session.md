@@ -71,8 +71,8 @@ JOB             LIVE MODEL           VIA      STRICT  CHAIN
 Every job has a chain, tried left to right. The chains name roles, not models: `local` and
 `local-coder` are your own models, `chatgpt-main`, `chatgpt-deep` and the other `chatgpt-` roles spend a
 ChatGPT plan, and the `copilot-` roles a Copilot plan. In step 3 you say which of your models plays each
-role. `CC:` rungs will run on Claude Code with your own Claude sign-in; that engine is not built yet, so
-they are skipped.
+role. `CC:` rungs run on your own signed-in Claude Code once you connect it ([claude-code.md](claude-code.md));
+until then they are skipped.
 
 ## 3. Connect a model
 
@@ -150,8 +150,8 @@ kept, for one shell.
 
 **A ChatGPT or Copilot plan.** *Not yet walked for this page.* ghost reaches a plan the same way: through
 a gateway that signs in to it (LiteLLM has sign-in providers for both), with the `chatgpt-` or `copilot-`
-roles mapped to the models it serves. Claude plans will come through the `CC:` rungs on your own Claude
-Code sign-in, never through a gateway; until that engine ships they are skipped.
+roles mapped to the models it serves. A Claude plan is used through the `CC:` rungs on your own
+signed-in Claude Code, never through a gateway ([claude-code.md](claude-code.md)).
 
 ### Two computers, no gateway
 
