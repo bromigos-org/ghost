@@ -392,11 +392,15 @@ is none, and puts `~/.local/bin` on your PATH. It:
    it (with Homebrew, else it opens Tailscale's own installer); macOS asks for your password and to allow the
    network extension. A Tailscale on another network is switched only with `--switch-network`;
 4. gets the lab gateway's address and key, kept as `ghost setup --gateway` keeps them;
-5. turns on `account` (your sessions in BRODEC, and `transcripts`, so `ghost continue` picks them up on your
-   other computers) and sets `company`. What you set yourself stays: `transcripts: false`, another `company`, or
+5. turns on `account` (your sessions in BRODEC, with `transcripts` and `history`, so `ghost continue` has them
+   whole on your other computers; it says what goes up) and sets `company`. What you set yourself stays:
+   `history: false`, `transcripts: false` (which leaves `history` off too), another `company`, or
    `account: false`;
 6. makes this computer's hand-off key and has the companies you own take it (`ghost handoff key --register`
-   does this step alone). Only the public half leaves the computer.
+   does this step alone). Only the public half leaves the computer;
+7. on a Mac with Apple silicon, installs `bromigos-mcp` (its installer is checked against a sha256 in ghost),
+   opens a page where you allow it to act as you, and adds it to `mcp.servers` as `bromigos`: your companies'
+   tickets, sessions and pages as tools. `--no-tools` leaves this step out.
 
 A step that cannot finish is marked ✗ and the rest is done; run it again to finish. `--company` picks a lab when
 your account has several, `--no-network` leaves the network to you.
