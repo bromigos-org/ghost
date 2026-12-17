@@ -6,7 +6,8 @@
   "type": "module",
   "main": "server.js",
   "exports": {
-    ".": "./server.js"
+    ".": "./server.js",
+    "./tui": "./tui.jsx"
   },
   "engines": {
     "node": ">=22"

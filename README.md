@@ -193,6 +193,7 @@ ghost is a layer on OpenCode, not a fork: everything OpenCode does, ghost does. 
 | ✅ **Claims** | "Tests pass" checked against the checks really run |
 | 🚚 **Other tools** | Sessions move to and from Claude Code and Codex |
 | 🧳 **Your settings** | Kept apart: an OpenCode you already use keeps its own, and each running ghost keeps its own |
+| 👻 **Its own look** | A theme for dark and light terminals, the crew by name with a mark each, and who pays for every answer ([how](docs/reference.md#how-ghost-looks)) |
 
 Honest limits: Windows isn't supported yet, and rungs marked `CC:` are skipped unless you connect your own Claude
 Code ([docs/claude-code.md](docs/claude-code.md)).

@@ -78,7 +78,14 @@ shown() {
     *) printf '%s' "$1" ;;
   esac
 }
-step() { printf '\033[1m==>\033[0m %s\n' "$*"; }
+# Colour only on a terminal, and never with NO_COLOR set (https://no-color.org): the step marker in ghost's
+# green, the same token the ghost art uses (packages/brand). Every line reads the same without it.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  mark='\033[1;38;5;120m==>\033[0m'
+else
+  mark='==>'
+fi
+step() { printf "$mark %s\n" "$*"; }
 fail() {
   printf 'ghost install: %s\n' "$*" >&2
   exit 1
@@ -255,6 +262,8 @@ install() {
   "$ghost" host pin || fail "ghost is installed, but fetching OpenCode failed; run: $ghost host pin"
 
   say ""
+  # The ghost and its wordmark, sized to the terminal, from the ghost just installed (on a terminal only).
+  [ -t 1 ] && "$ghost" banner 2>/dev/null && say ""
   say "ghost is installed: $(shown "$ghost")"
   if [ -n "$setup" ]; then
     keep_on_path || say "Put $(shown "$prefix/bin") on your PATH to run ghost by name."

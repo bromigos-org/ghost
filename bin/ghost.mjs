@@ -22,6 +22,7 @@
 //                                       lane with the model it runs on now
 //   ghost config                        print the OpenCode settings ghost runs with
 //   ghost --version                     ghost's version and the OpenCode version it pins
+//   ghost banner                        the ghost and its wordmark, as large as the terminal fits
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
 //   ghost ctl <method> [json params]    call the control socket, e.g. `ghost ctl sessions.list`,
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
@@ -158,6 +159,7 @@ import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
+import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -695,7 +697,12 @@ async function main(argv) {
     console.log(`ghost ${pkg.version} (OpenCode ${pin} pinned)`)
     return 0
   }
+  if (command === "banner") {
+    console.log(banner({ columns: terminal().columns }))
+    return 0
+  }
   if (command === "--help" || command === "-h" || command === "help") {
+    if (process.stdout.isTTY) console.log(`${banner({ columns: Math.min(terminal().columns, 64) })}\n`)
     const header = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1)
     console.log(header.slice(0, header.findIndex((line) => !line.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"))
     return 0
@@ -818,9 +825,44 @@ function caBundle(files) {
   return bundle
 }
 
+// ghost's look in the OpenCode it runs (packages/brand): the "ghost" theme in its config folder, chosen in
+// OpenCode's TUI settings (cli.json) unless you chose a theme there yourself, which then stays yours.
+function prepareLook(configDir) {
+  const dir = path.join(configDir, "opencode")
+  fs.mkdirSync(path.join(dir, "themes"), { recursive: true })
+  const theme = `${JSON.stringify(opencodeTheme(), null, 2)}\n`
+  const themeFile = path.join(dir, "themes", `${THEME_NAME}.json`)
+  if ((fs.existsSync(themeFile) ? fs.readFileSync(themeFile, "utf8") : null) !== theme) {
+    fs.writeFileSync(`${themeFile}.tmp`, theme)
+    fs.renameSync(`${themeFile}.tmp`, themeFile)
+  }
+  const cliFile = path.join(dir, "cli.json")
+  let cli = {}
+  if (fs.existsSync(cliFile)) {
+    try {
+      cli = JSON.parse(fs.readFileSync(cliFile, "utf8"))
+    } catch {
+      return // a file with comments is yours to keep as it is
+    }
+  }
+  if (cli?.theme?.name) return
+  cli = { ...cli, theme: { ...(cli.theme ?? {}), name: THEME_NAME } }
+  fs.writeFileSync(`${cliFile}.tmp`, `${JSON.stringify(cli, null, 2)}\n`, { mode: 0o600 })
+  fs.renameSync(`${cliFile}.tmp`, cliFile)
+}
+
+// The ghost, on a terminal, while ghost asks your models what they serve: the screen OpenCode opens over it.
+function splash(argv) {
+  if (!process.stderr.isTTY || NO_SPLASH.has(argv[0])) return
+  const term = terminal({ stream: process.stderr })
+  process.stderr.write(`\n${banner({ term, columns: term.columns })}\n\n`)
+}
+const NO_SPLASH = new Set(["run", "serve", "mcp", "acp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
+
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(argv, { session = true } = {}) {
   const host = opencodeHost()
+  if (session) splash(argv)
   if (session && !gatewayUrl() && !Object.keys(userConfig().accounts ?? {}).length && !serverNames(userConfig()).length && !claudeConfig(userConfig())) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is. Your own accounts: ghost setup accounts.")
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
@@ -840,9 +882,20 @@ async function runHost(argv, { session = true } = {}) {
     const { key: ticketsKey } = readTicketsKey(tickets, { configFile: userConfigPath() })
     if (ticketsKey) env.GHOST_TICKETS_KEY = ticketsKey
   }
+  prepareLook(env.XDG_CONFIG_HOME)
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env })
   const child = spawn(host.binary, hostArgs(argv), { stdio: "inherit", env })
-  return new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
+  // Ctrl-C belongs to OpenCode while it runs (it asks before it quits); the terminal sends it to ghost too.
+  const keep = () => {}
+  process.on("SIGINT", keep)
+  const code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
+  process.off("SIGINT", keep)
+  // Back at the shell after a session: how to pick it up again. The splash stays above it.
+  if (session && !NO_SPLASH.has(argv[0]) && process.stderr.isTTY) {
+    const paint = painter(terminal({ stream: process.stderr }))
+    process.stderr.write(`${banner({ term: terminal({ stream: process.stderr }), size: "tiny" })}  ${paint("accent", "ghost -c")} ${paint("muted", "continues your last session")}\n`)
+  }
+  return code
 }
 
 process.exitCode = await main(process.argv.slice(2)).catch((error) => (console.error(`ghost: ${error.message}`), 1))
