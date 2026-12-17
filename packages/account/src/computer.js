@@ -33,6 +33,16 @@ export const COMPUTER_USAGE = "usage: ghost setup bromigos [--company NAME] [--s
 // The account's own site beside its sign-in service: auth.<domain> signs in, account.<domain> is the account.
 export const accountSiteOf = (env = process.env) => trim(env.BROMIGOS_ACCOUNT_URL) || issuerOf(env).replace("://auth.", "://account.")
 
+// What an account with no lab of its own is told: its own models, its own accounts.
+export const OWN_ACCOUNTS = [
+  "",
+  "You are signed in. Now connect your own models; ghost uses only what you connect:",
+  "  Ollama, LM Studio or vLLM on your computers    ghost setup --scan",
+  "  a gateway or server of your own                ghost setup --gateway <url>",
+  "  an API key of your own (OpenAI, for example)   ghost setup --server openai --url https://api.openai.com/v1",
+  "Then: cd your-project && ghost",
+].join("\n")
+
 class Step extends Error {}
 
 // A JSON call with the account's token: { status, body }; status 0 when nothing answered.
@@ -162,7 +172,7 @@ export const ownedBy = (me) => (Array.isArray(me?.tenants) ? me.tenants : []).fi
 // replace. saveGateway({ url, key, store }) keeps the gateway as `ghost setup --gateway` does. handoffKey() ->
 // this computer's public hand-off key.
 export async function computerCommand(args, {
-  configFile, readConfig, writeConfig, saveGateway, handoffKey,
+  configFile, readConfig, writeConfig, saveGateway, handoffKey, ownAccounts = () => (log(OWN_ACCOUNTS), 0),
   env = process.env, platform = process.platform, fetchImpl = fetch, run = spawnSync, start = spawn, open = openPage({ env, platform }), macApp = MAC_TAILSCALE,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), waitMs = 120_000, log = console.log, error = console.error,
 }) {
@@ -204,7 +214,8 @@ export async function computerCommand(args, {
     const found = await call(`${accountSiteOf(env)}/api/me/labs`, { token: await token(), fetchImpl })
     if (found.status !== 200) throw new Step(`the account service did not say which lab is yours (${found.status ? `HTTP ${found.status}` : "no answer"}): run this again in a minute`)
     const labs = (found.body?.labs ?? []).filter((lab) => COMPANY.test(lab?.company ?? "") && ORIGIN.test(lab.login_server ?? "") && ORIGIN.test(lab.store ?? ""))
-    if (!labs.length) throw new Step("your account has no lab to connect to. ghost works without one: ghost setup --gateway <url>")
+    // Not everyone has a lab, and nobody is offered someone else's: they connect what is their own.
+    if (!labs.length) return ownAccounts()
     const named = labs.filter((lab) => !options.company || lab.company === options.company)
     if (named.length !== 1) throw new Step(`which lab? Run this again with --company, one of: ${labs.map((lab) => lab.company).join(", ")}`)
     const [lab] = named

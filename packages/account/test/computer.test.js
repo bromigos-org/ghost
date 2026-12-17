@@ -156,12 +156,24 @@ test("only the lab's own server's page is opened", async (t) => {
   assert.deepEqual(w.opened, ["https://account.example.org/device?user_code=BCDFGHJK"])
 })
 
-test("no lab, several labs, bad addresses, a lab with no gateway", async (t) => {
-  const none = world(t, { labs: [] })
-  assert.equal(await none.run(), 3)
-  assert.match(none.said(), /no lab to connect to/)
+test("an account with no lab is never shown, offered or connected to anyone else's: it connects its own", async (t) => {
+  const w = world(t, { labs: [], joined: false, server: null })
+  w.net.loggedOut = true
+  assert.equal(await w.run(), 0, w.said())
+  assert.match(w.said(), /connect your own models; ghost uses only what you connect/)
+  assert.match(w.said(), /ghost setup --scan/)
+  // Nothing of a lab: no request, no Tailscale, no key, no setting, no page but the sign-in's.
+  assert.deepEqual([...new Set(w.requests.map(({ url }) => new URL(url).hostname))].sort(), ["account.example.org", "auth.example.org"])
+  assert.deepEqual([w.commands, w.saved, w.keys.size, w.config()], [[], [], 0, {}])
+  assert.deepEqual(w.opened, ["https://account.example.org/device?user_code=BCDFGHJK"])
+  // With the real defaults, the words name no host of Bromigos's.
+  assert.doesNotMatch(w.said(), /bromigos\.org|tailscale|network/i)
+})
+
+test("several labs, bad addresses, a lab with no gateway", async (t) => {
   const bad = world(t, { labs: [{ ...LAB, store: "http://sessions.example.org" }, { ...LAB, login_server: "https://net.example.org/x" }] })
-  assert.equal(await bad.run(), 3)
+  await bad.run()
+  assert.ok(!bad.requests.some(({ url }) => /net\.example\.org/.test(url)), "an address that is not a plain https one is not used")
   const two = world(t, { labs: [LAB, { ...LAB, company: "beta" }] })
   assert.equal(await two.run(), 3)
   assert.match(two.said(), /--company, one of: acme, beta/)

@@ -14,6 +14,7 @@ describe("the privacy scan", () => {
   it("refuses private addresses, hosts, Vault, local paths, e-mail, tracker keys and credentials", () => {
     assert.deepEqual(what(`ssh ${j(".", 192, 168, 1, 20)}`), ["a private network address"])
     assert.deepEqual(what(`https://${j(".", "gateway", "office", "lan")}/v1`), ["a host of a private network"])
+    for (const host of ["net", "models.ts", "sessions.ts"]) assert.deepEqual(what(`https://${j(".", host, "bromigos", "org")}/v1`), ["a Bromigos host other than the site and the account service"], host)
     assert.deepEqual(what(`read ${j("/", "secret", "data", "app")}`), ["a Vault path"])
     assert.deepEqual(what(`then ${j(" ", "vault", "kv", "get")} it`), ["a Vault command"])
     assert.deepEqual(what(`cd /${j("/", "home", "alice", "work")}/`), ["a local path"])
@@ -25,7 +26,7 @@ describe("the privacy scan", () => {
   })
 
   it("lets placeholders through", () => {
-    for (const line of ["~/.local/bin/ghost", "/home/runner/work/x", "you@example.com", "http://127.0.0.1:11434/v1", "svc.cluster.local", "UTF-8 and SHA-256"])
+    for (const line of ["~/.local/bin/ghost", "/home/runner/work/x", "you@example.com", "http://127.0.0.1:11434/v1", "svc.cluster.local", "https://bromigos.org/ghost/install.sh", "https://auth.bromigos.org", "https://account.bromigos.org/device", "UTF-8 and SHA-256"])
       assert.deepEqual(what(line), [], line)
   })
 
