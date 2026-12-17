@@ -55,8 +55,15 @@ uses one for a single run. Picking one changes nothing for the jobs: they run on
 you put a role on the new one in ghost.json (`"chatgpt-main": "gpt-6.3-astra"`). Embedding and speech
 models are left out. Each model's name in the picker says who pays for it, from its role: `chatgpt-main ·
 ChatGPT plan`, `copilot-gpt-main · Copilot plan`, `gemini-long · Gemini API` (by the token),
-`local-coder · own model`. A model no role plays is shown by its name alone, because ghost can't know which
-plan or key the gateway bills it to.
+`local-coder · own model`.
+
+When the gateway is LiteLLM, ghost also asks it (`/v1/model/info`, with the same key) what is behind each
+name, so the picker and the prompt show the real model: `GPT-6.2 Sol · ChatGPT plan` rather than the role's
+alias. A model no role plays then gets its payer from the gateway's provider (a ChatGPT or Copilot sign-in is a
+plan, Google's Gemini API and Anthropic's are by the token, Ollama is your own). A key billed by the token is
+counted at the gateway's price, so the session's cost is real dollars; a plan is never counted. Another kind of
+gateway, or one that doesn't answer, shows each model by its own name, and a model ghost knows nothing about
+gets no payer rather than a guess.
 
 A rung written `CC:<model>` runs on your own, unmodified Claude Code program, signed in to your own Claude
 plan (never through a gateway), once ghost.json has `"claude": true` ([claude-code.md](claude-code.md)).

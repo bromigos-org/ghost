@@ -129,10 +129,10 @@ import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { handoffCommand, transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
-import { DEFAULT_SERVER, doctorModels, formatDoctor, modelLabel, NOT_CHAT, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, doctorModels, formatDoctor, modelCost, modelLabel, NOT_CHAT, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { hostArgs, serveHost } from "./serve.mjs"
-import { defaultStore, listModels, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
+import { defaultStore, listModels, modelInfo, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
 import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/src/service.js"
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
 import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/index.js"
@@ -284,9 +284,11 @@ export function userConfig(file = userConfigPath()) {
 // The OpenCode settings. `live`: the model ids the gateway serves, when it was checked; then the provider
 // lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
 // each server's list by name (null: it did not answer; missing: not asked).
-export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null, claude = null } = {}) {
+// `info`: what the gateway says is behind each of its models (packages/gateway modelInfo), for their names
+// and prices; null shows each by its own name.
+export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null, claude = null, info = null } = {}) {
   user = withAccounts(withLead(user), { gateway: Boolean(gateway), live: live ?? lives?.[DEFAULT_SERVER] ?? null, claude })
-  if (serverNames(user).length) return withContext(serverSettings({ gateway, user, claude, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
+  if (serverNames(user).length) return withContext(serverSettings({ gateway, user, claude, info, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const available = live ? new Set(live) : null
@@ -296,7 +298,7 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   if (gateway || claude?.ready) {
     const lead = resolve("lead", { available: new Set(gateway ? routes : []), models, chains, engines: enginesOf(claude) })
     if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `lab/${lead.model}`
-    config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, [...routes, ...byName(live, routes)], (id) => modelLabel(id, models)) } : {}), ...claudeProvider(claude, chains) }
+    config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, [...routes, ...byName(live, routes)], (id) => modelLabel(id, models, info), (id) => modelCost(id, models, info)) } : {}), ...claudeProvider(claude, chains) }
   }
   return withContext(config, context)
 }
@@ -360,7 +362,7 @@ function baseSettings(user, extra) {
 // the models its roles and chains ask it for: only those it serves when it answered, all of them when it was
 // not asked or did not answer, so a session can move back to it once it does. The plugin is told which
 // provider each server is, the models as "server/model", and which servers did not answer.
-function serverSettings({ gateway, user, lives, claude = null }) {
+function serverSettings({ gateway, user, lives, claude = null, info = null }) {
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const names = serverNames(user)
@@ -388,7 +390,7 @@ function serverSettings({ gateway, user, lives, claude = null }) {
     const routes = Array.isArray(listed) ? ids.filter((id) => served(id, new Set(listed))) : ids
     // Which role each of this server's models plays, so its display name says who pays for it.
     const here = Object.fromEntries(Object.keys(models).map((role) => [role, parseRung(role, models, names)]).filter(([, rung]) => rung.server === server).map(([role, rung]) => [role, rung.model]))
-    providers[providerId(server)] = openCodeProvider(server, urls[server], [...routes, ...byName(listed, routes)], (id) => modelLabel(id, here))
+    providers[providerId(server)] = openCodeProvider(server, urls[server], [...routes, ...byName(listed, routes)], (id) => modelLabel(id, here, server === DEFAULT_SERVER ? info : null), (id) => modelCost(id, here, server === DEFAULT_SERVER ? info : null))
     available.push(...routes.map((id) => qualify(server, id)))
   }
   Object.assign(providers, claudeProvider(claude, chains))
@@ -407,7 +409,8 @@ function serverSettings({ gateway, user, lives, claude = null }) {
 
 async function gatewayModels({ timeoutMs } = {}) {
   const { url, key, missingKey } = gateway()
-  const live = await listModels(url, key, timeoutMs ? { timeoutMs } : {})
+  const [live, info] = await Promise.all([listModels(url, key, timeoutMs ? { timeoutMs } : {}), modelInfo(url, key)])
+  live.info = live.models ? info : null
   if (missingKey && !live.models) live.error = `${live.error}; the key kept in the ${missingKey === "keyring" ? "login keyring" : "key file"} was not found, run ghost setup again`
   return url ? { ...live, url } : live
 }
@@ -430,6 +433,7 @@ async function allLives() {
   return {
     gateway: gatewayLive,
     named,
+    info: gatewayLive?.info ?? null,
     lives: { ...(gatewayLive ? { [DEFAULT_SERVER]: gatewayLive.models } : {}), ...Object.fromEntries(Object.entries(named).map(([name, state]) => [name, state.models])) },
   }
 }
@@ -571,12 +575,12 @@ async function main(argv) {
   }
   if (command === "config") {
     if (serverNames(userConfig()).length) {
-      const { lives } = await allLives()
-      console.log(JSON.stringify(settings({ lives, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
+      const { lives, info } = await allLives()
+      console.log(JSON.stringify(settings({ lives, info, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
       return 0
     }
     const live = await gatewayModels()
-    console.log(JSON.stringify(settings({ live: live.models, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
+    console.log(JSON.stringify(settings({ live: live.models, info: live.info, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
     return 0
   }
   if (command === "host") {
@@ -821,7 +825,7 @@ async function runHost(argv, { session = true } = {}) {
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
-  const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
+  const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
   const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null })
   const env = { ...process.env, XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath }
   const { key, keyFrom, ca } = gateway()

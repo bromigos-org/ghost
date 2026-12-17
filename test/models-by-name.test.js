@@ -18,6 +18,7 @@ let server
 let url
 before(async () => {
   server = http.createServer((request, response) => {
+    if (request.url === "/v1/model/info" && server.info) return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: server.info }))
     if (request.url !== "/v1/models") return response.writeHead(404).end()
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: LISTED.map((id) => ({ id })) }))
   })
@@ -68,5 +69,26 @@ describe("every model by name", () => {
     const mapped = await config({ models: { "chatgpt-main": "gpt-6.3-astra" } })
     assert.equal(mapped.providers.lab.models["gpt-6.3-astra"].name, "gpt-6.3-astra · ChatGPT plan")
     assert.equal(mapped.model, "lab/gpt-6.3-astra")
+  })
+
+  it("names the real model behind each name when the gateway says (LiteLLM), with who pays and its price", async () => {
+    server.info = [
+      { model_name: "chatgpt-main", litellm_params: { model: "chatgpt/gpt-6.2-sol" }, model_info: { input_cost_per_token: null } },
+      { model_name: "gemini-long", litellm_params: { model: "gemini/gemini-4-hydrogen" }, model_info: { input_cost_per_token: 1.5e-6, output_cost_per_token: 7.5e-6 } },
+      { model_name: "gpt-6.3-astra", litellm_params: { model: "chatgpt/gpt-6.3-astra" }, model_info: {} },
+      { model_name: "gpt-6.2-sol", litellm_params: { model: "github_copilot/gpt-6.2-sol" }, model_info: { input_cost_per_token: 2e-6 } },
+    ]
+    try {
+      const models = (await config()).providers.lab.models
+      assert.equal(models["chatgpt-main"].name, "GPT-6.2 Sol · ChatGPT plan")
+      assert.equal(models["gemini-long"].name, "Gemini 4 Hydrogen · Gemini API")
+      assert.deepEqual([models["gemini-long"].cost.input, models["gemini-long"].cost.output], [1.5, 7.5], "a key billed by the token is counted")
+      assert.equal(models["gpt-6.3-astra"].name, "GPT-6.3 Astra · ChatGPT plan", "no role: the gateway's provider says who pays")
+      assert.equal(models["gpt-6.2-sol"].name, "GPT-6.2 Sol · Copilot plan")
+      assert.equal(models["gpt-6.2-sol"].cost.input, 0, "a plan is never counted by the token")
+      assert.equal(models.local.name, "local · own model", "a name the gateway says nothing about keeps its own")
+    } finally {
+      server.info = null
+    }
   })
 })

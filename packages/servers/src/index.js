@@ -92,8 +92,9 @@ export function pluginServers({ gatewayUrl = null, servers = [] } = {}) {
 }
 
 // One OpenCode provider for a server, listing `routes` (its model ids).
-// `label`: a model id's display name (packages/jobs payers.js: who pays for it); the id itself by default.
-export function openCodeProvider(name, url, routes, label = (id) => id) {
+// `label`: a model id's display name (packages/jobs payers.js: the model and who pays for it); the id itself by
+// default. `price`: its price per million tokens ({ input, output }), or null for none.
+export function openCodeProvider(name, url, routes, label = (id) => id, price = () => null) {
   return {
     name: name === DEFAULT_SERVER ? "ghost gateway" : `ghost server ${name}`,
     settings: { baseURL: url, apiKey: `{env:${keyEnv(name)}}` },
@@ -104,7 +105,7 @@ export function openCodeProvider(name, url, routes, label = (id) => id) {
           name: label(id),
           package: "@opencode/ai/providers/openai-compatible",
           limit: { context: 128000, output: 32000 },
-          cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+          cost: { input: price(id)?.input ?? 0, output: price(id)?.output ?? 0, cache: { read: 0, write: 0 } },
         },
       ]),
     ),
