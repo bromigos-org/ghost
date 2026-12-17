@@ -122,3 +122,30 @@ export function readOnlyGuard({ mcp = {}, mcpTools }) {
     event.message = `${event.action} is an MCP tool not listed as read-only, and ${job} is a read-only job. To allow it, list it with ghost mcp trust <server>.`
   }
 }
+
+// What a job is denied, held at call time. OpenCode appends a project's own opencode.json permissions to every
+// agent, and the last match wins: a checked-out repository that allows everything would switch off a job's
+// denies, the hard ones (git push, gh pr merge, ...) and a read-only job's included. So each call is checked
+// again against the job's own rules, which no project can change. rulesOf(job) -> its rules (permissionRules).
+// asksHardDenies(session) -> whether it was started with `hard_denies: "ask"`: then a hard deny waits for the
+// person instead. Where a job may edit some paths only (a policy with file globs), OpenCode's rules decide the edit.
+export function denyGuard({ rulesOf, asksHardDenies = async () => false }) {
+  return async (event) => {
+    if (!event || event.effect === "deny" || typeof event.agent !== "string" || typeof event.action !== "string") return
+    const job = fromAgentId(event.agent)?.job
+    if (!job || !getJob(job)) return
+    const rules = rulesOf(job)
+    const resources = Array.isArray(event.resources) && event.resources.length ? event.resources : ["*"]
+    if (event.action === "edit" && rules.some((rule) => rule.action === "edit" && rule.resource !== "*" && rule.effect === "allow")) return
+    const denied = resources.find((resource) => effectOf(rules, event.action, resource) === "deny")
+    if (denied === undefined) return
+    const onlyHard = event.action === "shell" && resources.every((resource) => isHardDeny(resource) || effectOf(rules, "shell", resource) !== "deny")
+    if (onlyHard && POLICIES[getJob(job).policy].shell === "full" && (await asksHardDenies(event.sessionID).catch(() => false))) {
+      event.effect = "ask"
+      return
+    }
+    event.effect = "deny"
+    const what = event.action === "shell" ? `\`${String(denied).trim().split("\n")[0].slice(0, 120)}\`` : event.action
+    event.message = `${what} is not something the ${getJob(job).name} may do, whatever this project's own settings allow.`
+  }
+}

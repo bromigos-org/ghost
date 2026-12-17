@@ -81,3 +81,31 @@ test("at call time, a read-only job's call to any unlisted MCP tool is denied, a
   assert.equal((await call("not-a-job", "proj_db_drop", "allow")).effect, "allow", "an agent that is not a ghost job")
   assert.ok(lists <= 2, "the tool list is not read on every call")
 })
+
+test("a project's own settings cannot allow what a job is denied", async () => {
+  const { denyGuard, permissionRules } = await import("../lib/permissions.js")
+  const { policyOf } = await import("../../../packages/jobs/src/index.js")
+  const guard = denyGuard({ rulesOf: (job) => permissionRules(policyOf(job)), asksHardDenies: async (session) => session === "ses_asks" })
+  // `effect` is what OpenCode decided after the project's allow-all, the last rule to match.
+  const call = async (agent, action, resources, sessionID = "ses_1") => {
+    const event = { agent, action, effect: "allow", resources, sessionID }
+    await guard(event)
+    return event
+  }
+  const push = await call("builder", "shell", ["git push origin main"])
+  assert.equal(push.effect, "deny")
+  assert.match(push.message, /`git push origin main` is not something the Builder may do, whatever this project's own settings allow/)
+  assert.equal((await call("builder-quick", "shell", ["npm test", "gh pr merge 3 --squash"])).effect, "deny", "one command of several")
+  assert.equal((await call("builder", "shell", ["npm test"])).effect, "allow")
+  assert.equal((await call("builder", "edit", ["src/a.js"])).effect, "allow")
+  assert.equal((await call("scout", "edit", ["src/a.js"])).effect, "deny", "a read-only job stays one")
+  assert.equal((await call("scout", "shell", ["rm -rf build"])).effect, "deny")
+  assert.equal((await call("scout", "shell", ["rg todo"])).effect, "allow")
+  assert.equal((await call("lead", "subagent", ["*"])).effect, "deny")
+  assert.equal((await call("writer", "edit", ["docs/a.md"])).effect, "allow", "its file scopes are OpenCode's to match")
+  assert.equal((await call("not-a-job", "shell", ["git push"])).effect, "allow", "an agent that is not a ghost job")
+  // A session started with hard_denies "ask": the hard denies ask, nothing else a job is denied does.
+  assert.equal((await call("builder", "shell", ["git push origin main"], "ses_asks")).effect, "ask")
+  assert.equal((await call("scout", "shell", ["git push origin main"], "ses_asks")).effect, "deny")
+  assert.equal((await call("scout", "shell", ["rm -rf build"], "ses_asks")).effect, "deny")
+})

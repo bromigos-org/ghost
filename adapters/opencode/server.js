@@ -36,7 +36,7 @@ import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../p
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { hubFor } from "./lib/hub.js"
 import { serverMap } from "./lib/servers.js"
-import { permissionRules, readOnlyGuard } from "./lib/permissions.js"
+import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
@@ -216,9 +216,17 @@ export async function setup(ctx) {
     }),
   )
 
-  // Read-only jobs never call an MCP tool you have not listed as read-only (lib/permissions.js).
-  if (typeof ctx.permission?.hook === "function")
+  // What a job is denied stays denied whatever a project's own settings allow, and read-only jobs never call an
+  // MCP tool you have not listed as read-only (lib/permissions.js).
+  if (typeof ctx.permission?.hook === "function") {
+    const asksHardDenies = async (sessionID) => {
+      const info = await ctx.session.get({ sessionID })
+      return (info?.data ?? info)?.metadata?.ghostShift?.hardDenies === "ask"
+    }
+    const rulesOf = (job) => permissionRules(policyOf(job, options.jobs ?? {}), { delegateTool: TOOL, mcp: options.mcpReadOnly ?? {} })
+    registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies })))
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
+  }
 
   registrations.push(
     await ctx.session.hook("prompt", async (event) => {
