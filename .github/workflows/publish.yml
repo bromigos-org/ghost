@@ -4,7 +4,7 @@ name: Publish to npm
 # can check the package was built here from that tag. It waits in the `npm` environment, whose reviewers
 # approve each release, and needs the NPM_TOKEN secret there. It runs only when the repository
 # variable NPM_PUBLISH is "true", so a tag makes a GitHub Release (release.yml) and nothing on npm
-# until then.
+# until then. It waits for the macOS job's pass on this commit, which release.yml sees to.
 
 on:
   push:
@@ -18,9 +18,10 @@ jobs:
     name: Publish ${{ github.ref_name }}
     if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 180
     environment: npm
     permissions:
+      checks: read
       contents: read
       id-token: write # npm provenance
     steps:
@@ -39,6 +40,12 @@ jobs:
         run: |
           version=$(node -p 'require("./package.json").version')
           [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG but package.json says $version"; exit 1; }
+      - name: Wait for the macOS pass on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: sh scripts/mac-runs.sh wait "$SHA"
       - name: Run the unit tests
         run: npm test
       - name: Publish with provenance

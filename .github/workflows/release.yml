@@ -3,6 +3,10 @@ name: Release
 # On a version tag (vX.Y.Z), packs the npm package and attaches it and its sha256 to a GitHub Release of
 # that tag, after the tests pass and the packed package installs and runs. install.sh installs from the
 # latest release while the package isn't on npm, and checks it against that sha256.
+#
+# Never without a Mac: the macOS job (mac.yml) must have passed on this very commit. When main's run already
+# passed on it, that counts; else it runs here first. With no macOS runner free, the release waits and the job is
+# asked for again (macos-retry.yml).
 
 on:
   push:
@@ -12,8 +16,40 @@ permissions:
   contents: read
 
 jobs:
+  before:
+    name: Has this commit passed on a Mac?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+    outputs:
+      passed: ${{ steps.look.outputs.passed }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for a pass
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          if sh scripts/mac-runs.sh passed "$SHA"; then passed=true; else passed=false; fi
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
+  mac:
+    name: macOS
+    needs: [before]
+    if: needs.before.outputs.passed != 'true'
+    uses: ./.github/workflows/mac.yml
+
   release:
     name: Release ${{ github.ref_name }}
+    needs: [before, mac]
+    if: ${{ !cancelled() && needs.before.result == 'success' && (needs.before.outputs.passed == 'true' || needs.mac.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

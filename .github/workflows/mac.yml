@@ -1,0 +1,58 @@
+name: On a Mac
+
+# The one macOS job: the unit tests on Node 22 and 24 and the installer in a clean home, one after the other on
+# one runner. GitHub gives a project few macOS runners at a time, so three jobs a run meant three places in that
+# queue. macos.yml calls this for main and for pull requests, release.yml before a release.
+#
+# Nothing here publishes: the installer step packs this commit into a local tarball and installs it in a
+# throwaway home. Each step runs even when one before it failed, so one run tells everything.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    # scripts/mac-runs.sh looks for this name.
+    name: Unit tests (Node 22, 24) and installer on macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Unit tests on Node 22
+        # Each test has 120 s (package.json); the step stops a hang that gets past that, with the log kept.
+        timeout-minutes: 5
+        run: npm test
+      - name: Set up Node 24
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Unit tests on Node 24
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: npm test
+      - name: Install this commit's package with install.sh in a clean home, then uninstall it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -eu
+          tarball="$PWD/$(npm pack --silent | tail -n 1)"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
+          grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
+          "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
+          grep -q '^@lead ' "$RUNNER_TEMP/doctor.log"
+          ls "$HOME/.local/share/ghost-shift/hosts/"
+          sh install.sh --uninstall
+          test ! -e "$HOME/.local/bin/ghost"

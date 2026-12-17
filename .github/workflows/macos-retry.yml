@@ -1,0 +1,49 @@
+name: macOS runner
+
+# When a macOS job got no runner (mac.yml; macos.yml and release.yml call it), asks for one again, and says so on
+# the commit as the status "macOS runner": pending while it is asked for again, success once the job has run and
+# passed, failure once it has run and failed, error after the last try. A job that did run is never run again
+# here: a real failure stays one.
+#
+# It runs from main with a token that may run a workflow again and write a status, and checks out main only,
+# never the pull request's code.
+
+on:
+  workflow_run:
+    workflows: [macOS, Release]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: macos-retry-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    name: Ask again when there was no runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # run the job again
+      contents: read
+      issues: write # "macOS CI is red", when main got no runner at all
+      pull-requests: read # whether the commit is still its pull request's newest
+      statuses: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Ask again, or say how it went
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: sh scripts/mac-runs.sh retry
