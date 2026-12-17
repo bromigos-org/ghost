@@ -78,7 +78,9 @@
 //
 // Isolation: ghost keeps its own OpenCode settings and session database under $XDG_DATA_HOME/ghost-shift,
 // so it never changes the settings of an OpenCode you already have. Every other folder of your config
-// directory is linked into ghost's, so git, gh and other tools that read it work as usual.
+// directory is linked into ghost's, so git, gh and other tools that read it work as usual. Each ghost
+// gets its settings in a file of their own (settings/<digest>.json, named by what is in it), so starting a
+// ghost with other settings never changes a ghost that is already running.
 //
 // Your other tools' sessions: while ghost runs (the TUI or `ghost serve`), the process holding the control
 // socket watches Claude Code's and Codex's session folders (CLAUDE_CONFIG_DIR, CODEX_HOME honoured) and
@@ -119,6 +121,7 @@
 // names a binary), ghost runs that OpenCode instead of fetching one into the user's home.
 
 import { spawn, spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -499,6 +502,15 @@ function sessionsFound() {
   }
 }
 
+// The config folder OpenCode runs with, and this ghost's own settings file (OPENCODE_CONFIG).
+//
+// OpenCode watches its settings files and reloads a running session when one changes. So the settings are
+// never written to one shared file: two ghosts started with different settings (another ghost.json, other
+// servers up, a gateway that lists other models) would each rewrite it, and a running session would lose
+// its models mid-turn ("Model unavailable"). Each set of settings is its own file, named by its digest and
+// written once, so a file a ghost runs with never changes. The shared opencode.json stays empty, so an
+// older ghost's settings left in it cannot mix into a session. The files are small and only a change of
+// settings adds one; none is removed, since a running ghost may still read it.
 function prepareConfigHome(lists) {
   const own = path.join(ROOT, "config")
   fs.mkdirSync(path.join(own, "opencode"), { recursive: true })
@@ -509,8 +521,25 @@ function prepareConfigHome(lists) {
       if (!fs.existsSync(link)) fs.symlinkSync(path.join(configHome, name), link)
     }
   }
-  fs.writeFileSync(path.join(own, "opencode", "opencode.json"), `${JSON.stringify(settings({ ...(lists ?? {}), context: contextAdds(process.cwd()) }), null, 2)}\n`)
-  return own
+  writeOnce(path.join(own, "opencode", "opencode.json"), "{}\n", { replace: true })
+  const text = `${JSON.stringify(settings({ ...(lists ?? {}), context: contextAdds(process.cwd()) }), null, 2)}\n`
+  const file = path.join(ROOT, "settings", `${crypto.createHash("sha256").update(text).digest("hex").slice(0, 16)}.json`)
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  writeOnce(file, text)
+  return { home: own, file }
+}
+
+// Write `text` to `file` unless it already holds exactly that (`replace`: whatever it holds), through a
+// temporary file, so a reader never sees half of it and an unchanged file is never touched.
+function writeOnce(file, text, { replace = false } = {}) {
+  let now = null
+  try {
+    now = fs.readFileSync(file, "utf8")
+  } catch {}
+  if (now === text || (now !== null && !replace)) return
+  const temp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(temp, text, { mode: 0o600 })
+  fs.renameSync(temp, file)
 }
 
 async function main(argv) {
@@ -782,7 +811,8 @@ async function runHost(argv, { session = true } = {}) {
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath }
+  const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null })
+  const env = { ...process.env, XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"

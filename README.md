@@ -192,7 +192,7 @@ ghost is a layer on OpenCode, not a fork: everything OpenCode does, ghost does. 
 | 🌀 **Loops** | Redirect, then a stronger model, then a pause for you |
 | ✅ **Claims** | "Tests pass" checked against the checks really run |
 | 🚚 **Other tools** | Sessions move to and from Claude Code and Codex |
-| 🧳 **Your settings** | Kept apart: an OpenCode you already use keeps its own |
+| 🧳 **Your settings** | Kept apart: an OpenCode you already use keeps its own, and each running ghost keeps its own |
 
 Honest limits: Windows isn't supported yet, and rungs marked `CC:` are skipped unless you connect your own Claude
 Code ([docs/claude-code.md](docs/claude-code.md)).
@@ -257,6 +257,8 @@ folders (`~/.local/share/ghost-shift` and `~/.local/state/ghost-shift`).
 <summary><b>I already use OpenCode. Will ghost change it?</b></summary>
 
 No. ghost keeps its own OpenCode build, settings and session database. Your OpenCode keeps its own.
+Two ghosts at once don't change each other either: each runs with its own settings file, which never
+changes while it runs, so starting a ghost with other settings never touches a running session.
 </details>
 
 <details>
