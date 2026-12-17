@@ -11,7 +11,7 @@
 // it escalates.
 
 import { createGuard, guardMessage } from "../../../packages/guard/src/index.js"
-import { getJob, isLab, parseRung, qualify, resolve } from "../../../packages/jobs/src/index.js"
+import { getJob, isLab, parseRung, pickId, resolve } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 
 export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {} }) {
@@ -39,7 +39,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
         .map((rung) => [rung, "not stronger"]),
     )
     const pick = resolve(action.job, { lane: action.lane ?? undefined, available: available(), engines: engines(), chains: fallover?.settings?.chains ?? {}, models, servers: servers.names, exclude })
-    return pick.unavailable ? null : qualify(pick.server, pick.model)
+    return pick.unavailable ? null : pickId(pick)
   }
 
   async function act(session, action) {

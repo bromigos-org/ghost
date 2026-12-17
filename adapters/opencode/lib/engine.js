@@ -10,7 +10,7 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
-import { agentId, chainFor, policyOf } from "../../../packages/jobs/src/index.js"
+import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
 
@@ -24,7 +24,7 @@ export function unavailableText({ job, lane, jobName, model = null, down = false
   const roles = [...new Set(chainFor(job, lane ? { lane } : {}).filter((rung) => !rung.startsWith("CC:")))]
   const engines = chainFor(job, lane ? { lane } : {}).filter((rung) => rung.startsWith("CC:"))
   return [
-    `${name} has no live agent on this machine: none of its chain's roles (${roles.join(", ") || "none"}) maps to a model this ghost can reach${engines.length ? `, and the Claude Code rungs (${engines.join(", ")}) need the claude-code engine` : ""}.`,
+    `${name} has no live agent on this machine: none of its chain's roles (${roles.join(", ") || "none"}) maps to a model this ghost can reach${engines.length ? `, and the Claude Code rungs (${engines.join(", ")}) need your own Claude Code, signed in and connected (ghost.json "claude": true)` : ""}.`,
     model ? `Naming a model (${model}) does not start a job without one.` : null,
     `Map one of those roles to a model in ghost.json "models", e.g. { "models": { "${roles[0] ?? "local"}": "<model id>" } }; ghost doctor --models shows what each job runs on.`,
   ]
@@ -68,7 +68,7 @@ export function createOpenCodeEngine({ hub }) {
       const permissions = rules.length ? rules : undefined
       const created = await ctx().session.create({
         agent: key,
-        model: model ? (hub.servers?.on ? hub.servers.refOf(model) : { providerID: hub.provider, id: model }) : (hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }),
+        model: model ? (hub.servers ? hub.servers.refOf(model) : { providerID: hub.provider, id: model }) : (hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }),
         title: (title ?? `${jobName}: ${text}`).slice(0, 80),
         location: { directory: folder },
         ...(permissions ? { permissions } : {}),
@@ -80,7 +80,7 @@ export function createOpenCodeEngine({ hub }) {
       const guarding = hub.guard ? (guard ? hub.guard.setMode(session, guard) : hub.guard.guard.settings.mode) : "off"
       translator.expectMessage(session, text, "remote")
       await ctx().session.prompt({ sessionID: session, text })
-      return { session, job, model: model ?? row.model, mode, hard_denies: asks.length ? "ask" : "deny", guard: guarding }
+      return { session, job, model: model ?? pickId(row), mode, hard_denies: asks.length ? "ask" : "deny", guard: guarding }
     },
 
     // What a session of ghost's own that stands for a mirrored Claude Code or Codex one runs as: the Lead,

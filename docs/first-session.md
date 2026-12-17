@@ -62,7 +62,7 @@ child engines: none on this host (CC: rungs are skipped)
 
 JOB             LIVE MODEL           VIA      STRICT  CHAIN
 @lead           chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local
-@planner        copilot-claude-deep  gateway  yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
+@planner        copilot-claude-deep  gateway  yes     CC:opus-5.5 > copilot-claude-deep
 @plan-reviewer  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
 @architect      chatgpt-deep         gateway  yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
 ...
@@ -71,8 +71,8 @@ JOB             LIVE MODEL           VIA      STRICT  CHAIN
 Every job has a chain, tried left to right. The chains name roles, not models: `local` and
 `local-coder` are your own models, `chatgpt-main`, `chatgpt-deep` and the other `chatgpt-` roles spend a
 ChatGPT plan, and the `copilot-` roles a Copilot plan. In step 3 you say which of your models plays each
-role. `CC:` rungs will run on Claude Code with your own Claude sign-in; that engine is not built yet, so
-they are skipped.
+role. `CC:` rungs run on your own signed-in Claude Code once you connect it ([claude-code.md](claude-code.md));
+until then they are skipped.
 
 ## 3. Connect a model
 
@@ -121,7 +121,7 @@ child engines: none on this host (CC: rungs are skipped)
 
 JOB             LIVE MODEL         VIA      STRICT  CHAIN
 @lead           qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)
-@planner        unavailable        -        yes     CC:opus-5.5 > CC:fable-5.2 > copilot-claude-deep
+@planner        unavailable        -        yes     CC:opus-5.5 > copilot-claude-deep
 @plan-reviewer  unavailable        -        yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
 @architect      unavailable        -        yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
 @scout          qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small
@@ -150,8 +150,8 @@ kept, for one shell.
 
 **A ChatGPT or Copilot plan.** *Not yet walked for this page.* ghost reaches a plan the same way: through
 a gateway that signs in to it (LiteLLM has sign-in providers for both), with the `chatgpt-` or `copilot-`
-roles mapped to the models it serves. Claude plans will come through the `CC:` rungs on your own Claude
-Code sign-in, never through a gateway; until that engine ships they are skipped.
+roles mapped to the models it serves. A Claude plan is used through the `CC:` rungs on your own
+signed-in Claude Code, never through a gateway ([claude-code.md](claude-code.md)).
 
 ### Two computers, no gateway
 

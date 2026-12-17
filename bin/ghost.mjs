@@ -87,6 +87,12 @@
 // company map; its key is kept like the gateway's, never in ghost.json (GHOST_TICKETS_KEY overrides it).
 // Which company and project: from the folder's git remote and the map, else asked once per folder.
 //
+// Your Claude plan (optional, off by default): with ghost.json "claude": true, the CC: rungs of the jobs' chains run
+// on the `claude` program you installed and signed in to yourself, unmodified. ghost never sees its sign-in;
+// only that sign-in is used (nothing from the environment or a settings file), and Opus 5.5 is the largest model it
+// runs; `claude auth status` says whether it is signed in ({ "command": "claude" } is the long form;
+// packages/claude, docs/claude-code.md).
+//
 // Your context: OpenCode reads AGENTS.md and the .agents and .claude skill folders by itself; ghost adds, by
 // absolute path in the settings it writes, your own instructions file (OpenCode's, Codex's, Claude Code's,
 // Copilot's or Gemini CLI's), the name CLAUDE.md (looked for like AGENTS.md), and the skill folders of
@@ -122,6 +128,8 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
+import { claudeConfig, claudeStatus, validateClaude } from "../packages/claude/src/index.js"
+import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
@@ -238,6 +246,8 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  const claudeProblems = validateClaude(config.claude)
+  if (claudeProblems.length) throw new Error(`${file}: ${claudeProblems.join("; ")}`)
   const jobProblems = validateJobOverrides(config.jobs)
   if (jobProblems.length) throw new Error(`${file}: ${jobProblems.join("; ")}`)
   const monitor = config.monitor ?? {}
@@ -254,21 +264,27 @@ export function userConfig(file = userConfigPath()) {
 // The OpenCode settings. `live`: the model ids the gateway serves, when it was checked; then the provider
 // lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
 // each server's list by name (null: it did not answer; missing: not asked).
-export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null } = {}) {
-  if (serverNames(user).length) return withContext(serverSettings({ gateway, user, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
+export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null, claude = null } = {}) {
+  if (serverNames(user).length) return withContext(serverSettings({ gateway, user, claude, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const available = live ? new Set(live) : null
   const wanted = [...new Set(resolveAll({ models, chains }).flatMap((row) => row.chain).filter((rung) => !rung.startsWith("CC:")).map((rung) => parseRung(rung, models).model))]
   const routes = wanted.filter((id) => served(id, available))
-  const config = baseSettings(user, { models, ...(live ? { available: routes } : {}) })
-  if (gateway) {
-    const lead = resolve("lead", { available: new Set(routes), models, chains })
-    if (!lead.unavailable) config.model = `lab/${lead.model}`
-    config.providers = { lab: openCodeProvider(DEFAULT_SERVER, gateway, routes) }
+  const config = baseSettings(user, { models, ...(live ? { available: routes } : !gateway && claude?.ready ? { available: [] } : {}), ...claudeOptions(claude) })
+  if (gateway || claude?.ready) {
+    const lead = resolve("lead", { available: new Set(gateway ? routes : []), models, chains, engines: enginesOf(claude) })
+    if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `lab/${lead.model}`
+    config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, routes) } : {}), ...claudeProvider(claude, chains) }
   }
   return withContext(config, context)
 }
+
+// Your own Claude Code (ghost.json "claude", packages/claude), asked whether it is signed in: null when it is
+// not connected.
+const claudeNow = async (user = userConfig()) => (claudeConfig(user) ? claudeStatus(claudeConfig(user)) : null)
+const enginesOf = (claude) => new Set(claude?.ready ? ["claude-code"] : [])
+const claudeOptions = (claude) => (claude?.ready ? { engines: ["claude-code"], claude: { file: claude.file, node: process.execPath } } : {})
 
 // The instruction files and skill folders ghost adds (packages/context): OpenCode's `instructions` and
 // `skills`. Your own are absolute paths; a project's are names each session looks for in its own folder.
@@ -314,7 +330,7 @@ function baseSettings(user, extra) {
 // the models its roles and chains ask it for: only those it serves when it answered, all of them when it was
 // not asked or did not answer, so a session can move back to it once it does. The plugin is told which
 // provider each server is, the models as "server/model", and which servers did not answer.
-function serverSettings({ gateway, user, lives }) {
+function serverSettings({ gateway, user, lives, claude = null }) {
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const names = serverNames(user)
@@ -338,14 +354,16 @@ function serverSettings({ gateway, user, lives }) {
     providers[providerId(server)] = openCodeProvider(server, urls[server], routes)
     available.push(...routes.map((id) => qualify(server, id)))
   }
+  Object.assign(providers, claudeProvider(claude, chains))
   const config = baseSettings(user, {
     models,
     available,
     servers: pluginServers({ gatewayUrl: urls[DEFAULT_SERVER], servers: names.map((name) => ({ name, url: urls[name] })) }),
     ...(down.length ? { serversDown: down } : {}),
+    ...claudeOptions(claude),
   })
-  const lead = resolve("lead", { available: new Set(available), models, chains, servers: names, down: new Set(down) })
-  if (!lead.unavailable) config.model = `${providerId(lead.server)}/${lead.model}`
+  const lead = resolve("lead", { available: new Set(available), models, chains, servers: names, down: new Set(down), engines: enginesOf(claude) })
+  if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `${providerId(lead.server)}/${lead.model}`
   if (Object.keys(providers).length) config.providers = providers
   return config
 }
@@ -478,18 +496,19 @@ async function main(argv) {
     const user = userConfig()
     const named = serverNames(user).length
     const { gateway: gatewayState, named: servers } = named ? await allLives() : { gateway: await gatewayModels(), named: null }
-    const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, engines: new Set(), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
+    const claude = await claudeNow(user)
+    const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
     console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report))
     return 0
   }
   if (command === "config") {
     if (serverNames(userConfig()).length) {
       const { lives } = await allLives()
-      console.log(JSON.stringify(settings({ lives, context: contextAdds(process.cwd()) }), null, 2))
+      console.log(JSON.stringify(settings({ lives, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
       return 0
     }
     const live = await gatewayModels()
-    console.log(JSON.stringify(settings({ live: live.models, context: contextAdds(process.cwd()) }), null, 2))
+    console.log(JSON.stringify(settings({ live: live.models, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
     return 0
   }
   if (command === "host") {
@@ -656,7 +675,7 @@ async function runHost(argv, { session = true } = {}) {
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? { lives: (await allLives()).lives } : { live: gatewayUrl() ? (await gatewayModels()).models : null }
-  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome(lists), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary }
+  const env = { ...process.env, XDG_CONFIG_HOME: prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }), OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary }
   const { key, keyFrom, ca } = gateway()
   if (key) env.GHOST_GATEWAY_KEY = key
   else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"

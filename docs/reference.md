@@ -49,9 +49,10 @@ no map. ghost asks the gateway which models it serves when it starts and offers 
 name with no tag counts when Ollama lists its `:latest`. The same file may set the plugin's `fallover`
 and `guard` options. `ghost doctor --models` shows each job's chain with your model next to each role.
 
-A rung written `CC:<model>` runs as a child of the unmodified Claude Code program on the user's own
-Claude sign-in (Claude plans are never called through a gateway). That engine is not built yet; until
-then `doctor` shows those rungs as skipped and the job runs on its next rung. A **strict** job stops with
+A rung written `CC:<model>` runs on your own, unmodified Claude Code program, signed in to your own Claude
+plan (never through a gateway), once ghost.json has `"claude": true` ([claude-code.md](claude-code.md)).
+Until then, or while it is signed out, those rungs are skipped and the job runs on its next one; `doctor`
+says which. A **strict** job stops with
 "unavailable" at the end of its chain instead of dropping to a weaker model.
 
 **Several servers, no gateway.** ghost talks to the gateway `ghost setup --gateway` keeps, and to as many
@@ -460,6 +461,7 @@ packages/control     the control socket: protocol, same-user Unix socket, permis
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code and Codex sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
+packages/claude      your own Claude Code program: found, asked if it is signed in, run with ghost's tools  (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts
 opencode-layer       reliability behaviours for unattended runs on open models (its own README)

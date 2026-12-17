@@ -1,7 +1,7 @@
 // From a job's chain to the model it runs on now. Host-neutral: the caller says which gateway routes
 // answer and which engines exist; nothing here talks to a network.
 
-import { chainFor, getJob, JOBS, LAB_CODING, LAB_SHORT } from "./registry.js"
+import { chainFor, claudeModel, getJob, JOBS, LAB_CODING, LAB_SHORT } from "./registry.js"
 
 // The server a rung runs on when it names none: the gateway `ghost setup` keeps (OpenCode provider "lab").
 export const DEFAULT_SERVER = "gateway"
@@ -20,6 +20,9 @@ export function splitServer(id, servers = []) {
 
 // The one name for a model on a server: the bare id on the default server, "server/id" on any other.
 export const qualify = (server, model) => (!server || server === DEFAULT_SERVER ? model : `${server}/${model}`)
+
+// The one name for a resolved pick: its model on its server, or the rung itself ("CC:opus-5.5") on a child engine.
+export const pickId = (pick) => (pick.engine === "claude-code" ? `CC:${pick.model}` : qualify(pick.server, pick.model))
 
 // "CC:opus-5.5" -> a Claude Code child; anything else -> a model on an OpenAI-compatible server: the id the
 // `models` map gives the role, or the role's own name when the map has none, on the server its
@@ -94,6 +97,9 @@ export function resolve(jobId, { lane, writerFamily, available = null, engines =
         skipped.push({ rung, why: parsed.server === DEFAULT_SERVER ? "route not served by the gateway" : `not served by ${parsed.server}` })
         continue
       }
+    } else if (!claudeModel(parsed.model)) {
+      skipped.push({ rung, why: "not a model ghost runs on Claude Code: Opus 5.5 and smaller, by version, such as CC:opus-5.5" })
+      continue
     } else if (!engines.has(parsed.engine)) {
       skipped.push({ rung, why: `${parsed.engine} child jobs are not available on this host` })
       continue

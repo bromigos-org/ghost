@@ -424,3 +424,34 @@ describe("ghost tickets over HTTPS with the lab's own CA", () => {
     assert.equal(JSON.parse(fs.readFileSync(path.join(config, "ghost.json"), "utf8")).tickets.url, url)
   })
 })
+
+describe("your own Claude Code (ghost.json \"claude\")", () => {
+  const FAKE = path.join(ROOT, "packages", "claude", "test", "fake-claude.mjs")
+  const home = (claude, more = {}) => {
+    const c = clean()
+    fs.mkdirSync(c.config, { recursive: true })
+    fs.writeFileSync(path.join(c.config, "ghost.json"), JSON.stringify({ gateway: { url, key: "none" }, ...(claude === undefined ? {} : { claude }) }))
+    return { ...c, env: { ...c.env, PATH: path.dirname(process.execPath), GHOST_GATEWAY_KEY: KEY, ...more } }
+  }
+  const config = async (c) => JSON.parse((await run(["config"], c.env)).stdout)
+
+  it("is off until it is connected, and then gives OpenCode the CC: rungs' models, with no key and no URL", async () => {
+    const off = await config(home())
+    assert.equal(off.providers["claude-code"], undefined)
+    assert.equal(off.plugins[0].options.engines, undefined)
+    const on = await config(home({ command: FAKE }))
+    assert.ok("opus-5.5" in on.providers["claude-code"].models)
+    assert.equal(on.providers["claude-code"].settings, undefined)
+    assert.deepEqual([on.plugins[0].options.engines, on.plugins[0].options.claude], [["claude-code"], { file: FAKE, node: process.execPath }])
+  })
+
+  it("stays off while it is signed out, and the doctor says why", async () => {
+    const c = home({ command: FAKE }, { FAKE_CLAUDE_AUTH: "none" })
+    assert.equal((await config(c)).providers["claude-code"], undefined)
+    assert.match((await run(["doctor", "--models"], c.env)).stdout, /Claude Code: off \(Claude Code is not signed in: run claude and sign in there/)
+    const ready = (await run(["doctor", "--models"], home({ command: FAKE }).env)).stdout
+    assert.match(ready, /Claude Code: 2\.1\.350, signed in/)
+    assert.match(ready, /@planner +opus-5\.5 /)
+    assert.match((await run(["config"], home("yes").env)).stderr, /"claude" is true, false or/)
+  })
+})

@@ -85,6 +85,19 @@ export const FILE_SCOPES = {
 
 const job = (id, name, fields) => ({ id, name, character: null, strict: false, firstPass: null, ...fields })
 
+// The largest model ghost runs on anyone's own Claude Code: Opus, up to this version. Sonnet and Haiku are smaller.
+const OPUS_MAX = [5, 5]
+
+// Claude Code's own name for a CC: rung's model ("opus-5.5" -> "claude-opus-5-5"), or null for one ghost never runs
+// there: any other family, a newer Opus, and a name with no version ("opus", "best", "default"), which Claude
+// Code could turn into any model.
+export function claudeModel(model) {
+  const [, family, major, minor, date] = /^(?:claude-)?(opus|sonnet|haiku)-(\d{1,2})(?:[.-](\d{1,2}))?(-\d{8})?$/.exec(model ?? "") ?? []
+  if (!family) return null
+  if (family === "opus" && (Number(major) > OPUS_MAX[0] || (Number(major) === OPUS_MAX[0] && Number(minor ?? 0) > OPUS_MAX[1]))) return null
+  return `claude-${family}-${major}${minor === undefined ? "" : `-${minor}`}${date ?? ""}`
+}
+
 // The Builder has three lanes; `@builder` means the standard lane.
 export const BUILDER_LANES = {
   quick: [LAB_CODING, LAB_SHORT, "chatgpt-small", "copilot-gpt-main"],
@@ -102,7 +115,7 @@ export const JOBS = [
   }),
   job("planner", "Planner", {
     purpose: "Turns heavy work into a contract: who is affected, what is true now, what must become true, and an exact check for each row.",
-    chain: ["CC:opus-5.5", "CC:fable-5.2", "copilot-claude-deep"],
+    chain: ["CC:opus-5.5", "copilot-claude-deep"],
     strict: true,
     policy: "plans",
     when: "Heavy tickets and size-check splits; quick tickets skip planning.",
@@ -333,6 +346,7 @@ export function validateRegistry(jobs = JOBS) {
     for (const chain of chains) {
       for (const rung of chain ?? []) {
         if (typeof rung !== "string" || !rung.trim()) problems.push(`${entry.id}: blank rung`)
+        else if (rung.startsWith("CC:") && !claudeModel(rung.slice(3))) problems.push(`${entry.id}: ${rung} is not a model ghost runs on Claude Code`)
         else if (!rung.startsWith("CC:") && !ROLES.includes(rung)) problems.push(`${entry.id}: ${rung} is not a role name`)
       }
       // A strict job never ends on the lab model: it stops "unavailable" instead.

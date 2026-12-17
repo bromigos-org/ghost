@@ -31,6 +31,9 @@
 //  10. Claude Code and Codex sessions in the sandbox home are found with no import step (sessions.list, and
 //      OpenCode's own session list, which the TUI's /sessions shows); writing in one continues it from its
 //      brief and history; a turn added later shows up live.
+//  11. your own Claude Code program (a stand-in, packages/claude/test/fake-claude.mjs) as a job's model: its tool
+//      calls run in OpenCode under the job's rules, its next turn goes to the same program, and after its plan's
+//      usage limit the session carries on on the next model of the chain, then goes back.
 //   9. two servers: a second fake model is a named server ("desk", its own OpenCode provider); the Analyst
 //      runs there; when the desk stops answering mid-session, the session's next turn runs on the gateway
 //      with no human step (`model.switched`, reason server_down), and when the desk answers again a health
@@ -54,6 +57,7 @@ import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhos
 import { codexFixture, GH_TOKEN, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
 import { mirrorSessionId } from "../packages/transfer/src/index.js"
 import { readEvents } from "../packages/session/src/index.js"
+import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { CACHE, HARNESS, installHost } from "./host.mjs"
 
 // The fake gateway serves Ollama-style ids ("chatgpt-main:latest"), and the plugin's `models` map says
@@ -63,6 +67,8 @@ const MODELS = [...new Set(resolveAll({ models: MODEL_MAP }).flatMap((row) => ro
 // The second server: the Analyst's first rung is the desk's own model, then the gateway's "local".
 const DESK_MODEL = "desk-analyst:latest"
 const SERVER_CHAINS = { analyst: [`desk/${DESK_MODEL}`, "local"] }
+// A stand-in for your own Claude Code program: the CC: rungs run on it (11).
+const FAKE_CLAUDE = path.join(HARNESS, "packages", "claude", "test", "fake-claude.mjs")
 const ROUTES = new Set([...MODELS, `desk/${DESK_MODEL}`])
 
 const freePort = () =>
@@ -134,8 +140,10 @@ export async function runContract(channel = "pin", { keep = false, log = console
       { action: "provider.use", resource: "*", effect: "deny" },
       { action: "provider.use", resource: "lab", effect: "allow" },
       { action: "provider.use", resource: "ghost-desk", effect: "allow" },
+      { action: "provider.use", resource: "claude-code", effect: "allow" },
     ],
     providers: {
+      ...claudeProvider({ ready: true }),
       "ghost-desk": {
         name: "contract fake desk",
         settings: { baseURL: desk.server.url, apiKey: "contract" },
@@ -171,6 +179,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
           mcpReadOnly: { probe: ["search"] },
           company: "contract",
           mirror: { intervalMs: 2000 },
+          engines: ["claude-code"],
+          claude: { file: FAKE_CLAUDE, node: process.execPath },
           servers: { gateway: { provider: "lab", url: model.url, keyEnv: "GHOST_GATEWAY_KEY" }, desk: { provider: "ghost-desk", url: desk.server.url, keyEnv: "GHOST_SERVER_DESK_KEY" } },
         },
       },
@@ -217,7 +227,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
   try {
     // 1. Agents.
-    const expected = resolveAll({ available: ROUTES, models: MODEL_MAP, chains: SERVER_CHAINS, servers: ["desk"] }).filter((row) => !row.unavailable)
+    const expected = resolveAll({ available: ROUTES, models: MODEL_MAP, chains: SERVER_CHAINS, servers: ["desk"], engines: new Set(["claude-code"]) }).filter((row) => !row.unavailable)
     const agents = await until("the harness's agents", async () => {
       const list = (await api("GET", "/api/agent")).data
       return list.some((agent) => agent.id === "lead") ? list : null
@@ -227,7 +237,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     check("every available job and lane is an agent", missing.length === 0, missing.length ? `missing: ${missing.join(", ")}` : `${expected.length} agents`)
     const wrongModel = expected.filter((row) => {
       const agent = byId.get(agentId(row.job, row.lane))
-      return agent && (agent.model?.id !== row.model || agent.model?.providerID !== (row.server === "desk" ? "ghost-desk" : "lab"))
+      return agent && (agent.model?.id !== row.model || agent.model?.providerID !== (row.engine === "claude-code" ? "claude-code" : row.server === "desk" ? "ghost-desk" : "lab"))
     })
     check("each agent runs on its job's live model", wrongModel.length === 0, wrongModel.map((row) => row.job).join(", "))
     check(
@@ -296,6 +306,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 9. Two servers: the desk goes down mid-session and comes back.
     await serverDownChecks({ check, api, model, desk, eventsDir, messagesText })
+
+    // 11. A job on your own Claude Code program.
+    await claudeChecks({ check, api, eventsDir, project })
 
     // 7. When a plan runs out (last: a plan that is out changes every later pick until it resets).
     await falloverChecks({ check, api, model, eventsDir, messagesText })
@@ -419,6 +432,44 @@ async function guardChecks({ check, project, runtime }) {
   const verdicts = claim.all.filter((e) => e.type === "claim.checked").map((e) => e.data.verdict)
   const ran = claim.all.some((e) => e.type === "check.finished" && e.data.kind === "test" && e.data.ok)
   check("a claim that the tests pass with no test run is caught, the tests run, and the claim is then confirmed", claim.finished && ran && verdicts.join(",") === "unproven,confirmed", verdicts.join(","))
+}
+
+async function claudeChecks({ check, api, eventsDir, project }) {
+  const events = (session) => {
+    const file = path.join(eventsDir, `${session}.jsonl`)
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []
+  }
+  const session = await api("POST", "/api/session", { agent: "builder-deep", title: "contract: Claude Code" })
+  const id = session.data?.id ?? session.id
+  const say = (steps) => api("POST", `/api/session/${id}/prompt`, { text: `FAKE:${JSON.stringify(steps)}` })
+  const said = (pattern) => until(`Claude Code's ${pattern}`, async () => events(id).some((e) => e.type === "message.assistant" && pattern.test(e.data.text)), { timeout: 45_000 }).catch(() => false)
+  await say([{ call: [{ name: "shell", input: { command: "echo from-$((40+2))" } }, { name: "shell", input: { command: "git push origin main" } }] }, { text: "FIRST-TURN [$1]" }])
+  // A build whose shell is a Code Mode tool puts a line of its own before the output.
+  const first = await said(/^FIRST-TURN \[[^]*from-42/)
+  const tools = events(id).filter((e) => e.type === "tool.finished").map((e) => e.data)
+  check("Claude Code's tool calls run in OpenCode and their results go back to it", first && tools.some((tool) => tool.ok), first ? "" : "no answer from the Claude Code stand-in")
+  check("a hard deny (git push) holds for a job on Claude Code, whatever the project allows", tools.some((tool) => !tool.ok && /not something the Builder may do/.test(tool.error ?? "")), tools.map((tool) => tool.error ?? "ran").join(", "))
+  // A read-only job on the same program, asked to write in a project that allows everything.
+  const reader = await api("POST", "/api/session", { agent: "risk-reviewer", title: "contract: read-only on Claude Code" })
+  const readerID = reader.data?.id ?? reader.id
+  const target = path.join(project, "never.txt")
+  const writes = [{ name: "write", input: { path: target, filePath: target, content: "no" } }, { name: "shell", input: { command: `touch ${target}` } }, { name: "shell", input: { command: "cat fixture.txt" } }]
+  await api("POST", `/api/session/${readerID}/prompt`, { text: `FAKE:${JSON.stringify([{ call: writes }, { text: "READER [$1] [$2] [$3]" }])}` })
+  const answered = await until("the read-only job's answer", async () => events(readerID).find((e) => e.type === "message.assistant" && e.data.text.startsWith("READER")), { timeout: 45_000 }).catch(() => null)
+  const refused = events(readerID).filter((e) => e.type === "tool.finished" && !e.data.ok).map((e) => e.data.error ?? "")
+  check(
+    "a read-only job on Claude Code cannot write, and can still read",
+    refused.length === 2 && refused.every((error) => /not something the Risk Reviewer may do/.test(error)) && !fs.existsSync(target) && /contract fixture marker/.test(answered?.data.text ?? ""),
+    refused.join(" | ").slice(0, 300) || "nothing was refused",
+  )
+  const resetsAt = Math.ceil(Date.now() / 1000) + 12
+  await say([{ text: "SECOND-TURN" }, { limit: resetsAt }])
+  const switched = await until("the switch after the Claude plan's limit", async () => events(id).find((e) => e.type === "model.switched" && e.data.reason === "plan_limit"), { timeout: 30_000 }).catch(() => null)
+  check("after the Claude plan's usage limit the session moves to the next model of its chain", switched?.data.from === "CC:opus-5.5" && switched.data.plan === "claude" && switched.data.to === MODEL_MAP["chatgpt-deep"], switched ? `${switched.data.from} -> ${switched.data.to}` : "no model.switched")
+  const back = await until("the Claude plan's reset", async () => events(id).find((e) => e.type === "model.switched" && e.data.reason === "plan_reset"), { timeout: 30_000 }).catch(() => null)
+  await until("the session to be idle", async () => events(id).at(-1)?.data.state === "idle", { timeout: 30_000 }).catch(() => null)
+  await say([{ text: "BACK-ON-CLAUDE" }])
+  check("when it resets the session goes back, and its next turn runs there", back?.data.to === "CC:opus-5.5" && Boolean(await said(/^BACK-ON-CLAUDE$/)), back ? `back to ${back.data.to}` : "no plan_reset")
 }
 
 async function falloverChecks({ check, api, model, eventsDir, messagesText }) {

@@ -13,11 +13,12 @@
 // "servers"), reason server_down when its server did not answer, and server_up when a health probe of that
 // server (every `probeMs`) sees it answer again and the session moves back.
 
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, pausedNote, qualify, resolve } from "../../../packages/jobs/src/index.js"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, pausedNote, pickId, resolve } from "../../../packages/jobs/src/index.js"
 import { probeServer, serverMap } from "./servers.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
 export const CONTINUE_TEXT = "Your previous model hit its plan limit, so this session moved to another model. Carry on from where you stopped."
+export const SIGNED_OUT_TEXT = "Your previous model's program is signed out, so this session moved to another model. Carry on from where you stopped."
 export const DOWN_TEXT = "Your previous model's server stopped answering, so this session moved to a model on another server. Carry on from where you stopped."
 const MAX_TIMER = 2 ** 31 - 1
 
@@ -33,7 +34,8 @@ export function clockTime(iso, timeZone, now = Date.now()) {
 
 // options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone, probeMs,
 // downAfterRetries }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
-// (server) => Promise<boolean>, by default its /models; `onServers`: called when a server goes down or up.
+// (server) => Promise<boolean>, by default its /models; `modelError`: (session) => the last error of a model
+// ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up.
 export function createFallover({
   ctx,
   provider,
@@ -49,6 +51,7 @@ export function createFallover({
   down = [],
   probe = null,
   onServers = null,
+  modelError = null,
 }) {
   const settings = { ...DEFAULTS, ...options }
   const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
@@ -67,13 +70,14 @@ export function createFallover({
     resolve(job, { lane, available: available(), engines: engines(), chains: settings.chains ?? {}, models, servers: servers.names, ...(exclude ? { exclude } : {}) })
   const chainFor = (job, lane) => route(job, lane).chain
   const pick = (job, lane) => route(job, lane, book.excluded(chainFor(job, lane), now()))
-  const idOf = (row) => qualify(row.server, row.model)
+  const idOf = (row) => pickId(row)
   const isHeld = (id) => book.isOut(book.planOf(id), now()) || book.isDown(book.serverOf(id))
 
   // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
   function reasonOf(data, retrying) {
     const error = data.error ?? {}
-    const reported = { kind: error.type, status: error.status, message: error.message, body: error.response?.body, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+    const own = modelError?.(data.sessionID)
+    const reported = { kind: error.type, status: error.status ?? own?.statusCode, message: error.message, body: error.response?.body ?? own?.responseBody, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
     const limit = limitFrom(reported, { now: now(), minRetryMs: settings.minRetryMs })
     if (limit) return { why: "plan_limit", limit }
     if (!servers.on) return null
@@ -119,11 +123,11 @@ export function createFallover({
         sessionID,
         "model.switched",
         limit
-          ? { job: agent.job, lane: agent.lane ?? null, from, to, reason: "plan_limit", plan, provider: limit.provider, status: limit.status, resets_at: limit.resets_at, skipped: next.skipped }
+          ? { job: agent.job, lane: agent.lane ?? null, from, to, reason: "plan_limit", plan, provider: limit.provider, status: limit.status, resets_at: limit.resets_at, ...(limit.why ? { why: limit.why } : {}), skipped: next.skipped }
           : { job: agent.job, lane: agent.lane ?? null, from, to, reason: "server_down", server, to_server: next.server, status: gone.status, why: gone.why, skipped: next.skipped },
         { actor: "engine" },
       )
-      const text = limit ? CONTINUE_TEXT : DOWN_TEXT
+      const text = limit?.why === "signed_out" ? SIGNED_OUT_TEXT : limit ? CONTINUE_TEXT : DOWN_TEXT
       translator?.expectMessage(sessionID, text, "ghost")
       await ctx().session.prompt({ sessionID, text })
       return { to }
@@ -215,7 +219,7 @@ export function createFallover({
     // The live pick for new work while a plan is out or a server is down: the row as it is when nothing in
     // it is held.
     current(job, lane, row) {
-      if (!row || !isHeld(qualify(row.server, row.model))) return row
+      if (!row || !isHeld(pickId(row))) return row
       const next = pick(job, lane)
       return next.unavailable ? null : { ...row, ...next, job, lane: lane ?? row.lane }
     },

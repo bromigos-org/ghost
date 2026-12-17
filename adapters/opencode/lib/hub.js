@@ -5,6 +5,7 @@
 import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
+import { createClaudeModels } from "./claude.js"
 import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
@@ -85,6 +86,18 @@ function createHub(options, { applySteer, tool, forget }) {
     engine: () => ({ name: "opencode", version: hub.ctx()?.app?.version ?? null, pid: process.pid, socket: hub.engineSocket() }),
   })
 
+  // Your own Claude Code program, one per session that runs on it (lib/claude.js).
+  hub.claude = options.claude?.file
+    ? createClaudeModels({
+        file: options.claude.file,
+        node: options.claude.node ?? "node",
+        folderOf: async (sessionID) => {
+          const info = await hub.ctx()?.session.get({ sessionID }).catch(() => null)
+          return (info?.data ?? info)?.location?.directory ?? null
+        },
+      })
+    : null
+
   // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
@@ -126,6 +139,7 @@ function createHub(options, { applySteer, tool, forget }) {
         options: typeof options.fallover === "object" ? options.fallover : {},
         servers,
         down: Array.isArray(options.serversDown) ? options.serversDown : [],
+        modelError: (session) => hub.claude?.errorOf(session),
         onServers: (change) => {
           for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})
         },
@@ -231,6 +245,7 @@ function createHub(options, { applySteer, tool, forget }) {
       if (instances.length === 0) {
         subscription?.abort()
         hub.monitors.stopAll()
+        hub.claude?.close()
         offTasks()
         offReviews()
         hub.fallover?.close()

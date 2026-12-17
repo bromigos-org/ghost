@@ -7,8 +7,9 @@ import { DEFAULT_SERVER, parseRung, qualify, resolveAll, served } from "./routin
 // gateway: { checked: boolean, models: string[] | null, error?: string, url? }
 // servers: the named servers (ghost.json "servers"), { <name>: { url, checked, models | null, error? } };
 //          none means the gateway is the only server, as before
+// claude: packages/claude claudeStatus(), when ghost.json connects your Claude Code
 // models: the config's role -> model id map; chains: the config's own chains
-export function doctorModels({ gateway = { checked: false, models: null }, servers = null, engines = new Set(), models = {}, chains = {} } = {}) {
+export function doctorModels({ gateway = { checked: false, models: null }, servers = null, engines = new Set(), claude = null, models = {}, chains = {} } = {}) {
   const names = Object.keys(servers ?? {}).filter((name) => name !== DEFAULT_SERVER)
   let available = gateway.checked && gateway.models ? new Set(gateway.models) : null
   let down = null
@@ -39,7 +40,7 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
     { name: DEFAULT_SERVER, url: gateway.url ?? null, checked: Boolean(gateway.checked), up: upOf(DEFAULT_SERVER), models: gateway.models?.length ?? null, error: gateway.error ?? null },
     ...names.map((name) => ({ name, url: servers[name]?.url ?? null, checked: Boolean(servers[name]?.checked), up: upOf(name), models: servers[name]?.models?.length ?? null, error: servers[name]?.error ?? null })),
   ]
-  return { gateway, servers: serverRows, engines: [...engines], models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
+  return { gateway, servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
 }
 
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -71,7 +72,9 @@ export function formatDoctor(report) {
         : `server ${server.name}: down (${server.error ?? "no answer"} at ${server.url}); its roles are skipped until it answers`,
     )
   }
-  out.push(`child engines: ${report.engines.length ? report.engines.join(", ") : "none on this host (CC: rungs are skipped)"}`)
+  const { claude } = report
+  if (claude) out.push(claude.ready ? `Claude Code: ${claude.version}, signed in; the CC: rungs run on it` : `Claude Code: off (${claude.why}); the CC: rungs are skipped`)
+  else out.push(`child engines: ${report.engines.length ? report.engines.join(", ") : "none on this host (CC: rungs are skipped)"}`)
   out.push("")
   const noGateway = named.length && !g.checked
   const up = (role) =>

@@ -1,9 +1,11 @@
 // Which OpenCode provider each server is, for the adapter. One server (the gateway, provider "lab") unless
 // ghost.json names more: then ghost hands the plugin `servers`, { "<name>": { provider, url, keyEnv } }, the
 // gateway's own entry included when it is set up. A model on a named server is "server/model" everywhere in
-// the core (packages/jobs routing.js `qualify`); OpenCode is told the provider and the bare id.
+// the core (packages/jobs routing.js `qualify`); OpenCode is told the provider and the bare id. A model your
+// own Claude Code runs is "CC:<model>" in the core and the provider "claude-code" in OpenCode (lib/claude.js).
 
-import { DEFAULT_SERVER, qualify, splitServer } from "../../../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, pickId, qualify, splitServer } from "../../../packages/jobs/src/index.js"
+import { CLAUDE_PROVIDER } from "./claude.js"
 
 export function serverMap(options = {}, provider = options.provider ?? "lab") {
   const servers = options.servers && typeof options.servers === "object" && !Array.isArray(options.servers) ? options.servers : null
@@ -21,14 +23,15 @@ export function serverMap(options = {}, provider = options.provider ?? "lab") {
     providers: () => [...new Set([...(servers && !servers[DEFAULT_SERVER] ? [] : [DEFAULT_SERVER]), ...names])].map((server) => ({ server, provider: providerOf(server) })),
     providerOf,
     // OpenCode's { providerID, id } for a resolved row or a "server/model" id.
-    ref: (row) => ({ providerID: providerOf(row.server), id: row.model }),
+    ref: (row) => ({ providerID: row.engine === "claude-code" ? CLAUDE_PROVIDER : providerOf(row.server), id: row.model }),
     refOf(id) {
+      if (id.startsWith("CC:")) return { providerID: CLAUDE_PROVIDER, id: id.slice(3) }
       const { server, model } = splitServer(id, names)
       return { providerID: providerOf(server), id: model }
     },
     // The core's id for OpenCode's { providerID, id }.
-    idOf: (model) => (model?.id ? qualify(serverOfProvider(model.providerID), model.id) : null),
-    idOfRow: (row) => (row?.model ? qualify(row.server, row.model) : null),
+    idOf: (model) => (!model?.id ? null : model.providerID === CLAUDE_PROVIDER ? `CC:${model.id}` : qualify(serverOfProvider(model.providerID), model.id)),
+    idOfRow: (row) => (row?.model ? pickId(row) : null),
   }
 }
 
