@@ -113,12 +113,23 @@ test("delegate refuses depth 2, non-Lead callers, bad briefs and unavailable str
   assert.equal(host.created.length, 0)
 })
 
-test("@job in the person's message gets a delegate note", async () => {
+test("@job in the person's message gets a delegate note in the model's request, not in the message", async () => {
   const host = fakeHost()
   await plugin.setup(host.ctx)
-  const event = { prompt: { text: "@builder:deep fix the parser, @types/node stays" } }
-  for (const hook of host.hooks.filter((h) => h.name === "prompt")) await hook.cb(event)
-  assert.match(event.prompt.text, /Addressed to @builder:deep: hand that part to the job with the delegate tool/)
+  const typed = "@builder:deep fix the parser, @types/node stays"
+  const prompt = { prompt: { text: typed } }
+  for (const hook of host.hooks.filter((h) => h.name === "prompt")) await hook.cb(prompt)
+  assert.equal(prompt.prompt.text, typed, "the transcript keeps what the person typed")
+  const stored = { role: "user", content: [{ type: "text", text: typed }] }
+  const request = { messages: [stored, { role: "assistant", content: [{ type: "text", text: "@scout said hi" }] }, { role: "user", content: "thanks" }] }
+  for (const hook of host.hooks.filter((h) => h.name === "context")) await hook.cb(request)
+  assert.match(request.messages[0].content.at(-1).text, /^\(Addressed to @builder:deep: hand that part to the job with the delegate tool/)
+  assert.equal(stored.content.length, 1, "a copy, never the stored message")
+  assert.equal(request.messages[1].content.length, 1, "only the person's messages")
+  assert.equal(request.messages[2].content, "thanks")
+  const again = { messages: [request.messages[0]] }
+  for (const hook of host.hooks.filter((h) => h.name === "context")) await hook.cb(again)
+  assert.equal(again.messages[0].content.length, 2, "one note, however many requests")
   assert.equal(addressNote(parseMentions("@scout @scout")).match(/@scout/g).length, 1)
 })
 

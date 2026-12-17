@@ -141,6 +141,37 @@ export function addressNote(mentions) {
   return `\n\n(Addressed to ${names.join(", ")}: hand that part to the job with the ${TOOL} tool, one goal per call, with a full brief.)`
 }
 
+// The note goes to the model, never into what the person wrote: each user message that names a job gets it
+// in the request just before it is sent (the "context" hook), so the transcript shows the message as typed.
+// The same message always gets the same note, so a cached prompt stays the same.
+export function addressRequest(event) {
+  const messages = event?.messages
+  if (!Array.isArray(messages)) return
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (message?.role !== "user") continue
+    const parts = typeof message.content === "string" ? [{ type: "text", text: message.content }] : Array.isArray(message.content) ? message.content : null
+    if (!parts) continue
+    const text = parts.filter((part) => part?.type === "text").map((part) => part.text).join("\n")
+    const mentions = parseMentions(text)
+    if (!mentions.length || text.includes("(Addressed to ")) continue
+    messages[index] = withContent(message, [...parts, { type: "text", text: addressNote(mentions).trim() }])
+  }
+}
+
+// Request messages may be class instances; a copy with the same class when it takes the fields, else plain.
+function withContent(message, content) {
+  const plain = { ...message, content }
+  const Made = message.constructor
+  if (typeof Made === "function" && Made !== Object) {
+    try {
+      const copy = new Made(plain)
+      if (Array.isArray(copy?.content) && copy.content.length === content.length) return copy
+    } catch {}
+  }
+  return plain
+}
+
 export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
@@ -241,10 +272,9 @@ export async function setup(ctx) {
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
   }
 
+  registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
   registrations.push(
     await ctx.session.hook("prompt", async (event) => {
-      const mentions = parseMentions(event.prompt?.text)
-      if (mentions.length && typeof event.prompt.text === "string") event.prompt.text += addressNote(mentions)
       // A session that stands for a mirrored Claude Code or Codex one: what its tool added since it was
       // imported (or its whole history, if it was not), fenced as data, before the person's message.
       const before = hub.mirror && event.sessionID && typeof event.prompt?.text === "string" ? await hub.mirror.pending(event.sessionID).catch((error) => (console.error(`ghost: ${error.message}`), null)) : null

@@ -146,7 +146,8 @@ turns it all off.
 **Delegation.** The Lead hands out work only through the `delegate` tool: one goal per call, and a brief
 with the goal, deliverable, scope, exact check and stop-when. The job runs in a session of its own on its
 own model, and its answer comes back to the Lead. Jobs cannot delegate again (depth 1). Writing `@builder`
-in your message tells the Lead to hand that part to the Builder.
+in your message tells the Lead to hand that part to the Builder: ghost adds that note to what the model is
+sent, not to your message, so the session shows your message as you typed it.
 
 Several `delegate` calls in one reply start together and run at the same time, each on its job's model.
 At most `delegation.maxChildren` jobs (3 by default) run at once for one session; a call past that is
