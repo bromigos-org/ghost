@@ -18,8 +18,10 @@ import { probeServer, serverMap } from "./servers.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
 export const CONTINUE_TEXT = "Your previous model hit its plan limit, so this session moved to another model. Carry on from where you stopped."
-export const SIGNED_OUT_TEXT = "Your previous model's program is signed out, so this session moved to another model. Carry on from where you stopped."
+export const SIGNED_OUT_TEXT = "Your previous model's account is signed out, so this session moved to another model. Carry on from where you stopped."
 export const DOWN_TEXT = "Your previous model's server stopped answering, so this session moved to a model on another server. Carry on from where you stopped."
+// OpenCode's word for a refused sign-in or key.
+const SIGN_IN_KIND = ["provider", "auth"].join(".")
 const MAX_TIMER = 2 ** 31 - 1
 
 // A reset time as the owner reads it: "3:00 PM" in this machine's time zone (or `timeZone`), with the
@@ -89,13 +91,19 @@ export function createFallover({
 
   async function onFailure(data, retrying) {
     const sessionID = data.sessionID
-    const reason = reasonOf(data, retrying)
-    if (!reason || busy.has(sessionID)) return null
+    let reason = reasonOf(data, retrying)
+    const refused = data.error?.type === SIGN_IN_KIND || data.error?.status === 401
+    if ((!reason && !refused) || busy.has(sessionID)) return null
     const info = await sessionOf(sessionID)
     const agent = fromAgentId(String(info?.agent ?? ""))
     // A session started on its agent has no model of its own: it runs on the agent's live pick.
     const from = moved.get(sessionID)?.current ?? servers.idOf(info?.model) ?? liveModel(String(info?.agent ?? "")) ?? null
     if (!agent || !from) return null
+    // An account of yours that no longer takes its sign-in or key: held like a plan that ran out.
+    if (!reason) {
+      if (!servers.info(book.serverOf(from))?.account) return null
+      reason = { why: "plan_limit", limit: { provider: book.serverOf(from), status: data.error.status ?? null, resets_at: null, why: "signed_out" } }
+    }
     busy.add(sessionID)
     try {
       const plan = book.planOf(from)

@@ -140,9 +140,10 @@ export async function setup({ url, key, ca = null, store = null, configFile, rea
 // A key typed at a terminal, not echoed.
 export function promptHidden(question, { input = process.stdin, output = process.stderr } = {}) {
   return new Promise((resolve, reject) => {
-    output.write(question)
     let value = ""
+    // Echo goes off before the question shows, so nothing typed or pasted early is seen.
     input.setRawMode(true)
+    output.write(question)
     input.resume()
     input.setEncoding("utf8")
     const done = (error) => {
