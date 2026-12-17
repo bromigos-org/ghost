@@ -23,7 +23,7 @@ frontier models for planning, hard building and the final review.
 | CI Doctor · Cole, Security · Kai, Archivist · Ada, Triage · Tom, Ops · Otto, Release · Leo, Analyst · Nate | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
 
 The names show in OpenCode's agent list, in each job's session title ("Builder · Max: <the goal>") and in the
-job's own instructions ("You are Max, the Builder, on a Ghost Shift crew."). OpenCode 2.4 labels a session
+job's own instructions ("You are the Builder, called Max, on a Ghost Shift crew."). OpenCode 2.4 labels a session
 by its agent's id ("Builder-Quick"), so the title carries the name.
 
 **Your models.** A chain is a list of roles, not model names: `local` and `local-coder` are your own

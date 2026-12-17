@@ -71,12 +71,12 @@ test("@job addressing finds jobs and lanes and ignores everything else", () => {
 
 test("prompts: the job's own text plus its family preset", () => {
   const lead = systemPrompt("lead", "gpt")
-  assert.match(lead, /^You are VECTOR, the Lead, on a Ghost Shift crew\./)
+  assert.match(lead, /^You are the Lead, called VECTOR, on a Ghost Shift crew\./)
   assert.match(lead, /delegate tool/)
   assert.match(lead, /comes back to you as a message when it finishes, even after you end your turn/)
   assert.match(lead, /no repeated git diff/)
   const quick = systemPrompt("builder", "open", { lane: "quick" })
-  assert.match(quick, /^You are Max, the Builder \(quick lane\), on/)
+  assert.match(quick, /^You are the Builder \(quick lane\), called Max, on/)
   assert.match(quick, /ESCALATE/)
   assert.match(systemPrompt("tester", "open"), /never product code/)
   assert.match(lead, /shared task list with the tasks tool/)
