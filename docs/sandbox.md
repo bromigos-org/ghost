@@ -119,7 +119,9 @@ when an administrator says so:
   ```
 
   then `sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost`. This lets every user's bubblewrap make boxes, which
-  is what bubblewrap is for; it gives no program more than its user has.
+  is what bubblewrap is for; it gives no program more than its user has. We tested this on Ubuntu 24.04. Where it is not
+  enough, `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` lets every program make user namespaces, as
+  most other distributions do.
 - **Some other distributions** need `sysctl kernel.unprivileged_userns_clone=1`.
 - A system with `user.max_user_namespaces=0` has none, and can't run the sandbox.
 

@@ -133,10 +133,15 @@ jobs:
         # Ubuntu lets only programs with an AppArmor profile make user namespaces: the profile docs/sandbox.md gives.
         run: |
           sudo apt-get install -y --no-install-recommends bubblewrap
+          head -2 /etc/os-release; bwrap --version; ls /etc/apparmor.d | grep -i bwrap || true
+          box() { bwrap --unshare-user --unshare-net --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib -- /usr/bin/true; }
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
             printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap-ghost /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap-ghost
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost
+            # Said, not hidden: on this runner the profile alone may not be enough.
+            box || { echo "::warning::the AppArmor profile was not enough on this runner; the check runs with kernel.apparmor_restrict_unprivileged_userns=0"; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; }
           fi
+          box
           node contract/sandbox.mjs "$CHANNEL"
 
   latest:

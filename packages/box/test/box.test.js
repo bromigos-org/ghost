@@ -335,7 +335,17 @@ test("--read never lets in a folder with keys or sign-ins, nor one above it, and
   assert.deepEqual(read("code/data"), [`ghost: --read lets ${fs.realpathSync(path.join(home, "code", "data"))} into the sandbox, read-only`])
 })
 
-const bwrapWorks = process.platform === "linux" && !whyNot({ conf: (() => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-box-")); writeConf(dir); return dir })() })
+function boxHere() {
+  if (process.platform !== "linux") return false
+  const conf = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-box-"))
+  try {
+    writeConf(conf)
+    return !whyNot({ conf })
+  } finally {
+    fs.rmSync(conf, { recursive: true, force: true })
+  }
+}
+const bwrapWorks = boxHere()
 test("collecting the work stops at its time limit when a job's git filter never ends", { skip: !bwrapWorks && "no bubblewrap box here" }, (t) => {
   const repo = repository(t)
   const tree = path.join(repo.dir, "tree")
