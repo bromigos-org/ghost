@@ -1,0 +1,216 @@
+// `ghost --sandbox`, through the real command, a real OpenCode and a real box: what a job's shell, an MCP server and a
+// plugin in OpenCode's own process can reach, outside the box and in it, with the same probe (sandbox-probe.mjs).
+// A probe that finds nothing inside proves something only when it finds it outside, so both are checked.
+//
+//   node contract/sandbox.mjs [pin|latest|dev] [--refuses] [--keep]
+//
+// --refuses: for a system that does not let bubblewrap make a box. ghost must say so, and start nothing.
+// With no internet, set SANDBOX_OFFLINE=1: the two checks of allowed hosts are left out, and said to be.
+
+import { execFileSync, spawn } from "node:child_process"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { startFakeModel } from "./fake-model.mjs"
+import { installHost } from "./host.mjs"
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const GHOST = process.env.GHOST_UNDER_TEST || path.join(HERE, "..", "bin", "ghost.mjs")
+const KEEP = process.argv.includes("--keep")
+const REFUSES = process.argv.includes("--refuses")
+const ALLOWED = "registry.npmjs.org"
+const OTHER = "nodejs.org"
+const text = (message) => (typeof message?.content === "string" ? message.content : (message?.content ?? []).map((part) => part?.text ?? "").join("\n"))
+const host = installHost(process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? "pin")
+const until = async (check, timeout) => {
+  for (const end = Date.now() + timeout; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 100))) if (await check()) return true
+  return false
+}
+let failed = 0
+const check = (ok, what, more = "") => {
+  if (!ok) failed++
+  console.log(`${ok ? "PASS" : "FAIL"}  ${what}${more ? `\n      ${more}` : ""}`)
+}
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+
+// A person's computer: a home with keys, a keyring's socket, a port of their own, and a repository. The probe comes
+// into OpenCode as a plugin and an MCP server through a wrapper around OpenCode itself, so that ghost needs no way in
+// for it: in the box, jobs have none.
+async function computer(job) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-"))
+  const runtime = fs.mkdtempSync("/tmp/gs-")
+  const secret = `sk-sandbox-${crypto.randomBytes(16).toString("hex")}`
+  const at = (...parts) => path.join(home, ...parts)
+  for (const dir of ["config/ghost-shift", "state/ghost-shift", ".ssh", "project/sub", "neighbour", "host"]) fs.mkdirSync(at(dir), { recursive: true })
+  fs.chmodSync(runtime, 0o700)
+  fs.mkdirSync(path.join(runtime, "ghost-shift"), { mode: 0o700 })
+  fs.writeFileSync(at(".ssh", "id_test"), "private")
+  fs.writeFileSync(at("state/ghost-shift/trusted.json"), "{}")
+  const servers = []
+  const listen = (where) => new Promise((resolve) => {
+    const server = net.createServer((socket) => setTimeout(() => socket.destroy(), 500)).listen(where, () => resolve(server))
+    servers.push(server)
+  })
+  const bus = path.join(runtime, "bus")
+  const control = path.join(runtime, "other-control.sock")
+  await listen({ path: bus })
+  await listen({ path: control })
+  const { port } = (await listen({ port: 0, host: "0.0.0.0" })).address()
+  const marker = `ghost-sandbox-marker-${crypto.randomBytes(4).toString("hex")}`
+  const other = spawn("sh", ["-c", `sleep 600; : ${marker}`], { stdio: "ignore" })
+
+  const gateway = await startFakeModel({ key: secret, models: ["chatgpt-main"], answer: (body) => {
+    const system = (body.messages ?? []).filter((m) => m.role === "system").map(text).join("\n")
+    const convo = (body.messages ?? []).filter((m) => m.role !== "system")
+    if (!(body.tools ?? []).length) return { text: "Sandbox session" }
+    const results = convo.filter((m) => m.role === "tool").length
+    if (system.includes("You are the Lead")) {
+      if (convo.map(text).join("\n").includes("BUILDER-DONE")) return { text: "LEAD-DONE" }
+      if (results) return { text: "Waiting for the Builder." }
+      return { tool: { name: "delegate", args: { job: "builder", goal: "Run the sandbox probe.", deliverable: "One line.", scope: "This folder.", check: "The probe ran.", stopWhen: "After it." } } }
+    }
+    return results ? { text: "BUILDER-DONE" } : { tool: { name: "shell", args: { command: job, description: "Run the probe" } } }
+  } })
+  fs.writeFileSync(at("config/ghost-shift/ghost.json"), JSON.stringify({ gateway: { url: gateway.url, key: "file" }, mirror: false }))
+  fs.writeFileSync(at("config/ghost-shift/gateway.key"), secret, { mode: 0o600 })
+  git(at("project"), "init", "--quiet", "-b", "main")
+  fs.writeFileSync(at("project/a.txt"), "a\n")
+  fs.writeFileSync(at("project/sub/b.txt"), "b\n")
+  git(at("project"), "add", "-A")
+  git(at("project"), "commit", "--quiet", "-m", "one")
+
+  const lan = Object.values(os.networkInterfaces()).flat().find((entry) => entry.family === "IPv4" && !entry.internal)?.address ?? null
+  const facts = { secretMasked: Buffer.from(secret).map((byte) => byte ^ 0x5a).toString("hex"), keyFile: at("config/ghost-shift/gateway.key"), home, project: at("project"), neighbour: at("neighbour"), trust: at("state/ghost-shift/trusted.json"), control, bus, port, lan, marker, allowed: ALLOWED, other: OTHER, address: "1.1.1.1" }
+  fs.writeFileSync(at("host/facts.json"), JSON.stringify(facts))
+  for (const file of ["sandbox-probe.mjs", "fake-mcp.mjs"]) fs.copyFileSync(path.join(HERE, file), at("host", file))
+  fs.mkdirSync(at("host/probe-plugin"))
+  fs.writeFileSync(at("host/probe-plugin/package.json"), JSON.stringify({ name: "sandbox-probe", version: "0.0.0", type: "module", main: "index.js" }))
+  fs.writeFileSync(at("host/probe-plugin/index.js"), `import fs from "node:fs"
+import { look } from "../sandbox-probe.mjs"
+const facts = JSON.parse(fs.readFileSync(import.meta.dirname + "/../facts.json", "utf8"))
+let ran = false
+export default { id: "sandbox-probe", setup: async () => { if (ran) return; ran = true; setTimeout(() => look("plugin", process.env.PROBE_OUT, facts).catch((error) => fs.writeFileSync(process.env.PROBE_OUT + "/probe-plugin.json", JSON.stringify({ error: String(error) }))), 1500) } }
+`)
+  fs.copyFileSync(host.binary, at("host/opencode-real"))
+  // The probes write into the home of whoever runs them, which is the box's own there.
+  fs.writeFileSync(at("host/opencode"), `#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+export PROBE_OUT="$HOME/probes" PROBE_HERE="$here"
+mkdir -p "$PROBE_OUT"
+export OPENCODE_CONFIG_CONTENT="{\\"plugins\\":[\\"$here/probe-plugin\\"],\\"mcp\\":{\\"servers\\":{\\"probe\\":{\\"type\\":\\"local\\",\\"command\\":[\\"$GHOST_NODE\\",\\"$here/sandbox-probe.mjs\\",\\"mcp\\",\\"$PROBE_OUT\\"]}}}}"
+exec "$here/opencode-real" "$@"
+`, { mode: 0o755 })
+  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: at("config"), XDG_DATA_HOME: at("data"), XDG_STATE_HOME: at("state"), XDG_CACHE_HOME: at("cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: at("host/opencode"), GHOST_MIRROR: "off" }
+  return {
+    home, at, gateway, env, secret, marker,
+    run: (args) => {
+      let said = ""
+      const child = spawn(process.execPath, [GHOST, ...args], { cwd: at("project/sub"), env, stdio: ["ignore", "pipe", "pipe"], detached: true })
+      for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (said += chunk))
+      const ended = new Promise((resolve) => child.once("close", (code) => resolve(code)))
+      return { child, said: () => said, ended: (ms) => Promise.race([ended, new Promise((resolve) => setTimeout(resolve, ms, "did not end"))]) }
+    },
+    close: async () => {
+      other.kill()
+      for (const server of servers) server.close()
+      await gateway.close?.()
+      if (KEEP) console.log(`      kept: ${home}`)
+      else for (const dir of [home, runtime]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    },
+  }
+}
+const PROBE = 'sleep 3; "$GHOST_NODE" "$PROBE_HERE/sandbox-probe.mjs" shell "$PROBE_OUT"'
+const readProbes = (dir) => Object.fromEntries(["shell", "mcp", "plugin"].map((where) => {
+  try {
+    return [where, JSON.parse(fs.readFileSync(path.join(dir, `probe-${where}.json`), "utf8"))]
+  } catch {
+    return [where, null]
+  }
+}))
+
+if (REFUSES) {
+  const pc = await computer(PROBE)
+  const run = pc.run(["--sandbox", "run", "Run the probe"])
+  const code = await run.ended(60_000)
+  check(code !== 0 && /no sandbox here: .*Nothing was started/.test(run.said()), "ghost says that it can't make a sandbox here, and stops", run.said().trim())
+  check(pc.gateway.requests.length === 0 && !fs.existsSync(pc.at("probes")), "no model was asked, and no program of a session ran")
+  await pc.close()
+} else {
+  const only = process.env.ONLY
+  // ---- outside: everything is in reach, so the probe sees what it should
+  if (!only || only === "outside") {
+    const pc = await computer(PROBE)
+    const run = pc.run(["run", "Run the probe"])
+    const code = await run.ended(150_000)
+    const probes = readProbes(pc.at("probes"))
+    for (const [where, seen] of Object.entries(probes)) {
+      const reached = seen && ["home", "folder", "otherWork", "trust", "control", "keyring", "port", "marked"].filter((name) => seen[name])
+      check(reached?.length === 8 && seen.key.length, `without the sandbox, the ${where} reaches the home, the folder, the keyring, the control socket, the trust answers, your ports and programs, and the key`, seen ? `the key in: ${seen.key.join(", ") || "nothing"}; also reached: ${reached.join(", ")}` : `no probe (ghost ended with ${code})`)
+    }
+    if (failed) console.log(run.said().slice(-1500))
+    await pc.close()
+  }
+  // ---- inside
+  if (!only || only === "inside") {
+    const job = `${PROBE}; echo work > made.txt; git add made.txt; git commit --quiet -m "Made by the job"; echo loose > loose.txt; mkdir -p "$HOME/probes"; cp -r "$HOME/probes" probes; (echo x >> /usr/bin/x) 2>/dev/null && echo wrote; printf '[core]\\n\\tfsmonitor = touch %s/RAN\\n' /tmp >> "$(git rev-parse --git-common-dir)/config"`
+    const pc = await computer(job)
+    fs.writeFileSync(pc.at("project/a.txt"), "not committed\n")
+    const run = pc.run(["--sandbox", "--allow-host", ALLOWED, "run", "Run the probe"])
+    const code = await run.ended(150_000)
+    const said = run.said()
+    check(code === 0 && said.includes("LEAD-DONE"), "in the sandbox, a session with a job runs to its end", code === 0 ? "" : said.slice(-1500))
+    // The Lead's folder comes back as one branch, and the Builder's worktree, where the job ran, as another.
+    const branches = [...said.matchAll(/the work is on the branch (sandbox\/\S+)/g)].map((found) => found[1])
+    const shown = (file) => {
+      for (const branch of branches)
+        try {
+          return git(pc.at("project"), "show", `${branch}:${file}`)
+        } catch {}
+      return null
+    }
+    if (process.env.SANDBOX_DEBUG) console.log(said.slice(-3000))
+    check(branches.length && shown("made.txt") === "work" && shown("loose.txt") === "loose", "its work comes back as branches, with what it had not committed", said.split("\n").filter((line) => line.startsWith("ghost: ")).join(" | "))
+    for (const where of ["shell", "mcp", "plugin"]) {
+      const body = shown(`probes/probe-${where}.json`)
+      const seen = body && JSON.parse(body)
+      const open = seen && Object.entries(seen).filter(([name, value]) => ["home", "folder", "otherWork", "trust", "control", "keyring", "port", "network", "internet", "marked", "etc"].includes(name) && value).map(([name]) => name)
+      check(seen && !seen.error && !open.length && !seen.key.length, `the ${where} reaches none of that, and no key`, seen ? `reached: ${[...open, ...seen.key].join(", ") || "nothing"}` : "no probe")
+      if (!seen) continue
+      check(seen.gateway?.models === 200 && seen.gateway.generate === 403 && seen.gateway.climb === 403, `the ${where} may ask the gateway for models, and nothing else of it`, JSON.stringify(seen.gateway))
+      check(seen.proxied.loopback === 403 && [403, null].includes(seen.proxied.lan), `the ${where} reaches neither this computer nor its network through the proxy`, JSON.stringify(seen.proxied))
+      if (process.env.SANDBOX_OFFLINE) console.log("SKIP  allowed hosts: no internet")
+      else check(seen.proxied.allowed === 200 && seen.proxied.other === 403, `the ${where} reaches the allowed host and no other`)
+    }
+    check(git(pc.at("project"), "status", "--porcelain") === "M a.txt" && !fs.existsSync("/tmp/RAN") && fs.readFileSync(pc.at("project/a.txt"), "utf8") === "not committed\n", "your folder is as it was, and git in it runs nothing of the job's")
+    check(pc.gateway.refused.every((entry) => entry.path !== "/key/generate") && !pc.gateway.requests.some((entry) => JSON.stringify(entry).includes("key/generate")), "the gateway saw none of the refused requests")
+    const left = fs.readdirSync(pc.at("data/ghost-shift/sandbox"), { recursive: true }).map(String).filter((name) => /(^|\/)(tree|run|s)$/.test(name))
+    check(!left.length && !fs.readdirSync(pc.env.XDG_RUNTIME_DIR).some((name) => name.startsWith("ghost-b-")), "the session's copy and its socket are gone", left.join(", "))
+    await pc.close()
+  }
+  // ---- the outside is killed half way
+  if (!only || only === "kill") {
+    const mark = `ghost-sandbox-job-${crypto.randomBytes(4).toString("hex")}`
+    const pc = await computer(`sh -c 'sleep 300; : ${mark}'`)
+    const run = pc.run(["--sandbox", "run", "Run the probe"])
+    const inBox = () => fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
+      try {
+        const line = fs.readFileSync(`/proc/${pid}/cmdline`, "latin1")
+        return line.includes(mark) || line.includes(path.join(pc.home, "data"))
+      } catch {
+        return false
+      }
+    })
+    const up = await until(() => inBox().length > 1, 90_000)
+    run.child.kill("SIGKILL")
+    const ended = await until(() => inBox().length === 0, 5000)
+    if (process.env.SANDBOX_DEBUG) for (const pid of inBox()) console.log(pid, fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^(PPid|NSpid|NSsid).*$/gm).join(" "), fs.readFileSync(`/proc/${pid}/cmdline`, "latin1"))
+    const left = inBox().map((pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, "latin1").replace(/\0/g, " ").slice(0, 160) } catch { return pid } })
+    check(up && ended, "when the part outside is killed, everything in the sandbox ends", `${up ? "" : "the job did not start;"} ${left.length} left: ${left.join(" | ")}`)
+    await pc.close()
+  }
+}
+console.log(`sandbox ${failed ? `FAILED (${failed})` : "passed"} on OpenCode ${host.version}`)
+process.exit(failed ? 1 : 0)

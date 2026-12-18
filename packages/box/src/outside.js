@@ -1,0 +1,201 @@
+// The part of `ghost --sandbox` that stays outside the box. The box has no network; one Unix socket leads here, and
+// everything that comes through it was written by a job, so nothing about it is believed. Two things answer on it:
+//
+//   the sender   /m/<server>/<path>  a model request for a server you connected. It adds that server's key, sends
+//                only to that server's own address and only to the paths that ask a model something, follows no
+//                redirect, and takes the key out of whatever comes back.
+//   the proxy    CONNECT host:port, or a whole http:// address: the internet. Never this computer, never a private
+//                network: the name is looked up here, and the connection goes to the address that was checked.
+
+import dns from "node:dns/promises"
+import fs from "node:fs"
+import http from "node:http"
+import https from "node:https"
+import net from "node:net"
+import tls from "node:tls"
+import { Transform } from "node:stream"
+
+export const DEFAULT_REQUESTS = 2000
+const MODEL_PATHS = {
+  GET: new Set(["models", "model/info"]),
+  POST: new Set(["chat/completions", "completions", "responses", "messages"]),
+}
+const ASKED = new Set(["accept", "content-type", "content-length", "user-agent"])
+const ANSWERED = new Set(["content-type", "retry-after", "cache-control", "x-request-id"])
+
+// Every address that is this computer, a network next to it, or no single computer of the internet.
+const closed = new net.BlockList()
+for (const [at, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4]]) closed.addSubnet(at, bits, "ipv4")
+// IPv6: only 2000::/3 is the internet, and parts of that carry an IPv4 address or are kept for tests.
+const open6 = new net.BlockList()
+open6.addSubnet("2000::", 3, "ipv6")
+for (const [at, bits] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]]) closed.addSubnet(at, bits, "ipv6")
+export function isInternet(address) {
+  const family = net.isIP(address)
+  if (family === 4) return !closed.check(address, "ipv4")
+  return family === 6 && open6.check(address, "ipv6") && !closed.check(address, "ipv6")
+}
+
+// `--allow-host`: "example.com", "*.example.com", "example.com:8443"; "none" for nothing at all. null: any host.
+export function hostList(values) {
+  if (!values?.length) return null
+  return values.flatMap((value) => value.split(",")).map((value) => value.trim().toLowerCase()).filter((value) => value && value !== "none").map((value) => {
+    const found = /^(\*\.)?([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/.exec(value)
+    if (!found) throw new Error(`--allow-host takes a host's name, such as example.com, *.example.com or example.com:8443, not ${JSON.stringify(value)}`)
+    return { below: Boolean(found[1]), name: found[2], port: found[3] ? Number(found[3]) : null }
+  })
+}
+export function hostAllowed(list, host, port) {
+  const web = port === 443 || port === 80
+  if (!list) return web
+  const name = host.toLowerCase().replace(/\.$/, "")
+  return list.some((entry) => (entry.below ? name.endsWith(`.${entry.name}`) : name === entry.name) && (entry.port ? entry.port === port : web))
+}
+
+// The address to connect to for `host`, or null: every address the name has must be the internet's.
+export async function addressOf(host, { lookup = (name) => dns.lookup(name, { all: true }) } = {}) {
+  const bare = host.replace(/^\[|\]$/g, "")
+  if (net.isIP(bare)) return isInternet(bare) ? bare : null
+  const found = await lookup(bare).catch(() => [])
+  return found.length && found.every(({ address }) => isInternet(address)) ? found[0].address : null
+}
+
+// Takes `secret` out of a stream. It holds back only an end that could be the secret's beginning.
+export function without(secret) {
+  const key = Buffer.from(secret)
+  let held = Buffer.alloc(0)
+  return new Transform({
+    transform(chunk, _encoding, done) {
+      let all = Buffer.concat([held, chunk])
+      for (let at; (at = all.indexOf(key)) !== -1; ) {
+        this.push(Buffer.concat([all.subarray(0, at), Buffer.from("[key]")]))
+        all = all.subarray(at + key.length)
+      }
+      let keep = Math.min(key.length - 1, all.length)
+      while (keep > 0 && !all.subarray(all.length - keep).equals(key.subarray(0, keep))) keep--
+      if (all.length > keep) this.push(all.subarray(0, all.length - keep))
+      held = Buffer.from(all.subarray(all.length - keep))
+      done()
+    },
+    flush(done) {
+      done(null, held.length ? held : undefined)
+    },
+  })
+}
+
+// `routes`: { <server>: { url, key, ca } }. `hosts`: hostList(). Listens on the Unix socket `file`.
+// -> { close, count: { models, refused } }
+export async function startOutside({ file, routes, hosts = null, maxRequests = DEFAULT_REQUESTS, note = () => {}, lookup }) {
+  const count = { models: 0, refused: 0 }
+  const refuse = (response, status, why) => {
+    count.refused++
+    note(why)
+    if (response.headersSent) return response.destroy()
+    response.writeHead(status, { "content-type": "application/json", connection: "close" })
+    response.end(JSON.stringify({ error: { message: `ghost's sandbox: ${why}`, type: "ghost_sandbox" } }))
+  }
+
+  function send(request, response) {
+    // The path is compared as it came: no decoding, no "..", no query.
+    const [, , server, ...rest] = request.url.split("/")
+    const route = Object.hasOwn(routes, server ?? "") ? routes[server] : null
+    const what = rest.join("/")
+    if (!route || !MODEL_PATHS[request.method]?.has(what)) return refuse(response, 403, "only model requests to the servers you connected go out with a key")
+    if (request.method === "POST" && count.models >= maxRequests) return refuse(response, 403, `this session has sent its ${maxRequests} model requests (--max-requests)`)
+    if (request.method === "POST") count.models++
+    const url = new URL(`${route.url.replace(/\/+$/, "")}/${what}`)
+    const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => ASKED.has(name) || name.startsWith("anthropic-")))
+    headers["accept-encoding"] = "identity"
+    const key = route.key && route.key !== "none" ? route.key : null
+    if (key) headers.authorization = `Bearer ${key}`
+    const ca = route.ca ? { ca: [...tls.rootCertificates, fs.readFileSync(route.ca, "utf8")] } : {}
+    const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca }, (answer) => {
+      if (answer.statusCode >= 300 && answer.statusCode < 400) {
+        answer.destroy()
+        return refuse(response, 502, `${server} answered with a redirect, which is not followed`)
+      }
+      response.writeHead(answer.statusCode, Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => ANSWERED.has(name) && !(key && String(value).includes(key)))))
+      answer.on("error", () => response.destroy())
+      answer.on("aborted", () => response.destroy())
+      ;(key ? answer.pipe(without(key)) : answer).pipe(response)
+    })
+    // The message of a failed connection names the address, not the key.
+    onward.on("error", (error) => refuse(response, 502, `${server} could not be reached (${error.code ?? "connection failed"})`))
+    response.on("close", () => onward.destroy())
+    request.on("error", () => onward.destroy())
+    request.pipe(onward)
+  }
+
+  async function reach(host, port) {
+    if (!hostAllowed(hosts, host, port)) return { why: hosts ? `${host}:${port} is not on the list of allowed hosts (--allow-host)` : `${host}:${port} is not a web address (port 443 or 80); --allow-host ${host}:${port} allows it` }
+    const address = await addressOf(host, { lookup })
+    return address ? { address } : { why: `${host} is this computer, a private network or nothing at all` }
+  }
+
+  async function proxyPlain(request, response) {
+    let url
+    try {
+      url = new URL(request.url)
+    } catch {}
+    if (url?.protocol !== "http:") return refuse(response, 400, "not a request this part knows")
+    const { address, why } = await reach(url.hostname, Number(url.port || 80))
+    if (why) return refuse(response, 403, why)
+    const headers = { ...request.headers, host: url.host }
+    for (const name of ["proxy-authorization", "proxy-connection", "connection"]) delete headers[name]
+    const onward = http.request({ host: address, port: Number(url.port || 80), method: request.method, path: `${url.pathname}${url.search}`, headers, setHost: false }, (answer) => {
+      response.writeHead(answer.statusCode, answer.headers)
+      answer.on("error", () => response.destroy())
+      answer.pipe(response)
+    })
+    onward.on("error", () => refuse(response, 502, `${url.hostname} could not be reached`))
+    response.on("close", () => onward.destroy())
+    request.pipe(onward)
+  }
+
+  const held = new Set()
+  const server = http.createServer({ requestTimeout: 0 }, (request, response) => {
+    response.on("error", () => {})
+    // inside.mjs keeps this one open: when it ends, the box ends.
+    if (request.url === "/hold") {
+      response.writeHead(200)
+      response.write("\n")
+      held.add(response)
+      return response.on("close", () => held.delete(response))
+    }
+    if (request.url.startsWith("/m/")) return send(request, response)
+    proxyPlain(request, response).catch(() => response.destroy())
+  })
+  server.on("connect", async (request, socket, head) => {
+    socket.on("error", () => {})
+    const at = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(request.url)
+    const { address, why } = at ? await reach(at[1], Number(at[2])) : { why: "not a host and a port" }
+    if (why) {
+      count.refused++
+      note(why)
+      return socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nghost's sandbox: ${why}\n`)
+    }
+    const onward = net.connect({ host: address, port: Number(at[2]) }, () => {
+      socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
+      if (head.length) onward.write(head)
+      onward.pipe(socket)
+      socket.pipe(onward)
+    })
+    onward.on("error", () => socket.destroy())
+    socket.on("close", () => onward.destroy())
+    onward.on("close", () => socket.destroy())
+  })
+  server.on("clientError", (_error, socket) => socket.destroy())
+  await new Promise((resolve, reject) => server.once("error", reject).listen(file, resolve))
+  fs.chmodSync(file, 0o600)
+  return {
+    count,
+    interrupt() {
+      for (const response of held) response.write("interrupt\n")
+    },
+    close() {
+      for (const response of held) response.destroy()
+      server.close()
+      server.closeAllConnections()
+    },
+  }
+}

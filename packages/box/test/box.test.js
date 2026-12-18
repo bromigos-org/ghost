@@ -1,0 +1,285 @@
+import assert from "node:assert/strict"
+import { execFileSync, spawn } from "node:child_process"
+import fs from "node:fs"
+import http from "node:http"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { innerConfig, plainer, sandboxFlags, whyNot } from "../src/index.js"
+import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
+import { bringBack, clean, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
+
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src")
+const KEY = "sk-box-test-0123456789"
+const temp = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-box-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+const serve = async (t, handler) => {
+  const server = http.createServer(handler)
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => (server.close(), server.closeAllConnections()))
+  return `http://127.0.0.1:${server.address().port}`
+}
+const ask = (file, options, body = "") => new Promise((resolve, reject) => {
+  const request = http.request({ socketPath: file, ...options }, (answer) => {
+    let text = ""
+    answer.on("data", (chunk) => (text += chunk)).on("end", () => resolve({ status: answer.statusCode, headers: answer.headers, text }))
+  })
+  request.on("error", reject)
+  request.on("connect", (answer, socket) => (socket.destroy(), resolve({ status: answer.statusCode })))
+  request.end(body)
+})
+
+test("--sandbox and what belongs to it are taken out of the arguments", () => {
+  assert.deepEqual(sandboxFlags(["run", "fix --sandbox"]), { on: false, argv: ["run", "fix --sandbox"], hosts: null, maxRequests: 2000 })
+  const box = sandboxFlags(["--sandbox", "--allow-host=example.com,*.example.org", "run", "x", "--max-requests", "5", "--", "--sandbox"])
+  assert.deepEqual([box.on, box.argv, box.hosts.length, box.maxRequests], [true, ["run", "x", "--", "--sandbox"], 2, 5])
+  assert.deepEqual(sandboxFlags(["--sandbox", "--allow-host", "none"]).hosts, [])
+  assert.throws(() => sandboxFlags(["--allow-host", "example.com"]), /belongs to --sandbox/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--allow-host", "http://example.com/"]), /takes a host's name/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--max-requests", "0"]), /whole number/)
+})
+
+test("only the internet's own addresses are the internet", async () => {
+  for (const no of ["127.0.0.1", "0.0.0.0", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "100.100.1.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "64:ff9b::7f00:1", "2002:7f00:1::", "ff02::1", "x"]) assert.ok(!isInternet(no), no)
+  for (const yes of ["1.1.1.1", "172.32.0.1", "2606:4700::1111"]) assert.ok(isInternet(yes), yes)
+  const lookup = (found) => async () => found.map((address) => ({ address }))
+  assert.equal(await addressOf("a.example", { lookup: lookup(["1.1.1.1"]) }), "1.1.1.1")
+  assert.equal(await addressOf("a.example", { lookup: lookup(["1.1.1.1", "127.0.0.1"]) }), null, "one private address among them is enough")
+  assert.equal(await addressOf("a.example", { lookup: lookup([]) }), null)
+  // Ways to write 127.0.0.1 that are not an address to net.isIP go through the lookup, whose answer is checked.
+  for (const odd of ["2130706433", "0x7f.1", "127.1", "localhost"]) assert.equal(await addressOf(odd), null, odd)
+})
+
+test("the list of allowed hosts", () => {
+  const list = hostList(["example.com, *.example.org", "example.net:8443"])
+  for (const [host, port, yes] of [["example.com", 443, true], ["EXAMPLE.com.", 80, true], ["a.example.com", 443, false], ["a.example.org", 443, true], ["example.org", 443, false], ["notexample.org", 443, false], ["example.com", 22, false], ["example.net", 8443, true], ["example.net", 443, false]]) assert.equal(hostAllowed(list, host, port), yes, `${host}:${port}`)
+  assert.ok(hostAllowed(null, "any.example", 443) && !hostAllowed(null, "any.example", 25))
+  assert.ok(!hostAllowed([], "example.com", 443))
+})
+
+test("the sender gives the key to model requests only, and never gives it back", async (t) => {
+  const seen = []
+  const url = await serve(t, (request, response) => {
+    seen.push([request.method, request.url, request.headers.authorization, request.headers["x-own"]])
+    if (request.url.endsWith("/responses")) return response.writeHead(307, { location: "http://elsewhere.example/" }).end()
+    response.setHeader("content-type", "text/plain").setHeader("x-request-id", KEY).setHeader("set-cookie", "a=b")
+    const said = `you are ${request.headers.authorization}`
+    response.write(said.slice(0, 14))
+    setTimeout(() => response.end(said.slice(14)), 20)
+  })
+  const file = path.join(temp(t), "s")
+  const outside = await startOutside({ file, routes: { gateway: { url: `${url}/v1`, key: KEY }, gone: { url: "http://127.0.0.1:1", key: KEY } }, maxRequests: 3 })
+  t.after(() => outside.close())
+  const post = (at, headers = {}) => ask(file, { method: "POST", path: at, headers }, "{}")
+  const good = await post("/m/gateway/chat/completions", { authorization: "Bearer mine", "x-own": "1" })
+  assert.deepEqual([good.status, good.text, good.headers["x-request-id"], good.headers["set-cookie"]], [200, "you are Bearer [key]", undefined, undefined])
+  assert.deepEqual(seen, [["POST", "/v1/chat/completions", `Bearer ${KEY}`, undefined]])
+  for (const bad of ["/m/gateway/key/generate", "/m/gateway/spend/logs", "/m/gateway/../key/generate", "/m/gateway/chat/completions/../../key/generate", "/m/gateway/%2e%2e/key", "/m/gateway/chat/completions?x=1", "/m/other/chat/completions", "/m/__proto__/chat/completions", "/m/gateway//chat/completions", "/m/"]) assert.equal((await post(bad)).status, 403, bad)
+  assert.equal((await ask(file, { method: "DELETE", path: "/m/gateway/models" })).status, 403)
+  assert.equal(seen.length, 1, "none of those left")
+  const moved = await post("/m/gateway/responses")
+  assert.deepEqual([moved.status, moved.headers.location], [502, undefined])
+  const gone = await post("/m/gone/chat/completions")
+  assert.ok(gone.status === 502 && !gone.text.includes(KEY))
+  assert.equal((await post("/m/gateway/chat/completions")).status, 403, "the session's requests are used up")
+  assert.equal((await ask(file, { path: "/m/gateway/models" })).status, 200, "asking what there is goes on")
+  for (const at of ["127.0.0.1:" + new URL(url).port, "localhost:443", "[::1]:443", "169.254.169.254:80", "x", "a@b:443"]) assert.equal((await ask(file, { method: "CONNECT", path: at })).status, 403, at)
+  assert.equal((await ask(file, { path: `${url}/v1/models` })).status, 403, "nor as a whole address")
+})
+
+test("a key cut in pieces is still taken out", async () => {
+  const out = without("abcabd")
+  let text = ""
+  out.on("data", (chunk) => (text += chunk))
+  for (const piece of ["x ab", "c", "abd y abcab", "cabd", " abc"]) out.write(piece)
+  await new Promise((resolve) => out.end(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(text, "x [key] y abc[key] abc")
+})
+
+test("when the part outside stops, what is in the box ends", async (t) => {
+  const file = path.join(temp(t), "s")
+  const outside = await startOutside({ file, routes: {} })
+  const probe = net.createServer()
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve))
+  const { port } = probe.address()
+  await new Promise((resolve) => probe.close(resolve))
+  const child = spawn(process.execPath, [path.join(SRC, "inside.mjs"), file, String(port), "apart", "sh", "-c", "echo up; exec sleep 30"], { stdio: ["ignore", "pipe", "pipe"], detached: true })
+  t.after(() => { try { process.kill(-child.pid, "SIGKILL") } catch {} })
+  await new Promise((resolve) => child.stdout.once("data", resolve))
+  const ended = new Promise((resolve) => child.once("exit", resolve))
+  outside.close()
+  assert.equal(await ended, 1)
+})
+
+test("text from the box keeps its colours and loses every other control sequence", async () => {
+  const out = plainer()
+  let text = ""
+  out.on("data", (chunk) => (text += chunk))
+  for (const piece of ["\x1b[31mred\x1b[0m\n", "\x1b]52;c;ZXZpbA==\x07a", "\x1b]8;;http://x.example\x1b\\link\x1b]8;;\x1b\\", "\x1b[2", "Jb\x1b[6n", "\x9b5nc\x07\r\n", "é\x1bc"]) out.write(piece)
+  await new Promise((resolve) => out.end(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(text, "\x1b[31mred\x1b[0m\nalinkb5nc\r\né")
+})
+
+test("the inside's settings hold no key and nothing that leads outside", () => {
+  const made = innerConfig({ models: { local: "m" }, gateway: { url: "https://lab.example/v1", key: "keyring" }, mcp: { servers: { x: { headers: { a: "secret" } } } }, account: { store: "https://s.example" }, tickets: { url: "https://t.example" } }, { gateway: { url: "https://lab.example/v1", key: KEY }, desk: { url: "http://desk.example", key: KEY } })
+  assert.deepEqual(made, { models: { local: "m" }, gateway: { url: "http://127.0.0.1:7070/m/gateway", key: "none" }, servers: { desk: { url: "http://127.0.0.1:7070/m/desk", key: "none" } }, mirror: false })
+})
+
+test("where a box cannot be made, it says why", () => {
+  assert.match(whyNot({ platform: "darwin" }), /Linux only/)
+  assert.match(whyNot({ platform: "linux", bwrap: "/nonexistent/bwrap" }), /install the package bubblewrap/)
+  const fake = (t, text) => (fs.writeFileSync(t, `#!/bin/sh\n${text}`, { mode: 0o755 }), t)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-box-"))
+  try {
+    assert.match(whyNot({ platform: "linux", bwrap: fake(path.join(dir, "old"), "echo bubblewrap 0.6.1") }), /0\.8 or later, and this is 0\.6\.1/)
+    const denied = fake(path.join(dir, "denied"), '[ "$1" = --version ] && { echo bubblewrap 0.11.0; exit; }\necho "bwrap: setting up uid map: Permission denied" >&2; exit 1')
+    assert.match(whyNot({ platform: "linux", bwrap: denied, conf: dir }), /setting up uid map: Permission denied/)
+    assert.match(whyNot({ platform: "linux", bwrap: denied, conf: dir, terminal: true, tiocsti: () => "1" }), /type into your terminal/)
+    const off = fake(path.join(dir, "off"), '[ "$1" = --version ] && { echo bubblewrap 0.11.0; exit; }\necho "bwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)" >&2; exit 1')
+    assert.match(whyNot({ platform: "linux", bwrap: off, conf: dir }), /switched off on this system/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- the work, with the real git. `job` writes in the copy as a job would; nothing of it may run outside.
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+const put = (dir, files) => {
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true })
+    fs.writeFileSync(path.join(dir, name), text)
+  }
+}
+function repository(t) {
+  const dir = temp(t)
+  const root = path.join(dir, "mine")
+  fs.mkdirSync(root)
+  git(root, "init", "--quiet", "-b", "main")
+  put(root, { "a.txt": "a\n" })
+  git(root, "add", "-A")
+  git(root, "commit", "--quiet", "-m", "one")
+  return { dir, root, base: git(root, "rev-parse", "HEAD") }
+}
+// A job's work, as the bundle a box makes of it.
+function session(t, { dir, root, base }, job) {
+  const run = path.join(dir, "run")
+  const tree = path.join(run, "tree")
+  makeTree({ root, commit: base, tree })
+  git(tree, "reset", "--quiet", "--hard", "work")
+  job(tree)
+  git(tree, "add", "-A")
+  git(tree, "commit", "--quiet", "--allow-empty", "-m", "the job's")
+  git(tree, "update-ref", "refs/box/0", "HEAD")
+  const made = path.join(run, "made")
+  git(tree, "bundle", "create", "--quiet", "--version=2", made, "refs/box/0", "--not", base)
+  const bundle = path.join(run, "taken")
+  assert.ok(takeBundle(made, bundle))
+  return { tree, bundle }
+}
+const bringTo = (repo, work) => bringBack({ root: repo.root, bundle: work.bundle, base: repo.base, id: "t1", names: ["work"] })
+const refs = (root) => git(root, "for-each-ref", "--format=%(refname)").split("\n")
+
+test("the session's copy holds the commit's history, and no other branch, stash, setting or shared file", (t) => {
+  const repo = repository(t)
+  git(repo.root, "checkout", "--quiet", "-b", "private")
+  put(repo.root, { "secret.txt": "another branch" })
+  git(repo.root, "add", "-A")
+  git(repo.root, "commit", "--quiet", "-m", "private")
+  const other = git(repo.root, "rev-parse", "HEAD:secret.txt")
+  git(repo.root, "checkout", "--quiet", "main")
+  put(repo.root, { "a.txt": "stashed" })
+  git(repo.root, "stash")
+  const stashed = git(repo.root, "rev-parse", "stash@{0}:a.txt")
+  git(repo.root, "config", "remote.origin.url", "https://me:token@example.com/x")
+  const tree = path.join(repo.dir, "run", "tree")
+  makeTree({ root: repo.root, commit: repo.base, tree })
+  assert.equal(git(tree, "cat-file", "-t", repo.base), "commit")
+  for (const gone of [other, stashed]) assert.throws(() => git(tree, "cat-file", "-e", gone))
+  assert.ok(!fs.readFileSync(path.join(tree, ".git", "config"), "utf8").includes("token"))
+  assert.ok(!fs.existsSync(path.join(tree, ".git", "objects", "info", "alternates")))
+  const files = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(folder, entry.name)) : [fs.statSync(path.join(folder, entry.name))]))
+  assert.ok(files(path.join(tree, ".git")).every((info) => info.nlink === 1), "no file is shared with yours")
+  assert.deepEqual(refs(repo.root).filter((ref) => ref.startsWith("refs/ghost")), [])
+})
+
+test("the work comes back as a new branch, and nothing is checked out", (t) => {
+  const repo = repository(t)
+  const work = session(t, repo, (tree) => put(tree, { "b.txt": "b", ".envrc": "x", "src/package.json": "{}", "odd\u001b[31m.txt": "" }))
+  const [branch] = bringTo(repo, work)
+  assert.deepEqual([branch.branch, branch.commits, branch.hidden], ["sandbox/t1", ["the job's"], null])
+  assert.deepEqual(branch.runs.map(({ file }) => file), [".envrc", "src/package.json"])
+  assert.ok(branch.files.includes("odd?[31m.txt"))
+  assert.deepEqual(fs.readdirSync(repo.root).sort(), [".git", "a.txt"])
+  assert.deepEqual(refs(repo.root), ["refs/heads/main", "refs/heads/sandbox/t1"])
+  assert.throws(() => bringTo(repo, work), /update-ref failed/, "a branch that exists is not moved")
+})
+
+const hidden = {
+  "a bare repository": { "docs/HEAD": "ref: refs/heads/main\n", "docs/objects/x": "", "docs/refs/x": "", "docs/config": "[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = touch RAN\n" },
+  "one split over two folders": { "docs/x/HEAD": "ref: refs/heads/main\n", "docs/x/commondir": "../y\n", "docs/y/objects/x": "", "docs/y/refs/x": "", "docs/y/config": "[core]\n\tpager = touch RAN\n" },
+  "one in other letters": { "docs/head": "ref: refs/heads/main\n", "docs/Objects/x": "", "docs/Refs/x": "" },
+}
+for (const [what, files] of Object.entries(hidden))
+  test(`a branch with ${what} is refused, also when a later commit takes it out again`, (t) => {
+    for (const removed of [false, true]) {
+      const repo = repository(t)
+      const work = session(t, repo, (tree) => {
+        put(tree, files)
+        if (!removed) return
+        git(tree, "add", "-A")
+        git(tree, "commit", "--quiet", "-m", "in")
+        fs.rmSync(path.join(tree, "docs"), { recursive: true })
+      })
+      const [branch] = bringTo(repo, work)
+      assert.match(branch.hidden, /^docs/)
+      assert.deepEqual(refs(repo.root), ["refs/heads/main"], "no branch, and nothing left behind")
+    }
+  })
+
+test("folders that only look a little like a repository are fine", () => {
+  assert.equal(hiddenRepository(["src/objects/a.js", "src/refs/b.js", "HEAD.md"], ["src/head.js"]), null)
+  assert.equal(hiddenRepository(["a.js"], ["fixtures/HEAD", "fixtures/objects/x"]), null, "yours, and not touched")
+})
+
+test("your hooks in the repository's own folder are named first", () => {
+  assert.match(whatRuns([".tools/hooks-of-mine/post-checkout"], ".tools/hooks-of-mine")[0].why, /checking the branch out runs it/)
+  for (const file of [".gitattributes", "a/.lfsconfig", ".husky/pre-commit", ".vscode/tasks.json", ".github/workflows/ci.yml", "Makefile"]) assert.equal(whatRuns([file]).length, 1, file)
+  assert.equal(whatRuns(["src/index.js"]).length, 0)
+})
+
+test("a bundle that is a link, a pipe, too big or of another kind is not read", (t) => {
+  const dir = temp(t)
+  const at = (name) => path.join(dir, name)
+  assert.equal(takeBundle(at("none"), at("o1")), false)
+  fs.writeFileSync(at("secret"), "# v2 git bundle\n\n")
+  fs.symlinkSync(at("secret"), at("link"))
+  execFileSync("mkfifo", [at("pipe")])
+  fs.writeFileSync(at("v3"), "# v3 git bundle\n@filter=blob:none\n\n")
+  fs.writeFileSync(at("named"), `# v2 git bundle\n${"a".repeat(40)} refs/heads/main\n\n`)
+  for (const name of ["link", "pipe", "v3", "named"]) assert.throws(() => takeBundle(at(name), at(`o-${name}`)), /did not come back|does not take/, name)
+  assert.throws(() => takeBundle(at("secret"), at("o2"), { limit: 4 }), /more than ghost takes/)
+})
+
+test("files kept after a failure are no repository any more, in any folder", (t) => {
+  const dir = temp(t)
+  put(dir, { ".git/HEAD": "ref: refs/heads/main\n", ".git/objects/x": "", "sub/.git/config": "", "sub2/.git": "gitdir: ../x", "deep/er/HEAD": "ref: refs/heads/main\n", "deep/er/commondir": "../y", "fine/HEAD": "text" })
+  disarm(dir)
+  const names = fs.readdirSync(dir, { recursive: true }).map(String)
+  assert.ok(!names.some((name) => path.basename(name) === ".git"))
+  assert.deepEqual(names.filter((name) => path.basename(name) === "HEAD"), ["fine/HEAD"])
+})
+
+test("a folder in no repository, or one with no commit, is refused", (t) => {
+  const dir = temp(t)
+  assert.throws(() => repositoryOf(dir), /works in a git repository/)
+  git(dir, "init", "--quiet")
+  assert.throws(() => repositoryOf(dir), /has none yet/)
+  assert.equal(clean("a\u202eb\nc"), "a?b?c")
+})

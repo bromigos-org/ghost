@@ -127,6 +127,17 @@ jobs:
         env:
           CHANNEL: ${{ matrix.channel }}
         run: node contract/environment.mjs "$CHANNEL" && node contract/connected.mjs "$CHANNEL" && node contract/trust.mjs "$CHANNEL"
+      - name: ghost --sandbox, inside and outside
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        # Ubuntu lets only programs with an AppArmor profile make user namespaces: the profile docs/sandbox.md gives.
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap-ghost /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap-ghost
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost
+          fi
+          node contract/sandbox.mjs "$CHANNEL"
 
   latest:
     name: Contract on OpenCode latest
