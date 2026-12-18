@@ -657,6 +657,12 @@ After a yes the repository's settings load as they do in OpenCode, with one limi
 only to the addresses you connected, whatever the settings say. A session started over the control socket in
 another folder that has settings of its own needs a yes for that folder too. `contract/trust.mjs` checks all this.
 
+Two things the question doesn't cover:
+
+- Moving to another folder inside an open terminal, in a ghost you started in a repository you said yes to. That
+  folder's settings load without a question. Start ghost in the other folder instead.
+- A job runs as you, so it could write an answer into `trusted.json` itself. `ghost trust --list` shows what is there.
+
 ## Which models answer
 
 A session is answered by a model you connected, or not at all. OpenCode comes with free models on its own host
