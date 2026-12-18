@@ -8,6 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { delegate } from "../server.js"
 import { createChildren, maxChildren } from "../lib/children.js"
+import { createRunWait } from "../lib/runwait.js"
 import { makeWorktree } from "../lib/worktree.js"
 import { createRelay } from "../lib/relay.js"
 import { resolveAll, agentId } from "../../../packages/jobs/src/index.js"
@@ -279,4 +280,37 @@ test("a job in its own worktree has its answer sent to the caller when it ends, 
   relay.watch("ses_job2", { caller: "ses_lead", name: "the Designer", tree })
   await relay.ended("ses_job2", "failed")
   assert.match(prompts[1].text, /which ended \(failed\)\..*\n\n\(it ended without an answer\)$/s)
+})
+
+test("ghost run holds the Lead until every job's answer has arrived, and no longer", async () => {
+  const children = createChildren({ max: 1 })
+  let push
+  const queue = []
+  const events = { async *[Symbol.asyncIterator]() { for (;;) { while (queue.length) yield queue.shift(); await new Promise((resolve) => (push = resolve)) } } }
+  const send = (type, inboxID) => (queue.push({ type: `session.inbox.${type}`, data: { sessionID: "lead", inboxID } }), push?.())
+  const wait = createRunWait({ subscribe: () => events, children, graceMs: 120, pollMs: 5 })
+  const held = async (promise, ms = 40) => (await Promise.race([promise.then(() => "free"), new Promise((resolve) => setTimeout(resolve, ms, "held"))])) === "held"
+  const idle = () => wait.idle({ sessionID: "lead" })
+  assert.ok(!(await held(idle())), "nothing was handed out")
+  await children.admit("lead", async () => "one").started
+  children.admit("lead", async () => "two")
+  const first = idle()
+  assert.ok(await held(first), "one job works, one is in line")
+  wait.ended(children.finished("one"))
+  assert.ok(await held(first), "its answer is still on the way, and the second works")
+  send("enqueued", "a")
+  assert.ok(!(await held(first)), "an answer is there: the Lead gets its turn")
+  send("delivered", "a")
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  wait.ended(children.finished("two"))
+  const second = idle()
+  assert.ok(await held(second), "the last job ended before the Lead was idle: its answer is awaited")
+  send("enqueued", "b")
+  assert.ok(!(await held(second)))
+  send("delivered", "b")
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.ok(!(await held(idle())), "all answers are in")
+  wait.ended("lead")
+  assert.ok(!(await held(idle(), 300)), "an answer that never comes does not hold the run for ever")
+  wait.close()
 })

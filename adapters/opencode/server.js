@@ -41,6 +41,7 @@ import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js
 import { instructionText } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
+import { createRunWait, waitsInRun } from "./lib/runwait.js"
 import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
@@ -318,6 +319,11 @@ export async function setup(ctx) {
       if (event.model?.providerID === "opencode" && !hosted.has(event.model.id)) throw new Error(`ghost sent nothing: ${event.model.id} is a model on OpenCode's own host, and you have not connected it (ghost.json "opencodeModels")`)
     }, { providerID: "opencode" }),
   )
+  // `ghost run` waits for the jobs the Lead handed work to (lib/runwait.js).
+  if (waitsInRun()) {
+    hub.runWait ??= createRunWait({ subscribe: (input) => ctx.event.subscribe(input), children: hub.children })
+    registrations.push(await ctx.session.hook("experimental.idle", (event) => hub.runWait.idle(event)))
+  }
   // Each server's key, on its way out, for that server only (packages/keys).
   for (const id of new Set([provider, ...Object.values(options.servers ?? {}).filter((entry) => entry?.url).map((entry) => entry.provider)]))
     registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))

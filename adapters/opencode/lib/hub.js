@@ -175,7 +175,7 @@ function createHub(options, { applySteer, tool, forget }) {
         if (SUBSCRIBED.includes(event.type)) await hub.translator.handle(event).catch(() => {})
         if (ENDED.includes(event.type)) {
           await hub.relay.ended(event.data?.sessionID, event.type.split(".").at(-1)).catch((error) => console.error(`ghost: a job's answer did not reach its caller: ${error.message}`))
-          hub.children.finished(event.data?.sessionID)
+          hub.runWait?.ended(hub.children.finished(event.data?.sessionID))
         }
         if (hub.fallover) await hub.fallover.handle(event).catch((error) => console.error(`ghost: plan fallover: ${error.message}`))
       }
@@ -251,6 +251,8 @@ function createHub(options, { applySteer, tool, forget }) {
         offReviews()
         hub.fallover?.close()
         hub.guard?.close()
+        hub.runWait?.close()
+        hub.runWait = null
         offMade()
         offAccount()
         await accountWatch?.stop()
