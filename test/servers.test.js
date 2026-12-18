@@ -69,7 +69,7 @@ describe("an old single-gateway ghost.json", () => {
       const { home, env, config, write } = clean()
       write(JSON.stringify(sample.config).replaceAll("<LIVE>", gateway.url).replaceAll("<HOME>", home))
       if (sample.keyFile) fs.writeFileSync(path.join(config, "gateway.key"), "sk-golden-0123\n", { mode: 0o600 })
-      const result = await run(["config"], env)
+      const result = await run(["config", "--check"], env)
       assert.equal(result.status, 0, result.stderr)
       // What ghost adds from your other tools (packages/context) came later and is the same for every sample.
       const { instructions, skills, ...rest } = JSON.parse(result.stdout)
@@ -111,7 +111,7 @@ describe("two computers, no gateway", () => {
     kept.models = { "local-coder": "desk/qwen3-coder:30b", local: "laptop/qwen3:4b" }
     kept.fallover = { chains: { scout: ["local", "desk/qwen3:8b"] } }
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify(kept))
-    const settings = await run(["config"], env)
+    const settings = await run(["config", "--check"], env)
     assert.equal(settings.status, 0, settings.stderr)
     assert.ok(!settings.stdout.includes("sk-laptop"), "never a key in OpenCode's settings")
     const out = JSON.parse(settings.stdout)
@@ -133,7 +133,7 @@ describe("two computers, no gateway", () => {
     const { env, write } = clean()
     const off = await closedUrl()
     write({ servers: { desk: { url: desk.url }, attic: { url: off } }, models: { local: "attic/qwen3:8b", "local-coder": "desk/qwen3-coder:30b" } })
-    const result = await run(["doctor", "--models"], env)
+    const result = await run(["doctor", "--models", "--check"], env)
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /^gateway: not set \(only roles on a named server can run\)$/m)
     assert.match(result.stdout, new RegExp(`^server desk: up, 2 models \\(${desk.url.replaceAll(".", "\\.")}\\)$`, "m"))
@@ -142,11 +142,11 @@ describe("two computers, no gateway", () => {
     assert.match(result.stdout, /^local-coder +desk +qwen3-coder:30b +yes$/m)
     assert.match(result.stdout, /^chatgpt-main +gateway +chatgpt-main +no gateway set$/m)
     assert.match(result.stdout, /^@triage +desk\/qwen3-coder:30b +desk /m, "Triage's first rung is on the attic, which is off")
-    const json = JSON.parse((await run(["doctor", "--models", "--json"], env)).stdout)
+    const json = JSON.parse((await run(["doctor", "--models", "--check", "--json"], env)).stdout)
     assert.deepEqual(json.servers.map((s) => [s.name, s.up]), [["gateway", null], ["desk", true], ["attic", false]])
 
     // A server that is down at start is listed for OpenCode, so a session can move back once it answers.
-    const settings = JSON.parse((await run(["config"], env)).stdout)
+    const settings = JSON.parse((await run(["config", "--check"], env)).stdout)
     assert.deepEqual(settings.plugins[0].options.serversDown, ["attic"])
     assert.deepEqual(Object.keys(settings.providers["ghost-attic"].models), ["qwen3:8b"])
   })
@@ -169,7 +169,7 @@ describe("two computers, no gateway", () => {
     assert.match((await run(["setup", "--server", "desk"], env)).stderr, /ghost setup --server <name> --url <url>/)
     assert.match((await run(["setup", "--scan", "--bogus"], env)).stderr, /unknown option --bogus/)
     write({ servers: { desk: { url: "desk" } } })
-    const bad = await run(["config"], env)
+    const bad = await run(["config", "--check"], env)
     assert.notEqual(bad.status, 0)
     assert.match(bad.stderr, /servers\.desk: "url" is the server's http\(s\) address/)
   })

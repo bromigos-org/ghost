@@ -36,7 +36,7 @@ function config(ghostJson) {
     fs.writeFileSync(path.join(env.XDG_CONFIG_HOME, "ghost-shift", "ghost.json"), JSON.stringify(ghostJson))
   }
   // Not spawnSync: the fake gateway answers from this same process.
-  const child = spawn(process.execPath, [GHOST, "config"], { cwd: dir, env })
+  const child = spawn(process.execPath, [GHOST, "config", "--check"], { cwd: dir, env })
   let stdout = ""
   let stderr = ""
   child.stdout.on("data", (chunk) => (stdout += chunk))

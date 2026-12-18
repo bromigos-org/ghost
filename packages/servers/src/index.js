@@ -53,8 +53,10 @@ const trim = (url) => (url || "").trim().replace(/\/+$/, "")
 
 // One named server as ghost uses it now: { name, url, key, keyFrom, ca, missingKey }. Its key from the
 // environment (GHOST_SERVER_<NAME>_KEY), else where ghost.json says it is kept.
-export function resolveServer(name, saved = {}, { configFile, env = process.env } = {}) {
+// `withKey: false`: no key is read from anywhere.
+export function resolveServer(name, saved = {}, { configFile, env = process.env, withKey = true } = {}) {
   const url = trim(saved.url)
+  if (!withKey) return { name, url, key: "", keyFrom: null, ca: saved.ca || null, missingKey: null }
   let key = env[keyEnv(name)] || ""
   let keyFrom = key ? "environment" : null
   const store = saved.key ?? "none"

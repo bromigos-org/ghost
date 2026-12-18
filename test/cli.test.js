@@ -73,9 +73,9 @@ describe("ghost setup", () => {
     assert.equal(fs.statSync(path.join(config, "gateway.key")).mode & 0o777, 0o600)
 
     // Later shells need nothing set: the doctor and OpenCode's settings use what setup kept.
-    const doctor = await run(["doctor", "--models"], env)
+    const doctor = await run(["doctor", "--models", "--check"], env)
     assert.match(doctor.stdout, /^gateway: 3 models answer$/m)
-    const settings = await run(["config"], env)
+    const settings = await run(["config", "--check"], env)
     assert.equal(settings.status, 0, settings.stderr)
     assert.equal(JSON.parse(settings.stdout).providers.lab.settings.apiKey, "added-by-ghost")
     assert.equal(JSON.parse(settings.stdout).providers.lab.settings.baseURL, url)
@@ -144,13 +144,13 @@ describe("ghost config", () => {
     const { env, config } = clean()
     fs.mkdirSync(config, { recursive: true })
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ guard: { mode: "redirect" } }))
-    const ok = await run(["config"], env)
+    const ok = await run(["config", "--check"], env)
     assert.equal(ok.status, 0, ok.stderr)
     const plugins = JSON.parse(ok.stdout).plugins
     assert.deepEqual(plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode"))).options.guard, { mode: "redirect" })
     assert.deepEqual(plugins.find((entry) => entry.package.endsWith("opencode-layer")).options, { loopGuard: false })
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ guard: { mode: "sometimes" } }))
-    const bad = await run(["config"], env)
+    const bad = await run(["config", "--check"], env)
     assert.notEqual(bad.status, 0)
     assert.match(bad.stderr, /"guard" is false or \{ "mode": "stop_first" \| "redirect" \| "off"/)
   })
@@ -159,12 +159,12 @@ describe("ghost config", () => {
     const { env, config } = clean()
     fs.mkdirSync(config, { recursive: true })
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ delegation: { maxChildren: 5, worktrees: false } }))
-    const ok = await run(["config"], env)
+    const ok = await run(["config", "--check"], env)
     assert.equal(ok.status, 0, ok.stderr)
     const plugin = JSON.parse(ok.stdout).plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode")))
     assert.deepEqual(plugin.options.delegation, { maxChildren: 5, worktrees: false })
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ delegation: { maxChildren: 0 } }))
-    const bad = await run(["config"], env)
+    const bad = await run(["config", "--check"], env)
     assert.notEqual(bad.status, 0)
     assert.match(bad.stderr, /delegation\.maxChildren" is how many delegated jobs run at once/)
   })
@@ -178,7 +178,7 @@ describe("ghost config", () => {
     assert.equal(local.status, 0, local.stderr)
     const kept = JSON.parse(fs.readFileSync(path.join(config, "ghost.json"), "utf8"))
     assert.deepEqual(kept.mcp.servers.fs, { type: "local", command: ["node", "server.js", "--root", "."] })
-    const settings = await run(["config"], env)
+    const settings = await run(["config", "--check"], env)
     assert.equal(settings.status, 0, settings.stderr)
     assert.deepEqual(JSON.parse(settings.stdout).mcp, {
       servers: {
@@ -188,16 +188,16 @@ describe("ghost config", () => {
     })
     const trusted = await run(["mcp", "trust", "docs", "--read-only", "search"], env)
     assert.equal(trusted.status, 0, trusted.stderr)
-    const withTrust = JSON.parse((await run(["config"], env)).stdout)
+    const withTrust = JSON.parse((await run(["config", "--check"], env)).stdout)
     assert.equal(withTrust.mcp.servers.docs.readOnlyTools, undefined, "readOnlyTools is ghost's own, not OpenCode's")
     const plugin = withTrust.plugins.find((entry) => entry.package.endsWith(path.join("adapters", "opencode")))
     assert.deepEqual(plugin.options.mcpReadOnly, { docs: ["search"] })
     const listed = await run(["mcp", "list"], env)
     assert.match(listed.stdout, /fs\tlocal\tnode server\.js --root \./)
     assert.equal((await run(["mcp", "remove", "fs"], env)).status, 0)
-    assert.deepEqual(Object.keys(JSON.parse((await run(["config"], env)).stdout).mcp.servers), ["docs"])
+    assert.deepEqual(Object.keys(JSON.parse((await run(["config", "--check"], env)).stdout).mcp.servers), ["docs"])
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ mcp: { servers: { x: { type: "remote" } } } }))
-    const bad = await run(["config"], env)
+    const bad = await run(["config", "--check"], env)
     assert.notEqual(bad.status, 0)
     assert.match(bad.stderr, /mcp\.servers\.x: "url" is the server's http\(s\) address/)
   })
@@ -209,7 +209,7 @@ describe("ghost context", () => {
     const put = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text))
     put(path.join(home, ".codex", "AGENTS.md"), "my rules")
     put(path.join(home, ".cursor", "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Takes notes. Use it for notes.\n---\nBody\n")
-    const settings = JSON.parse((await run(["config"], env)).stdout)
+    const settings = JSON.parse((await run(["config", "--check"], env)).stdout)
     assert.deepEqual(settings.instructions, [path.join(home, ".codex", "AGENTS.md"), "CLAUDE.md"])
     assert.deepEqual(settings.skills, [path.join(home, ".cursor", "skills"), ".github/skills", ".cursor/skills", ".gemini/skills", ".devin/skills"])
     const listed = await run(["context", home], env)
@@ -218,11 +218,11 @@ describe("ghost context", () => {
     assert.match(listed.stdout, /✓ notes {2}~\/\.cursor\/skills\/notes {2}\(Cursor\)/)
     fs.mkdirSync(config, { recursive: true })
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ context: { instructions: false, skills: false } }))
-    const off = JSON.parse((await run(["config"], env)).stdout)
+    const off = JSON.parse((await run(["config", "--check"], env)).stdout)
     assert.equal(off.instructions, undefined)
     assert.equal(off.skills, undefined)
     fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ context: { skills: "yes" } }))
-    const bad = await run(["config"], env)
+    const bad = await run(["config", "--check"], env)
     assert.notEqual(bad.status, 0)
     assert.match(bad.stderr, /"context" is \{ "instructions"/)
   })
@@ -244,7 +244,7 @@ describe("the npm package", () => {
     const help = spawnSync(bin, ["--help"], { env: withNode, encoding: "utf8", ...SYNC })
     assert.equal(help.status, 0, help.stderr)
     assert.match(help.stdout, /^ghost: /)
-    const doctor = spawnSync(bin, ["doctor", "--models"], { env: withNode, encoding: "utf8", ...SYNC })
+    const doctor = spawnSync(bin, ["doctor", "--models", "--check"], { env: withNode, encoding: "utf8", ...SYNC })
     assert.equal(doctor.status, 0, doctor.stderr)
     assert.match(doctor.stdout, /^@lead /m)
   })
@@ -338,7 +338,7 @@ describe("ghost tickets", () => {
     assert.deepEqual(JSON.parse(saved).tickets, { url: serviceUrl, companies: path.join(home, "companies.json"), key: "file" })
     assert.ok(!saved.includes(TICKETS_KEY), "the key is never in ghost.json")
     assert.equal(fs.readFileSync(path.join(config, "tickets.key"), "utf8").trim(), TICKETS_KEY)
-    const settings = await runIn(["config"], env, repo)
+    const settings = await runIn(["config", "--check"], env, repo)
     const plugin = JSON.parse(settings.stdout).plugins[0].options
     assert.deepEqual(plugin.tickets, { url: serviceUrl, companies: path.join(home, "companies.json") })
     assert.ok(!settings.stdout.includes(TICKETS_KEY))
@@ -433,7 +433,7 @@ describe("your own Claude Code (ghost.json \"claude\")", () => {
     fs.writeFileSync(path.join(c.config, "ghost.json"), JSON.stringify({ gateway: { url, key: "none" }, ...(claude === undefined ? {} : { claude }) }))
     return { ...c, env: { ...c.env, PATH: path.dirname(process.execPath), GHOST_GATEWAY_KEY: KEY, ...more } }
   }
-  const config = async (c) => JSON.parse((await run(["config"], c.env)).stdout)
+  const config = async (c) => JSON.parse((await run(["config", "--check"], c.env)).stdout)
 
   it("is off until it is connected, and then gives OpenCode the CC: rungs' models, with no key and no URL", async () => {
     const off = await config(home())
@@ -448,11 +448,11 @@ describe("your own Claude Code (ghost.json \"claude\")", () => {
   it("stays off while it is signed out, and the doctor says why", async () => {
     const c = home({ command: FAKE }, { FAKE_CLAUDE_AUTH: "none" })
     assert.equal((await config(c)).providers["claude-code"], undefined)
-    assert.match((await run(["doctor", "--models"], c.env)).stdout, /Claude Code: off \(Claude Code is not signed in: run claude and sign in there/)
-    const ready = (await run(["doctor", "--models"], home({ command: FAKE }).env)).stdout
+    assert.match((await run(["doctor", "--models", "--check"], c.env)).stdout, /Claude Code: off \(Claude Code is not signed in: run claude and sign in there/)
+    const ready = (await run(["doctor", "--models", "--check"], home({ command: FAKE }).env)).stdout
     assert.match(ready, /Claude Code: 2\.1\.350, signed in/)
     assert.match(ready, /@planner +opus-5\.5 /)
-    assert.match((await run(["config"], home("yes").env)).stderr, /"claude" is true, false or/)
+    assert.match((await run(["config", "--check"], home("yes").env)).stderr, /"claude" is true, false or/)
   })
   it("ghost setup --claude connects it, --lead puts the Lead on it, --no-claude lets go; signed out, nothing is saved", async () => {
     const c = home(undefined, { FAKE_CLAUDE_AUTH: "none" })
@@ -475,11 +475,40 @@ describe("your own Claude Code (ghost.json \"claude\")", () => {
     const settings = await config(c)
     assert.equal(settings.model, "claude-code/opus-5.5")
     assert.equal(settings.plugins[0].options.fallover.chains.lead[0], "CC:opus-5.5")
-    assert.match((await run(["doctor", "--models"], c.env)).stdout, /@lead +opus-5\.5 +claude-code/)
+    assert.match((await run(["doctor", "--models", "--check"], c.env)).stdout, /@lead +opus-5\.5 +claude-code/)
     await run(["setup", "--claude", "--no-lead"], c.env)
     assert.equal(saved().claude, true)
     assert.equal((await run(["setup", "--no-claude"], c.env)).status, 0)
     assert.deepEqual(Object.keys(saved()), ["gateway"])
     assert.equal((await run(["setup", "--claude", "--token", "x"], c.env)).status, 2)
   })
+})
+
+it("ghost config and ghost doctor --models read no key and ask nothing, unless --check", { skip: process.platform !== "linux" && "Linux only" }, async () => {
+  const dir = tempDir("ghost-look-")
+  let listener
+  try {
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin)
+    fs.mkdirSync(path.join(dir, "config", "ghost-shift"), { recursive: true })
+    for (const name of ["secret-tool", "claude"]) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >> "${dir}/asked"\n`, { mode: 0o755 })
+    listener = http.createServer((request, response) => (fs.appendFileSync(path.join(dir, "asked"), `http ${request.url}\n`), response.end("{}")))
+    await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve))
+    const url = `http://127.0.0.1:${listener.address().port}`
+    fs.writeFileSync(path.join(dir, "config", "ghost-shift", "ghost.json"), JSON.stringify({ gateway: { url: `${url}/v1`, key: "keyring" }, servers: { desk: { url: `${url}/d`, key: "file" } }, claude: true, mirror: false }))
+    fs.writeFileSync(path.join(dir, "config", "ghost-shift", "server-desk.key"), "sk-desk", { mode: 0o600 })
+    const env = { PATH: `${bin}:${process.env.PATH}`, HOME: dir, XDG_CONFIG_HOME: path.join(dir, "config"), XDG_STATE_HOME: path.join(dir, "state"), XDG_DATA_HOME: path.join(dir, "data"), GHOST_MIRROR: "off" }
+    const asked = () => (fs.existsSync(path.join(dir, "asked")) ? fs.readFileSync(path.join(dir, "asked"), "utf8").trim().split("\n") : [])
+    for (const args of [["config"], ["doctor", "--models"], ["doctor", "--models", "--json"]]) {
+      const result = await run(args, env)
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(asked(), [], args.join(" "))
+    }
+    assert.match((await run(["doctor", "--models"], env)).stdout, /gateway: http:\/\/127\.0\.0\.1:\d+\/v1, not checked\nserver desk: http:\/\/127\.0\.0\.1:\d+\/d, not checked\nClaude Code: not checked/)
+    await run(["doctor", "--models", "--check"], env)
+    assert.ok(["secret-tool", "claude", "http /d/models"].every((what) => asked().includes(what)), asked().join(", "))
+  } finally {
+    listener?.close()
+    listener?.closeAllConnections()
+  }
 })
