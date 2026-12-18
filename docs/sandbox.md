@@ -4,6 +4,7 @@
 ghost --sandbox                          # the terminal, in a sandbox
 ghost --sandbox run "fix the failing test"
 ghost --sandbox --allow-host registry.npmjs.org --allow-host '*.pythonhosted.org' run "..."
+ghost --sandbox --read ~/datasets run "..."   # one folder of yours, read-only
 ```
 
 `--sandbox` runs the whole session in a box: ghost, OpenCode, and every program a job starts, including its
@@ -25,8 +26,12 @@ and starts nothing.
 | The rest of `/etc` | Only certificates, name lookup and the linker's files |
 | `/usr` | Read-only |
 
-Inside the box, the session's own home holds its OpenCode database, sign-ins, caches and the jobs' worktrees. It
-stays between sessions of the same repository, so `ghost --sandbox -c` goes on with the last session.
+Inside the box, the session's own home holds its OpenCode database, caches and the jobs' worktrees. The home is
+new for each session, so nothing a job leaves in it (a program on its PATH, a plugin) is there the next time. Only
+the session store is kept, so `ghost --sandbox -c` goes on with the last session.
+
+`--read <folder>` lets one folder of yours in, read-only, at the same path. ghost refuses your home folder and the
+folders above it.
 
 ### The model requests
 
@@ -82,9 +87,11 @@ repository.
 - **A job can spend your model requests**, up to `--max-requests`. It can't take the key away with it.
 - **Your next build runs the job's code** once you take the branch. Look at the files ghost names.
 - **What the terminal shows comes from inside the box.** With `ghost --sandbox run`, ghost takes every control
-  sequence but colours out of what it prints. On the terminal, the whole screen is drawn inside the box, so its
-  text can say anything. ghost refuses the terminal where a program could type into it (`dev.tty.legacy_tiocsti`
-  not 0, on kernels before 6.2).
+  sequence but colours out of what it prints. On the terminal, the whole screen is drawn inside the box and passed
+  to your terminal as it is: a job could write to your clipboard (OSC 52), so that what you paste next is its
+  command, show links (OSC 8), or send your terminal other requests. ghost refuses the terminal where a program
+  could type into it (`dev.tty.legacy_tiocsti` not 0, on kernels before 6.2). For a repository you don't trust,
+  use `ghost --sandbox run`.
 - **A fault in the Linux kernel or in bubblewrap** could open the box. For code nobody trusts, use a virtual
   machine.
 
@@ -123,6 +130,8 @@ when an administrator says so:
 | `--allow-host` | `packages/box/src/outside.js` (`hostList`, `hostAllowed`) | `contract/sandbox.mjs`; `packages/box/test` |
 | The key outside; model paths only; no redirect; the key taken out of answers; `--max-requests` | `packages/box/src/outside.js` (`send`, `without`) | `contract/sandbox.mjs`: the key in no process, its memory or files in the box; `/key/generate` refused; `packages/box/test` |
 | The session ends when the part outside does | `packages/box/src/inside.mjs`, bubblewrap's `--die-with-parent` | `contract/sandbox.mjs` (killed half way); `packages/box/test` |
+| OpenCode's program alone, no other file of its folder; a new home each session, with only the session store carried over as plain files; `--read` never your home | `packages/box/src/index.js` (`runSandboxed`, `copyPlain`, `readable`) | `packages/box/test` |
+| The boxes that copy and collect stop after 10 minutes; the files are then kept, disarmed | `packages/box/src/index.js` (`HELPER_MS`) | not by a check |
 | A copy of one commit's history: no other branch, stash, setting or shared file | `packages/box/src/work.js` (`makeTree`) | `packages/box/test` |
 | The work back as a bundle, taken only as a plain file of the old kind, under names ghost chose; nothing checked out | `packages/box/src/work.js` (`takeBundle`, `bringBack`) | `packages/box/test`; `contract/sandbox.mjs` |
 | Hidden repositories refused, in any commit, also split over two folders, in any case | `packages/box/src/work.js` (`hiddenRepository`) | `packages/box/test` |

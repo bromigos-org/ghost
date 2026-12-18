@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { innerConfig, plainer, sandboxFlags, whyNot } from "../src/index.js"
+import { copyPlain, innerConfig, plainer, sandboxFlags, whyNot } from "../src/index.js"
 import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
 import { bringBack, clean, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
 
@@ -35,17 +35,23 @@ const ask = (file, options, body = "") => new Promise((resolve, reject) => {
 })
 
 test("--sandbox and what belongs to it are taken out of the arguments", () => {
-  assert.deepEqual(sandboxFlags(["run", "fix --sandbox"]), { on: false, argv: ["run", "fix --sandbox"], hosts: null, maxRequests: 2000 })
+  assert.deepEqual(sandboxFlags(["run", "fix --sandbox"]), { on: false, argv: ["run", "fix --sandbox"], hosts: null, maxRequests: 2000, reads: [] })
   const box = sandboxFlags(["--sandbox", "--allow-host=example.com,*.example.org", "run", "x", "--max-requests", "5", "--", "--sandbox"])
   assert.deepEqual([box.on, box.argv, box.hosts.length, box.maxRequests], [true, ["run", "x", "--", "--sandbox"], 2, 5])
   assert.deepEqual(sandboxFlags(["--sandbox", "--allow-host", "none"]).hosts, [])
   assert.throws(() => sandboxFlags(["--allow-host", "example.com"]), /belongs to --sandbox/)
   assert.throws(() => sandboxFlags(["--sandbox", "--allow-host", "http://example.com/"]), /takes a host's name/)
   assert.throws(() => sandboxFlags(["--sandbox", "--max-requests", "0"]), /whole number/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", "/usr/share"]), /a folder of its own there/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", "/"]), /your home folder/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", os.homedir()]), /your home folder/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", "/nonexistent-ghost"]), /there is no folder/)
+  assert.throws(() => sandboxFlags(["--read", "/srv"]), /belongs to --sandbox/)
+
 })
 
 test("only the internet's own addresses are the internet", async () => {
-  for (const no of ["127.0.0.1", "0.0.0.0", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "100.100.1.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "64:ff9b::7f00:1", "2002:7f00:1::", "ff02::1", "x"]) assert.ok(!isInternet(no), no)
+  for (const no of ["127.0.0.1", "0.0.0.0", [10, 1, 2, 3].join("."), [172, 20, 0, 1].join("."), [192, 168, 1, 1].join("."), "169.254.169.254", [100, 100, 1, 1].join("."), "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "64:ff9b::7f00:1", "2002:7f00:1::", "ff02::1", "x"]) assert.ok(!isInternet(no), no)
   for (const yes of ["1.1.1.1", "172.32.0.1", "2606:4700::1111"]) assert.ok(isInternet(yes), yes)
   const lookup = (found) => async () => found.map((address) => ({ address }))
   assert.equal(await addressOf("a.example", { lookup: lookup(["1.1.1.1"]) }), "1.1.1.1")
@@ -282,4 +288,19 @@ test("a folder in no repository, or one with no commit, is refused", (t) => {
   git(dir, "init", "--quiet")
   assert.throws(() => repositoryOf(dir), /has none yet/)
   assert.equal(clean("a\u202eb\nc"), "a?b?c")
+})
+
+test("only a plain file of the session store is carried over, never what a link points at", (t) => {
+  const dir = temp(t)
+  const at = (name) => path.join(dir, name)
+  fs.writeFileSync(at("secret"), "yours")
+  fs.writeFileSync(at("db"), "sessions")
+  fs.symlinkSync(at("secret"), at("link"))
+  fs.writeFileSync(at("stale"), "old")
+  assert.ok(copyPlain(at("db"), at("out/db")))
+  assert.equal(fs.readFileSync(at("out/db"), "utf8"), "sessions")
+  assert.ok(!copyPlain(at("link"), at("out/link")))
+  assert.ok(!fs.existsSync(at("out/link")))
+  assert.ok(!copyPlain(at("none"), at("stale")), "a file that is gone takes the old copy with it")
+  assert.ok(!fs.existsSync(at("stale")))
 })

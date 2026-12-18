@@ -87,8 +87,6 @@ while read -r ref; do
 done < /tmp/refs
 [ $n = 0 ] || git bundle create --quiet --version=2 /out/work.bundle $(git for-each-ref --format='%(refname)' refs/box) --not "$1"
 `
-// Then the jobs' own folders, which were part of that repository, go: in a box too, for a job can put links there.
-export const SWEEP = 'rm -rf "$HOME/.local/state/ghost-shift/worktrees"'
 
 // Files a job changed that run something, or change what runs, when you use the branch.
 const RUNS = [

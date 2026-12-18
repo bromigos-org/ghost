@@ -25,7 +25,11 @@ const ANSWERED = new Set(["content-type", "retry-after", "cache-control", "x-req
 
 // Every address that is this computer, a network next to it, or no single computer of the internet.
 const closed = new net.BlockList()
-for (const [at, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4]]) closed.addSubnet(at, bits, "ipv4")
+// Written short: "10/8" is every address that begins with 10, and "192.168/16" with 192.168.
+for (const range of ["0/8", "10/8", "100.64/10", "127/8", "169.254/16", "172.16/12", "192/24", "192.0.2/24", "192.88.99/24", "192.168/16", "198.18/15", "198.51.100/24", "203.0.113/24", "224/4", "240/4"]) {
+  const [at, bits] = range.split("/")
+  closed.addSubnet([...at.split("."), "0", "0", "0"].slice(0, 4).join("."), Number(bits), "ipv4")
+}
 // IPv6: only 2000::/3 is the internet, and parts of that carry an IPv4 address or are kept for tests.
 const open6 = new net.BlockList()
 open6.addSubnet("2000::", 3, "ipv6")

@@ -6,7 +6,7 @@
 //   ghost run "<message>"               send one message, print its answer, and wait for the jobs the Lead hands work to
 //   ghost --sandbox [run "<message>"]  the whole session in a box (Linux, bubblewrap): no home, no keys, no network
 //               [--allow-host <name>]... [--max-requests <n>]   but your models and the web; its work comes back as
-//                                       a branch (docs/sandbox.md)
+//               [--read <folder>]...     a branch; --read lets a folder in, read-only (docs/sandbox.md)
 //   ghost serve [--port <n>]            no screen: a host that keeps running, holds the control socket, and
 //                                       runs the sessions other programs start there (`ghost ctl session.start`)
 //   ghost setup bromigos                set up a computer of yours with your Bromigos account and nothing else:
@@ -931,11 +931,11 @@ async function projectSettings(argv) {
 }
 
 // `ghost --sandbox`: the session in a box, with the keys and the way out kept here (packages/box).
-function sandboxed({ argv, hosts, maxRequests }, host) {
+function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   if (process.env.GHOST_SANDBOX) throw new Error("this is the sandbox already")
   const { url, key, ca } = gateway()
   const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers().filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }])])
-  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user: userConfig(), hosts, maxRequests, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
+  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user: userConfig(), hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
 }
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).

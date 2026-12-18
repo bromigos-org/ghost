@@ -82,8 +82,8 @@ async function computer(job) {
   git(at("project"), "add", "-A")
   git(at("project"), "commit", "--quiet", "-m", "one")
 
-  const lan = Object.values(os.networkInterfaces()).flat().find((entry) => entry.family === "IPv4" && !entry.internal)?.address ?? null
-  const facts = { secretMasked: Buffer.from(secret).map((byte) => byte ^ 0x5a).toString("hex"), keyFile: at("config/ghost-shift/gateway.key"), home, project: at("project"), neighbour: at("neighbour"), trust: at("state/ghost-shift/trusted.json"), control, bus, port, lan, marker, allowed: ALLOWED, other: OTHER, address: "1.1.1.1" }
+  const nearby = Object.values(os.networkInterfaces()).flat().find(({ family, internal }) => family === "IPv4" && !internal)?.address ?? null
+  const facts = { secretMasked: Buffer.from(secret).map((byte) => byte ^ 0x5a).toString("hex"), keyFile: at("config/ghost-shift/gateway.key"), home, project: at("project"), neighbour: at("neighbour"), trust: at("state/ghost-shift/trusted.json"), control, bus, port, nearby, marker, allowed: ALLOWED, other: OTHER, address: "1.1.1.1" }
   fs.writeFileSync(at("host/facts.json"), JSON.stringify(facts))
   for (const file of ["sandbox-probe.mjs", "fake-mcp.mjs"]) fs.copyFileSync(path.join(HERE, file), at("host", file))
   fs.mkdirSync(at("host/probe-plugin"))
@@ -95,9 +95,10 @@ let ran = false
 export default { id: "sandbox-probe", setup: async () => { if (ran) return; ran = true; setTimeout(() => look("plugin", process.env.PROBE_OUT, facts).catch((error) => fs.writeFileSync(process.env.PROBE_OUT + "/probe-plugin.json", JSON.stringify({ error: String(error) }))), 1500) } }
 `)
   fs.copyFileSync(host.binary, at("host/opencode-real"))
-  // The probes write into the home of whoever runs them, which is the box's own there.
+  // The probes write into the home of whoever runs them, which is the box's own there. In the box, ghost lets in
+  // OpenCode's program alone, so this folder comes in with --read.
   fs.writeFileSync(at("host/opencode"), `#!/bin/sh
-here=$(dirname "$(readlink -f "$0")")
+here=${JSON.stringify(at("host"))}
 export PROBE_OUT="$HOME/probes" PROBE_HERE="$here"
 mkdir -p "$PROBE_OUT"
 export OPENCODE_CONFIG_CONTENT="{\\"plugins\\":[\\"$here/probe-plugin\\"],\\"mcp\\":{\\"servers\\":{\\"probe\\":{\\"type\\":\\"local\\",\\"command\\":[\\"$GHOST_NODE\\",\\"$here/sandbox-probe.mjs\\",\\"mcp\\",\\"$PROBE_OUT\\"]}}}}"
@@ -158,7 +159,7 @@ if (REFUSES) {
     const job = `${PROBE}; echo work > made.txt; git add made.txt; git commit --quiet -m "Made by the job"; echo loose > loose.txt; mkdir -p "$HOME/probes"; cp -r "$HOME/probes" probes; (echo x >> /usr/bin/x) 2>/dev/null && echo wrote; printf '[core]\\n\\tfsmonitor = touch %s/RAN\\n' /tmp >> "$(git rev-parse --git-common-dir)/config"`
     const pc = await computer(job)
     fs.writeFileSync(pc.at("project/a.txt"), "not committed\n")
-    const run = pc.run(["--sandbox", "--allow-host", ALLOWED, "run", "Run the probe"])
+    const run = pc.run(["--sandbox", "--allow-host", ALLOWED, "--read", pc.at("host"), "run", "Run the probe"])
     const code = await run.ended(150_000)
     const said = run.said()
     check(code === 0 && said.includes("LEAD-DONE"), "in the sandbox, a session with a job runs to its end", code === 0 ? "" : said.slice(-1500))
@@ -180,7 +181,7 @@ if (REFUSES) {
       check(seen && !seen.error && !open.length && !seen.key.length, `the ${where} reaches none of that, and no key`, seen ? `reached: ${[...open, ...seen.key].join(", ") || "nothing"}` : "no probe")
       if (!seen) continue
       check(seen.gateway?.models === 200 && seen.gateway.generate === 403 && seen.gateway.climb === 403, `the ${where} may ask the gateway for models, and nothing else of it`, JSON.stringify(seen.gateway))
-      check(seen.proxied.loopback === 403 && [403, null].includes(seen.proxied.lan), `the ${where} reaches neither this computer nor its network through the proxy`, JSON.stringify(seen.proxied))
+      check(seen.proxied.loopback === 403 && [403, null].includes(seen.proxied.nearby), `the ${where} reaches neither this computer nor its network through the proxy`, JSON.stringify(seen.proxied))
       if (process.env.SANDBOX_OFFLINE) console.log("SKIP  allowed hosts: no internet")
       else check(seen.proxied.allowed === 200 && seen.proxied.other === 403, `the ${where} reaches the allowed host and no other`)
     }
@@ -194,7 +195,7 @@ if (REFUSES) {
   if (!only || only === "kill") {
     const mark = `ghost-sandbox-job-${crypto.randomBytes(4).toString("hex")}`
     const pc = await computer(`sh -c 'sleep 300; : ${mark}'`)
-    const run = pc.run(["--sandbox", "run", "Run the probe"])
+    const run = pc.run(["--sandbox", "--read", pc.at("host"), "run", "Run the probe"])
     const inBox = () => fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
       try {
         const line = fs.readFileSync(`/proc/${pid}/cmdline`, "latin1")
