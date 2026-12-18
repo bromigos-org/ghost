@@ -84,10 +84,12 @@ const paneOf = (session) => session.replace(/[^A-Za-z0-9._:%-]/g, "-").replace(/
 
 // The store's events for one session's new log events. `started` is the session.started event (from this
 // pass or an earlier one); null when the log has none, so nothing goes up for it yet.
+// Nothing is built on an anchor the store would refuse (parseAnchor).
 export function storeEvents(events, { started, machine, shareTitles = false }) {
   if (!started || started.data?.mirror) return []
   const uuid = sessionUuid(started.session)
   const anchor = `${ENGINE}:${machine}/${uuid}`
+  if (parseAnchor(anchor)?.machine !== machine) return []
   const session = { anchor, kind: "interactive", origin: "interactive", capabilities: CAPABILITIES }
   if (shareTitles) {
     session.share_titles = true
@@ -120,6 +122,15 @@ export function storeEvents(events, { started, machine, shareTitles = false }) {
 
 // The store's anchor for one of ghost's sessions on this computer.
 export const anchorOf = (session, machine) => `${ENGINE}:${machine}/${sessionUuid(session)}`
+
+// A ghost session's anchor as the store takes it (the agents repository's sessions/sessions.py and
+// agentlib/sessionids.py): ghost:<machine>/<uuid>, the machine 1 to 64 of [A-Za-z0-9._-] starting with a
+// letter or digit, the uuid lowercase 8-4-4-4-12 hex. Its parts, ids only, or null for anything else.
+const ANCHOR = /^ghost:([A-Za-z0-9][A-Za-z0-9._-]{0,63})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+export function parseAnchor(anchor) {
+  const match = typeof anchor === "string" ? ANCHOR.exec(anchor) : null
+  return match ? { engine: ENGINE, machine: match[1], session: match[2] } : null
+}
 
 // The store's transcript: a line at most 8,000 characters (longer keeps its head and tail), 200 lines and
 // 64 KB a batch. One run per ghost session: its lines are keyed by the log's seq.
