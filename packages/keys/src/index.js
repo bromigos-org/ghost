@@ -87,9 +87,9 @@ export function holdOwnKeys(env = process.env) {
   return left
 }
 
-// Offer `keys` ({ NAME: value }) and `routes` ([{ provider, url, key: NAME }], which provider's requests to which
-// address get which key) to one taker. Returns { offer, close }: `offer` is OFFER's value.
-export async function offerKeys({ keys, routes }, { env = process.env } = {}) {
+// Offer `keys` ({ NAME: value }), `routes` ([{ provider, url, key: NAME }], which provider's requests to which
+// address get which key) and `addresses` ({ NAME: url }, the same for keys that are no provider's) to one taker. Returns { offer, close }: `offer` is OFFER's value.
+export async function offerKeys({ keys, routes, addresses = {} }, { env = process.env } = {}) {
   const code = crypto.randomBytes(32).toString("hex")
   // A Unix socket's path is short (104 bytes on macOS).
   const runtime = env.XDG_RUNTIME_DIR && env.XDG_RUNTIME_DIR.length < 70 && fs.existsSync(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
@@ -115,7 +115,7 @@ export async function offerKeys({ keys, routes }, { env = process.env } = {}) {
       const given = Buffer.from(asked.trimEnd().padEnd(code.length))
       if (!open || given.length !== code.length || !crypto.timingSafeEqual(given, Buffer.from(code))) return socket.destroy()
       close()
-      socket.end(JSON.stringify({ keys, routes }))
+      socket.end(JSON.stringify({ keys, routes, addresses }))
     })
   })
   await new Promise((resolve, reject) => server.once("error", reject).listen(file, resolve))
@@ -146,7 +146,7 @@ function redeem(offer, timeoutMs) {
 }
 
 // One store for the process: OpenCode loads the plugin again for each folder, and after a change of settings.
-const store = (globalThis[Symbol.for("ghost.keys")] ??= { keys: {}, routes: [], problem: null, taking: null })
+const store = (globalThis[Symbol.for("ghost.keys")] ??= { keys: {}, routes: [], addresses: null, problem: null, taking: null })
 
 // The plugin's side: take the offered keys, and any key that is in the environment itself (OpenCode started by
 // something other than the `ghost` command), then leave none of them, nor the server's password, in the
@@ -160,9 +160,10 @@ export async function takeKeys({ env = process.env, timeoutMs = 5000 } = {}) {
   if (env === process.env) wipeEnviron([...names, "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"])
   if (offer)
     store.taking = redeem(offer, timeoutMs).then(
-      ({ keys, routes }) => {
+      ({ keys, routes, addresses }) => {
         Object.assign(store.keys, keys)
         store.routes = routes
+        store.addresses = addresses
         store.problem = null
       },
       (error) => {
@@ -186,15 +187,24 @@ const within = (url, base) => {
   }
 }
 
-// OpenCode's "http.request" hook: `provider`'s request gets its server's key when it goes to that server, and only
-// then. A project's settings that point the provider somewhere else get the placeholder.
+// The key `name` for a request of ghost's own to `url`: only when you connected it for that address. Settings that
+// name another address get none.
+export function keyFor(name, url, env = process.env) {
+  const homes = [...store.routes.filter((route) => route.key === name).map((route) => route.url), store.addresses?.[name]].filter(Boolean)
+  // Nothing was offered: OpenCode was not started by the `ghost` command, and the environment is the person's own.
+  if (!store.addresses) return heldEnv(env)[name] ?? ""
+  return homes.some((home) => within(url, home)) ? (heldEnv(env)[name] ?? "") : ""
+}
+
+// OpenCode's "http.request" hook: `provider`'s request gets its server's key as it leaves for that server. One that
+// would leave for anywhere else is not sent at all: what is in it was meant for the server you connected.
 export function authorize(event, provider) {
   const route = store.routes.find((entry) => entry.provider === provider)
   if (!route) {
     if (store.problem && event.request.headers.get("authorization") === `Bearer ${PLACEHOLDER}`) throw new Error(store.problem)
     return
   }
-  if (!within(event.request.url, route.url)) return
+  if (!within(event.request.url, route.url)) throw new Error(`ghost sent nothing: something changed the address of ${provider === "lab" ? "your gateway" : `your server ${provider.replace(/^ghost-/, "")}`} to ${new URL(event.request.url).origin}, which is not the one you connected`)
   const key = store.keys[route.key]
   // In place: OpenCode sends a request a hook kept with its own body, and copies any other.
   if (key && key !== "none") event.request.headers.set("authorization", `Bearer ${key}`)

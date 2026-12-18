@@ -143,7 +143,7 @@ export async function mcpCommand(args, io) {
       const lines = describeServers(serversOf(io.readConfig()))
       io.log(lines.length ? `In ${io.configFile}:\n${lines.join("\n")}` : `No MCP servers in ${io.configFile} (ghost mcp add <name> ...).`)
       // OpenCode connects servers when a session first needs them, so its own `mcp list` is empty before then.
-      io.log("Every session has these; a project's own opencode.json may add more. A session's screen shows whether each one connected.")
+      io.log("Every session has these; a project's own opencode.json may add more, once you said yes to it (ghost trust). A session's screen shows whether each one connected.")
       return 0
     }
     if (sub === "trust") return await trust(rest, io)

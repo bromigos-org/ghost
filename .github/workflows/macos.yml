@@ -21,6 +21,7 @@ on:
       - contract/connected.mjs
       - contract/environment.mjs
       - contract/host.mjs
+      - contract/trust.mjs
       - opencode-layer/lib/diagnostics.js
       - packages/account/src/computer.js
       - packages/brand/src/index.js

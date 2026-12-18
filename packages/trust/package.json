@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-trust",
+  "version": "0.1.0",
+  "description": "Whether a repository's own OpenCode settings may load: what is in them, the person's answer, and the contents that answer is for.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

@@ -10,6 +10,9 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
+import path from "node:path"
+import { answersFile, decide, inspect, rootOf } from "../../../packages/trust/src/index.js"
+import { worktreesRoot } from "./worktree.js"
 import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
@@ -62,6 +65,11 @@ export function createOpenCodeEngine({ hub }) {
       // No live agent, no session: naming a model does not register the job's agent, and a session on an agent
       // OpenCode does not have runs a step or two and dies "Agent not found" (the bench's b2, 2026-12-11).
       if (!row) throw Object.assign(new Error(unavailableText({ job, lane, jobName, model, down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
+      // This ghost loads project settings, after a yes to the repository it was started in. Another folder has had no
+      // such question: a session there would load its settings too, so it needs a yes of its own first.
+      const trusted = process.env.GHOST_PROJECT_ROOT
+      if (trusted && folder && rootOf(folder) !== trusted && !path.resolve(folder).startsWith(worktreesRoot()) && !["none", "yes"].includes(decide(inspect(folder, { own: [process.env.XDG_CONFIG_HOME ?? ""].filter(Boolean) }), answersFile())))
+        throw Object.assign(new Error(`${folder} has settings of its own that nobody has allowed: run \`ghost trust\` there, or start ghost in that folder, which leaves them out`), { code: "unavailable" })
       const policy = policyOf(job, hub.jobs ?? {})
       const asks = hardDenies === "ask" ? hardDenyAskRules(policy) : []
       const rules = [...(mode === "ask" ? askRules(permissionRules(policy, { delegateTool: hub.tool })) : []), ...asks]

@@ -6,7 +6,7 @@
 
 import { DEFAULT_SERVER, pickId, qualify, splitServer } from "../../../packages/jobs/src/index.js"
 import { CLAUDE_PROVIDER } from "./claude.js"
-import { heldEnv } from "../../../packages/keys/src/index.js"
+import { keyFor } from "../../../packages/keys/src/index.js"
 
 export function serverMap(options = {}, provider = options.provider ?? "lab") {
   const servers = options.servers && typeof options.servers === "object" && !Array.isArray(options.servers) ? options.servers : null
@@ -38,13 +38,13 @@ export function serverMap(options = {}, provider = options.provider ?? "lab") {
 
 // Whether a server answers: its /models, with the key ghost holds for it. Any
 // answer below 500 counts (a 401 is a server that is up and wants a key).
-export async function probeServer(entry, { env = heldEnv(), timeoutMs = 5000 } = {}) {
+export async function probeServer(entry, { env = null, timeoutMs = 5000 } = {}) {
   // An account has no address to ask: its next turn says whether it answers.
   if (entry?.account) return true
   if (!entry?.url) return false
-  const key = entry.keyEnv ? env[entry.keyEnv] : ""
+  const key = entry.keyEnv ? (env ? env[entry.keyEnv] : keyFor(entry.keyEnv, entry.url)) : ""
   try {
-    const response = await fetch(`${entry.url.replace(/\/+$/, "")}/models`, { headers: key && key !== "none" ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetch(`${entry.url.replace(/\/+$/, "")}/models`, { headers: key && key !== "none" ? { authorization: `Bearer ${key}` } : {}, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) })
     await response.body?.cancel().catch(() => {})
     return response.status < 500
   } catch {
