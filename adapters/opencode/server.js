@@ -35,9 +35,10 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
-import { authorize, heldEnv, takeKeys } from "../../packages/keys/src/index.js"
+import { authorize, keyFor, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
+import { instructionText } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
 import { serverMap } from "./lib/servers.js"
@@ -174,6 +175,19 @@ function withContent(message, content) {
   return plain
 }
 
+// A prompt that was typed before ghost's jobs were there (`ghost --prompt`, or a quick typist) is sent by the
+// screen to OpenCode's own agent, which has none of ghost's rules. Nobody chose it: the Lead takes such a session,
+// before its first turn. One created after the jobs were there keeps the agent it was given.
+const started = Date.now() - process.uptime() * 1000
+async function leadAnswers(ctx, sessionID, jobsReady) {
+  const found = sessionID && (await ctx.session.get({ sessionID }))
+  const session = found?.data ?? found
+  if (!session || session.parentID || (session.agent && session.agent !== "build")) return
+  const { created } = session.time ?? {}
+  if (!(created >= started && created <= jobsReady + 2000) || session.tokens?.input) return
+  await ctx.session.switchAgent({ sessionID, agent: agentId("lead") })
+}
+
 export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
@@ -220,6 +234,7 @@ export async function setup(ctx) {
       if (options.lead !== false && live.has("lead")) editor.default("lead")
     }),
   )
+  const jobsReady = Date.now()
 
   registrations.push(
     await ctx.tool.transform((editor) => {
@@ -259,7 +274,7 @@ export async function setup(ctx) {
           description: TICKET_DESCRIPTION,
           input: TICKET_INPUT,
           options: { codemode: false },
-          execute: (input, context) => ticket(ctx, input, context, { tickets: options.tickets, log, env: heldEnv() }),
+          execute: (input, context) => ticket(ctx, input, context, { tickets: options.tickets, log, env: { ...process.env, GHOST_TICKETS_KEY: keyFor("GHOST_TICKETS_KEY", options.tickets.url) } }),
         })
     }),
   )
@@ -277,6 +292,18 @@ export async function setup(ctx) {
   }
 
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
+  // With a repository's settings left out (packages/trust), OpenCode reads none of its AGENTS.md files either. They
+  // are words for the model, not settings: ghost adds them, for each session's own folder.
+  if (/^(1|true)$/i.test(process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")) {
+    const folder = ctx.location?.directory
+    const text = folder ? instructionText(folder) : ""
+    if (text)
+      registrations.push(
+        await ctx.session.hook("context", (event) => {
+          event.system.push({ type: "text", text })
+        }),
+      )
+  }
   // The models on OpenCode's own host: only the ones ghost.json names are listed, and a request to any other is
   // refused as it is about to leave, whatever chose it.
   const hosted = new Set(options.opencodeModels ?? [])
@@ -296,6 +323,7 @@ export async function setup(ctx) {
     registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))
   registrations.push(
     await ctx.session.hook("prompt", async (event) => {
+      if (options.lead !== false && live.has("lead")) await leadAnswers(ctx, event.sessionID, jobsReady).catch((error) => console.error(`ghost: ${error.message}`))
       // A session that stands for a mirrored Claude Code or Codex one: what its tool added since it was
       // imported (or its whole history, if it was not), fenced as data, before the person's message.
       const before = hub.mirror && event.sessionID && typeof event.prompt?.text === "string" ? await hub.mirror.pending(event.sessionID).catch((error) => (console.error(`ghost: ${error.message}`), null)) : null

@@ -82,7 +82,7 @@ export function trustCa(ca) {
 export async function listModels(url, key, { timeoutMs = 10_000 } = {}) {
   if (!url) return { checked: false, models: null }
   try {
-    const response = await fetch(`${url}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetch(`${url}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(timeoutMs) })
     if (!response.ok) return { checked: true, models: null, status: response.status, error: `HTTP ${response.status}${key ? "" : "; set GHOST_GATEWAY_KEY"}` }
     const body = await response.json()
     return { checked: true, models: (body.data ?? []).map((model) => model.id) }
@@ -98,7 +98,7 @@ export async function listModels(url, key, { timeoutMs = 10_000 } = {}) {
 export async function modelInfo(url, key, { timeoutMs = 4000 } = {}) {
   if (!url) return null
   try {
-    const response = await fetch(`${url}/model/info`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetch(`${url}/model/info`, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(timeoutMs) })
     if (!response.ok) return null
     const body = await response.json()
     const info = {}

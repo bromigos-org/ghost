@@ -192,6 +192,7 @@ ghost is a layer on OpenCode, not a fork: everything OpenCode does, ghost does. 
 | 🌀 **Loops** | Redirect, then a stronger model, then a pause for you |
 | ✅ **Claims** | "Tests pass" checked against the checks really run |
 | 🚚 **Other tools** | Sessions move to and from Claude Code and Codex |
+| 🛡️ **Other people's repositories** | Their own agent settings can run programs: ghost shows them and leaves them out until you say yes ([how](docs/reference.md#a-repositorys-own-settings)) |
 | 🧳 **Your settings** | Kept apart: an OpenCode you already use keeps its own, and each running ghost keeps its own |
 | 👻 **Its own look** | A theme for dark and light terminals, the crew by name with a mark each, and who pays for every answer ([how](docs/reference.md#how-ghost-looks)) |
 

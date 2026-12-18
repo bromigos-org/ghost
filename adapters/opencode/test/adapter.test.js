@@ -194,3 +194,22 @@ test("routes come from ctx.model.list when the provider carries no models (OpenC
   assert.deepEqual([...(await configuredRoutes(ctx, "lab"))], ["local"])
   assert.equal(await configuredRoutes({ provider: { get: async () => ({}) }, model: { list: async () => [] } }, "lab"), null)
 })
+
+test("a session opened before ghost's jobs were there goes to the Lead; one whose agent was chosen keeps it", async () => {
+  const now = Date.now()
+  const session = (id, agent, created, more = {}) => ({ id, agent, time: { created }, tokens: { input: 0 }, ...more })
+  const sessions = {
+    early: session("early", "build", now),
+    chosen: session("chosen", "build", now + 60_000),
+    older: session("older", "build", now - 86_400_000),
+    begun: session("begun", "build", now, { tokens: { input: 10 } }),
+    planned: session("planned", "plan", now),
+    child: session("child", "build", now, { parentID: "early" }),
+  }
+  const host = fakeHost({ sessions })
+  const switched = []
+  host.ctx.session.switchAgent = async (input) => switched.push(input)
+  await plugin.setup(host.ctx)
+  for (const sessionID of Object.keys(sessions)) for (const hook of host.hooks.filter((entry) => entry.name === "prompt")) await hook.cb({ sessionID, prompt: { text: "hi" } })
+  assert.deepEqual(switched, [{ sessionID: "early", agent: "lead" }])
+})

@@ -102,7 +102,14 @@ async function wayIn(name, { binary, start, keyIn }) {
     const walk = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : entry.isFile() ? [path.join(folder, entry.name)] : []))
     for (const file of walk(home)) {
       if (/\.key$|secrets\.json(\.env)?$/.test(file)) continue
-      const body = fs.readFileSync(file)
+      // The session still runs: the database's side files come and go under the scan.
+      let body
+      try {
+        body = fs.readFileSync(file)
+      } catch (error) {
+        if (error.code === "ENOENT") continue
+        throw error
+      }
       for (const [key, value] of Object.entries(secrets)) if (body.includes(value)) leak.push(`${key} in ${path.relative(home, file)}`)
     }
     return { name, keyIn, ok: !problems.length && !leak.length, problems, leak }

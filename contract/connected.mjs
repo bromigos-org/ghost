@@ -49,6 +49,8 @@ async function once({ args = [], typed = false, models = null, ghostJson = {}, p
   const answered = () => Boolean(gateway?.requests.some((entry) => JSON.stringify(entry.body.messages).includes(TYPED)))
   // opencode.ai is where the hosted models answer. models.opencode.ai is the public list of every provider's models,
   // which OpenCode downloads at the start; nothing of yours is in that request.
+  // Who answered: the job whose instructions each turn carried.
+  const byLead = () => (gateway?.requests ?? []).filter((entry) => entry.body.tools?.length).every((entry) => JSON.stringify(entry.body.messages).includes("You are the Lead"))
   const hosted = () => web.asked.filter((url) => /^(https?:\/\/)?opencode\.ai(:|\/|$)/.test(url))
   const began = Date.now()
   while (child.exitCode === null && Date.now() - began < seconds * 1000 && !(typed && answered())) await new Promise((resolve) => setTimeout(resolve, 100))
@@ -64,7 +66,7 @@ async function once({ args = [], typed = false, models = null, ghostJson = {}, p
   fs.rmSync(runtime, { recursive: true, force: true })
   if (process.argv.includes("--keep")) (fs.writeFileSync(path.join(home, "output"), output), console.log(`kept ${home}`))
   else fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
-  return { output: output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""), hosted: hosted(), answered: answered(), took, code: child.exitCode }
+  return { output: output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""), hosted: hosted(), answered: answered(), byLead: answered() && byLead(), took, code: child.exitCode }
 }
 
 let failed = 0
@@ -99,5 +101,6 @@ const ROUNDS = Number(process.env.STARTS) || 6
 const starts = await Promise.all(Array.from({ length: ROUNDS }, () => once({ typed: true, models: ["chatgpt-main"], seconds: 90 })))
 check(`${ROUNDS} terminals starting at once with a prompt typed: only the gateway gets it`, starts.every((result) => !result.hosted.length), `${starts.filter((result) => result.hosted.length).length} went elsewhere`)
 check("and each is answered once the models are there", starts.every((result) => result.answered), `${starts.filter((result) => result.answered).length} of ${ROUNDS}, in ${starts.map((result) => Math.round(result.took / 1000)).join(", ")} s`)
+check("by the Lead, never by OpenCode's own agent", starts.every((result) => result.byLead), `${starts.filter((result) => result.byLead).length} of ${ROUNDS}`)
 console.log(`connected ${failed ? `FAILED (${failed})` : "passed"} on OpenCode ${version}`)
 process.exitCode = failed ? 1 : 0

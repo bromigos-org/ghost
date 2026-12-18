@@ -21,7 +21,7 @@ import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
 import { createAccountSync } from "../../../packages/account/src/index.js"
-import { heldEnv } from "../../../packages/keys/src/index.js"
+import { keyFor } from "../../../packages/keys/src/index.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
 export const VERSION = "0.2.0"
@@ -226,7 +226,7 @@ function createHub(options, { applySteer, tool, forget }) {
         mirrorWatch = hub.mirror.watch({ active })
         mirrorWatch.first.then(make)
       }
-      const account = options.account ? createAccountSync(options, { env: heldEnv() }) : null
+      const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
       if (account && !accountWatch) {
         accountWatch = account.watch({
           active: () => !control || control.isPrimary(),

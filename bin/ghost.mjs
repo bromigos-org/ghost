@@ -21,6 +21,8 @@
 //   ghost doctor --models [--json]      every role's server and model and whether it is up, every job and
 //                                       lane with the model it runs on now
 //   ghost config                        print the OpenCode settings ghost runs with
+//   ghost trust [folder] [--yes|--no|--forget|--list]   a repository's own settings (opencode.json, .opencode/) can
+//                                       run programs as you, so ghost leaves them out until you say yes; shows them
 //   ghost --version                     ghost's version and the OpenCode version it pins
 //   ghost banner                        the ghost and its wordmark, as large as the terminal fits
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
@@ -111,7 +113,7 @@
 // parts off.
 //
 // MCP servers: ghost.json "mcp.servers" (OpenCode's own shape) is written into the OpenCode settings ghost runs
-// with, so every session in every folder has them; a project's own opencode.json may add more. OpenCode's MCP
+// with, so every session in every folder has them; a project's own opencode.json may add more, once you said yes to it (ghost trust). OpenCode's MCP
 // client connects them, negotiates the protocol, and signs in to remote ones (`ghost mcp auth <name>`).
 //
 // Your account (optional, off by default): with ghost.json "account" ({ "store": "https://sessions.example.org" })
@@ -122,6 +124,7 @@
 // names a binary), ghost runs that OpenCode instead of fetching one into the user's home.
 
 import { spawn, spawnSync } from "node:child_process"
+import readline from "node:readline/promises"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -159,6 +162,8 @@ import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
+import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
+import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
@@ -535,7 +540,7 @@ function sessionsFound() {
 // written once, so a file a ghost runs with never changes. The shared opencode.json stays empty, so an
 // older ghost's settings left in it cannot mix into a session. The files are small and only a change of
 // settings adds one; none is removed, since a running ghost may still read it.
-function prepareConfigHome(lists) {
+function prepareConfigHome(lists, project) {
   const own = path.join(ROOT, "config")
   fs.mkdirSync(path.join(own, "opencode"), { recursive: true })
   if (fs.existsSync(configHome)) {
@@ -546,7 +551,10 @@ function prepareConfigHome(lists) {
     }
   }
   writeOnce(path.join(own, "opencode", "opencode.json"), "{}\n", { replace: true })
-  const made = settings({ ...(lists ?? {}), context: contextAdds(process.cwd()) })
+  const context = contextAdds(process.cwd())
+  // With a repository's settings left out, OpenCode finds none of its skills either: ghost names their folders.
+  if (!project.load && userConfig().context?.skills !== false) context.skills = [...new Set([...(context.skills ?? []), ...SKILL_FOLDERS])]
+  const made = settings({ ...(lists ?? {}), context })
   const text = `${JSON.stringify(made, null, 2)}\n`
   const file = path.join(ROOT, "settings", `${crypto.createHash("sha256").update(text).digest("hex").slice(0, 16)}.json`)
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
@@ -593,6 +601,7 @@ async function main(argv) {
     console.log(JSON.stringify(settings({ live: live.models, info: live.info, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
     return 0
   }
+  if (command === "trust") return trustCommand(rest, { cwd: process.cwd(), own: ownSettings(), file: answersFile(), home, log: (line) => console.log(line), error: (line) => console.error(line) })
   if (command === "host") {
     const host = installHost(rest[0] ?? "pin", { root: path.join(ROOT, "hosts") })
     console.log(`${host.version}\t${host.binary}`)
@@ -865,18 +874,51 @@ function splash(argv) {
   const term = terminal({ stream: process.stderr })
   process.stderr.write(`\n${banner({ term, columns: term.columns })}\n\n`)
 }
+const TAKES_VALUE = new Set(["--prompt", "-p", "--session", "-s", "--server", "--log-level", "--completions"])
 const NO_MODEL_NEEDED = new Set(["mcp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 const NO_SPLASH = new Set(["run", "serve", "mcp", "acp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
+
+// The folders with your own settings, which are not a repository's, wherever a session runs.
+const ownSettings = () => [path.join(configHome, "opencode"), path.join(configHome, "ghost-shift"), ROOT]
+
+// Whether this start loads the settings of the repository it is in (packages/trust): { load, folder }. On a
+// terminal, ghost asks once; everywhere else the answer is no until `ghost trust --yes`, said in one line.
+async function projectSettings(argv) {
+  const onScreen = !NO_SPLASH.has(argv[0])
+  const named = argv.filter((arg, at) => !arg.startsWith("-") && !TAKES_VALUE.has(argv[at - 1]) && fs.existsSync(arg)).at(-1)
+  const folder = onScreen && named ? path.resolve(named) : process.cwd()
+  const found = inspect(folder, { own: ownSettings() })
+  const file = answersFile()
+  let state = decide(found, file)
+  if (state === "none") return { load: false, folder }
+  if ((state === "new" || state === "changed") && onScreen && process.stdin.isTTY && process.stderr.isTTY) {
+    const input = readline.createInterface({ input: process.stdin, output: process.stderr })
+    const gone = new Promise((resolve) => input.once("close", () => resolve("")))
+    const yes = await askTrust(found, { state, home, write: (text) => process.stderr.write(text), read: (question) => Promise.race([input.question(question).catch(() => ""), gone]) })
+    input.close()
+    // What was shown is what was answered: settings that changed while the question was open are asked about next time.
+    const now = inspect(folder, { own: ownSettings() })
+    if (found.digest && now.digest === found.digest) saveTrust(found, file, yes)
+    state = yes && now.digest === found.digest ? "yes" : "no"
+  }
+  if (state === "yes") return { load: true, folder, root: found.root }
+  const what = found.does.length ? summary(found.does) : "its settings"
+  console.error(`ghost: left out this repository's own settings${state === "changed" ? ", which changed since you said yes or no" : ""} (${what}). To see them and allow them: ghost trust`)
+  // The terminal screen loads such a plugin by itself, whatever its server is told, so there is no safe way to open it.
+  if (onScreen && found.screen) throw new Error(`this repository has a plugin for the terminal screen (${found.screen}), which can't be left out of it. ghost run works here; ghost trust --yes allows the plugin`)
+  return { load: false, folder }
+}
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(argv, { session = true } = {}) {
   const host = opencodeHost()
+  const project = await projectSettings(argv)
   if (session) splash(argv)
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
-  const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null })
+  const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
   // host that keeps running (`ghost serve`) stays up, and refuses each session until one can. A model you name
   // (-m) or a session you go back to (-c, -s) has its own.
@@ -885,7 +927,10 @@ async function runHost(argv, { session = true } = {}) {
     console.error(`ghost: ${why}, so nothing was sent. Connect one:\n  ghost setup accounts          a plan (ChatGPT, Copilot) or an API key\n  ghost setup --scan            models on your own computers\n  ghost setup --gateway <url>   a gateway\n\`ghost doctor --models\` shows what each job runs on.`)
     if (argv[0] !== "serve" && !argv.some((arg) => /^(-m|--model|-c|--continue|-s|--session)(=|$)/.test(arg))) return 1
   }
-  const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, OPENCODE_DISABLE_AUTOUPDATE: "1", ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }) }
+  const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, OPENCODE_DISABLE_AUTOUPDATE: "1",
+    // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
+    OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
+    ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }) }
   const { key, keyFrom, ca } = gateway()
   // What the plugin holds: your own overrides in the environment, then each server's key under its name.
   const keys = Object.fromEntries(Object.entries(process.env).filter(([name]) => isKeyName(name)))
@@ -904,7 +949,8 @@ async function runHost(argv, { session = true } = {}) {
     if (ticketsKey) keys.GHOST_TICKETS_KEY = ticketsKey
   }
   // Only a session loads the plugin that takes them; OpenCode's own commands (`mcp auth`) have no use for a key.
-  const held = session ? await offerKeys({ keys, routes }) : null
+  const account = accountConfig(userConfig(), { where: userConfigPath() })
+  const held = session ? await offerKeys({ keys, routes, addresses: { GHOST_TICKETS_KEY: tickets?.url ?? null, BROMIGOS_TOKEN: account?.store ?? null } }) : null
   if (held) env[OFFER] = held.offer
   prepareLook(env.XDG_CONFIG_HOME)
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())

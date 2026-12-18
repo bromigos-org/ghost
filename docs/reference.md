@@ -562,6 +562,7 @@ the frozen b1 cases.
 ## Layout
 
 ```
+packages/trust       a repository's own settings: what they would do, and your answer, kept for those contents (no host imports)
 packages/keys        how a session holds ghost's keys: handed to the plugin once, added to their own server's requests (no host imports)
 packages/jobs        the job registry, model chains, prompt presets, @job addressing, doctor   (no host imports)
 packages/delegate    the brief, one goal per child, depth 1                                       (no host imports)
@@ -626,9 +627,35 @@ this through `ghost run`, the terminal screen and `ghost serve`.
   `kernel.yama.ptrace_scope` 0; most distributions set 1). On macOS, `ps` may show the environment ghost itself
   was started with.
 
-A plugin in a project's own `opencode.json` runs inside OpenCode and can reach anything OpenCode can: open only
-repositories you trust. For work you don't trust, run ghost as another user, or in a container or a virtual
+A plugin runs inside OpenCode and can reach anything OpenCode can, ghost's keys included. ghost loads a
+repository's plugins only after you [say yes to it](#a-repositorys-own-settings). For work you don't trust, run ghost as another user, or in a container or a virtual
 machine, with a key made for it that you can revoke.
+
+## A repository's own settings
+
+A repository can carry settings for coding agents: `opencode.json`, `opencode.jsonc` and a `.opencode/` folder, in
+the folder you open or in any folder above it. They can run programs as you: plugins, MCP servers, formatters,
+language servers, a shell, and commands that run a program. They can also change a server's address and what jobs
+may do without asking. OpenCode 2.4 loads them without a question. ghost leaves all of them out until you say yes.
+
+- **On the terminal**, ghost shows what the settings would do and asks once. Only `y` or `yes` is a yes.
+- **`ghost run`, `ghost serve`** and anything without a terminal leave them out, and say so in one line.
+- **`ghost trust`** shows them and your answer. `--yes` and `--no` answer, `--forget` has ghost ask again, and `--list`
+  shows every answer. Answers are kept in `$XDG_STATE_HOME/ghost-shift/trusted.json`.
+
+A yes is for exactly what was shown. ghost keeps it with a digest of every settings file, everything in `.opencode/`
+and the files the settings name, so a later change, such as one from `git pull`, asks again. ghost doesn't read
+settings again while it runs. It can't follow what those programs load or download themselves.
+
+**With no, ghost still works fully.** Your own models, jobs, MCP servers and permissions apply. The model still gets
+the repository's `AGENTS.md` or `CLAUDE.md` files and its skills, which are words and not settings; read what it
+wants to run as you would with any repository. One exception: a plugin made for the terminal screen itself
+(`.opencode/plugins/<name>/tui.*`) can't be left out of the screen, so ghost won't open it there without a yes;
+`ghost run` works.
+
+After a yes the repository's settings load as they do in OpenCode, with one limit: ghost's keys and your prompts go
+only to the addresses you connected, whatever the settings say. A session started over the control socket in
+another folder that has settings of its own needs a yes for that folder too. `contract/trust.mjs` checks all this.
 
 ## Which models answer
 
@@ -661,8 +688,9 @@ named server, a session on it moves to the gateway when that server stops answer
 (`server_down`) and back when a health probe sees it answer again (`server_up`). The `CI` workflow runs it on GitHub's
 hosted runners for all three builds on every pull request and every push to main; when `latest`
 passes on a newer version than `contract/hosts.json`'s pin, it says so in a notice and the run summary
-with the one-line change to make (no job token in this repository writes to it). A `dev` failure is a warning. `contract/environment.mjs` and `contract/connected.mjs` run the real `ghost`
-command the same way ([Keys](#keys), [Which models answer](#which-models-answer)).
+with the one-line change to make (no job token in this repository writes to it). A `dev` failure is a warning. `contract/environment.mjs`, `contract/connected.mjs` and
+`contract/trust.mjs` run the real `ghost` command the same way ([Keys](#keys), [Which models
+answer](#which-models-answer), [A repository's own settings](#a-repositorys-own-settings)).
 
 ## Origins and licence
 

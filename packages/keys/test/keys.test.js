@@ -81,17 +81,26 @@ test("the command's own keys stay usable to it and leave its /proc entry", LINUX
   assert.ok(!seen.environ.includes(KEY))
 })
 
-test("a key goes to its own server's address only", async () => {
-  const { offer, close } = await offerKeys({ keys: { GHOST_GATEWAY_KEY: KEY, GHOST_SERVER_DESK_KEY: "none" }, routes: [{ provider: "lab", url: "https://gw.example/v1", key: "GHOST_GATEWAY_KEY" }, { provider: "ghost-desk", url: "http://desk:11434/v1", key: "GHOST_SERVER_DESK_KEY" }] }, { env: {} })
+test("a key, and a request, go to their own server's address only", async () => {
+  const keys = { GHOST_GATEWAY_KEY: KEY, GHOST_SERVER_DESK_KEY: "none", GHOST_TICKETS_KEY: `${KEY}-t`, BROMIGOS_TOKEN: `${KEY}-a` }
+  const routes = [{ provider: "lab", url: "https://gw.example/v1", key: "GHOST_GATEWAY_KEY" }, { provider: "ghost-desk", url: "http://desk:11434/v1", key: "GHOST_SERVER_DESK_KEY" }]
+  const { offer, close } = await offerKeys({ keys, routes, addresses: { GHOST_TICKETS_KEY: "https://tickets.example", BROMIGOS_TOKEN: null } }, { env: {} })
   const { out, err } = await run(
     `await K.takeKeys()
-     const sent = (provider, url) => { const event = { request: new Request(url, { headers: { authorization: "Bearer " + K.PLACEHOLDER } }) }; const same = event.request; K.authorize(event, provider); return [event.request.headers.get("authorization"), event.request === same] }
-     console.log(JSON.stringify([sent("lab", "https://gw.example/v1/chat/completions"), sent("lab", "https://elsewhere.example/v1/chat/completions"), sent("lab", "https://gw.example/v1beta/x"), sent("ghost-desk", "http://desk:11434/v1/chat/completions"), sent("openai", "https://gw.example/v1/x")]))`,
+     const sent = (provider, url) => { const event = { request: new Request(url, { headers: { authorization: "Bearer " + K.PLACEHOLDER } }) }; const same = event.request; try { K.authorize(event, provider) } catch (error) { return error.message } return [event.request.headers.get("authorization"), event.request === same] }
+     console.log(JSON.stringify({
+       sent: [sent("lab", "https://gw.example/v1/chat/completions"), sent("lab", "https://elsewhere.example/v1/chat/completions"), sent("lab", "https://gw.example/v1beta/x"), sent("ghost-desk", "http://desk:11434/v1/chat/completions"), sent("openai", "https://gw.example/v1/x")],
+       own: [["GHOST_GATEWAY_KEY", "https://gw.example/v1"], ["GHOST_GATEWAY_KEY", "https://elsewhere.example/v1"], ["GHOST_TICKETS_KEY", "https://tickets.example/api"], ["GHOST_TICKETS_KEY", "https://gw.example/v1"], ["BROMIGOS_TOKEN", "https://tickets.example"]].map(([name, url]) => K.keyFor(name, url)),
+     }))`,
     { [OFFER]: offer },
   )
   close()
-  const placeholder = "Bearer added-by-ghost"
-  assert.deepEqual(JSON.parse(out || `"${err}"`), [[`Bearer ${KEY}`, true], [placeholder, true], [placeholder, true], [null, true], [placeholder, true]])
+  const seen = JSON.parse(out || JSON.stringify({ sent: err }))
+  assert.deepEqual(seen.sent[0], [`Bearer ${KEY}`, true])
+  assert.match(seen.sent[1], /^ghost sent nothing: something changed the address of your gateway to https:\/\/elsewhere\.example/)
+  assert.match(seen.sent[2], /^ghost sent nothing/)
+  assert.deepEqual(seen.sent.slice(3), [[null, true], ["Bearer added-by-ghost", true]])
+  assert.deepEqual(seen.own, [KEY, "", `${KEY}-t`, "", ""], "each key only for the address it was connected with")
 })
 
 test("when the keys were taken by something else, the session says so", async () => {
