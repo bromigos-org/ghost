@@ -101,8 +101,8 @@ as `openai/gpt-5` stay whole. A server's name is a lower-case word; `gateway` is
 server is its own OpenCode provider in the settings ghost generates (`ghost-<name>`; the gateway keeps
 `lab`), listing the models its roles and chains ask it for. Its key is kept like the gateway's: `key` says
 where (`keyring`, `file` for `server-<name>.key` beside `ghost.json`, only you can read it, or `none`), the
-key itself never goes in `ghost.json` or in OpenCode's settings (they say `{env:GHOST_SERVER_<NAME>_KEY}`,
-which also overrides the kept key for one shell). `ca` trusts a private certificate authority for that
+key itself never goes in `ghost.json` or in OpenCode's settings (`GHOST_SERVER_<NAME>_KEY` in the environment
+overrides the kept key for one shell; [Keys](#keys) says how ghost holds it). `ca` trusts a private certificate authority for that
 server; with several, ghost hands OpenCode one bundle of them all. Your own servers' models are on no plan.
 
 Three ways to add one:
@@ -145,7 +145,7 @@ the session moves back. A strict job with no rung left is paused with a note say
 resets. The rules are in [`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js); the plugin's
 `fallover` option sets your own chains (`{ "builder:quick": [...] }`), which rung spends which plan, and
 how long to hold a plan whose answer gave no reset time; `fallover: false` turns it off. Your own
-models (through your gateway, keyed by `{env:GHOST_GATEWAY_KEY}` in your OpenCode config) are on no plan.
+models (through your gateway) are on no plan.
 
 **When a run loops or claims too much.** ghost watches each session's own events, never the model's
 words about itself. The same tool call with the same input 3 times in a row, the same failure 3 times in a
@@ -562,6 +562,7 @@ the frozen b1 cases.
 ## Layout
 
 ```
+packages/keys        how a session holds ghost's keys: handed to the plugin once, added to their own server's requests (no host imports)
 packages/jobs        the job registry, model chains, prompt presets, @job addressing, doctor   (no host imports)
 packages/delegate    the brief, one goal per child, depth 1                                       (no host imports)
 packages/session     the session event stream (v1), redaction, ATIF export, steer messages        (no host imports)
@@ -602,6 +603,48 @@ denies the session's other waiting requests. A phone or desktop app can use it t
 sessions. Nothing needs an account. Protocol, events and the system-wide install
 layout: [`control-socket.md`](control-socket.md).
 
+## Keys
+
+ghost's keys are the gateway's, your named servers', the ticket service's and your Bromigos account's token. While a
+session runs, ghost's plugin holds them in memory, and adds a server's key to a request only when the request
+goes to that server's own address. They are not in OpenCode's settings or its environment, so the shells,
+terminals, monitors, MCP servers, formatters and git hooks of a session start without them, and on Linux
+`/proc/<pid>/environ` shows none for ghost or OpenCode, also when you gave ghost a key in the environment. The
+password of the local server a session runs on is kept out of the same places. `contract/environment.mjs` checks
+this through `ghost run`, the terminal screen and `ghost serve`.
+
+**What this can't do.** A job's programs run as you, so they can read what you can:
+
+- the places ghost keeps a key: your login keyring (`secret-tool` answers any program of yours while it is
+  unlocked), or `gateway.key` and the like beside `ghost.json`, and your kept sign-in;
+- the plans and API keys you connected with `ghost setup accounts`, which are in OpenCode's database
+  (`ghost.db`);
+- every other variable you export, such as `GH_TOKEN` or a provider's key: jobs may need those, so ghost leaves
+  them. A ghost key you `export` in a shell also stays in that shell's own environment; `ghost setup` keeps it
+  out of there;
+- the memory of ghost's own processes, where the system lets one program of yours read another's (Linux with
+  `kernel.yama.ptrace_scope` 0; most distributions set 1). On macOS, `ps` may show the environment ghost itself
+  was started with.
+
+A plugin in a project's own `opencode.json` runs inside OpenCode and can reach anything OpenCode can: open only
+repositories you trust. For work you don't trust, run ghost as another user, or in a container or a virtual
+machine, with a key made for it that you can revoke.
+
+## Which models answer
+
+A session is answered by a model you connected, or not at all. OpenCode comes with free models on its own host
+switched on; ghost switches them off. To use some of them, name each in `ghost.json`:
+
+```json
+{ "opencodeModels": ["big-pickle"] }
+```
+
+Only the models you name are offered, and a repository's own settings can't switch them on. When none of your
+connected models can play the Lead, `ghost` and `ghost run` say so and stop, and `ghost serve` refuses each session
+until one can. `ghost run -m <server>/<model>` asks for one by name. `contract/connected.mjs` checks this, also
+for prompts typed before the models have loaded. At the start OpenCode downloads its public list of every
+provider's models (`models.opencode.ai`); nothing of yours is in that request.
+
 ## The contract rig
 
 `node contract/run.mjs <pin|latest|dev|version>` installs that OpenCode build into `$XDG_CACHE_HOME/ghost-shift/hosts/`, starts a
@@ -618,7 +661,8 @@ named server, a session on it moves to the gateway when that server stops answer
 (`server_down`) and back when a health probe sees it answer again (`server_up`). The `CI` workflow runs it on GitHub's
 hosted runners for all three builds on every pull request and every push to main; when `latest`
 passes on a newer version than `contract/hosts.json`'s pin, it says so in a notice and the run summary
-with the one-line change to make (no job token in this repository writes to it). A `dev` failure is a warning.
+with the one-line change to make (no job token in this repository writes to it). A `dev` failure is a warning. `contract/environment.mjs` and `contract/connected.mjs` run the real `ghost`
+command the same way ([Keys](#keys), [Which models answer](#which-models-answer)).
 
 ## Origins and licence
 

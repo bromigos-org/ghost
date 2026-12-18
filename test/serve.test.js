@@ -119,8 +119,20 @@ describe("ghost serve", () => {
 
   it("still starts the TUI with a private server", async () => {
     const { env, log } = home()
-    const child = spawn(process.execPath, [GHOST, "run", "hi"], { env })
+    const child = spawn(process.execPath, [GHOST, "run", "hi"], { env: { ...env, GHOST_GATEWAY_URL: "http://127.0.0.1:9/v1", GHOST_GATEWAY_KEY: "none" } })
     await new Promise((resolve) => child.on("exit", resolve))
     assert.deepEqual(log()[0].argv.slice(0, 2), ["--standalone", "run"])
+  })
+
+  it("starts nothing when no model is connected, and says what to connect", async () => {
+    for (const args of [[], ["run", "hi"]]) {
+      const { env } = home()
+      const child = spawn(process.execPath, [GHOST, ...args], { env })
+      let err = ""
+      child.stderr.on("data", (chunk) => (err += chunk))
+      assert.equal(await new Promise((resolve) => child.on("close", resolve)), 1)
+      assert.match(err, /no model is connected, so nothing was sent[^]*ghost setup accounts/)
+      assert.ok(!fs.existsSync(env.FAKE_LOG), "OpenCode never started")
+    }
   })
 })

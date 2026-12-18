@@ -77,7 +77,7 @@ describe("ghost setup", () => {
     assert.match(doctor.stdout, /^gateway: 3 models answer$/m)
     const settings = await run(["config"], env)
     assert.equal(settings.status, 0, settings.stderr)
-    assert.equal(JSON.parse(settings.stdout).providers.lab.settings.apiKey, "{env:GHOST_GATEWAY_KEY}")
+    assert.equal(JSON.parse(settings.stdout).providers.lab.settings.apiKey, "added-by-ghost")
     assert.equal(JSON.parse(settings.stdout).providers.lab.settings.baseURL, url)
     assert.ok(!settings.stdout.includes(KEY), "never in OpenCode's settings")
   })

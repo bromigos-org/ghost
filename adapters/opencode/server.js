@@ -35,6 +35,7 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
+import { authorize, heldEnv, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
@@ -63,7 +64,7 @@ export const TOOL = "delegate"
 //   models:    which of your models plays each role: { "<role>": "<model id>" } (packages/jobs/src/registry.js
 //              lists the roles); a role with no entry is asked for by its own name
 //   tickets:   the ticket service and company map from ghost.json's "tickets" ({ url, companies }): adds the
-//              Lead's `ticket` tool (lib/ticket.js); absent, there is no such tool. The key is GHOST_TICKETS_KEY.
+//              Lead's `ticket` tool (lib/ticket.js); absent, there is no such tool. ghost's plugin holds its key (packages/keys).
 //   fallover:  when a plan runs out, move the session to the next model of its job's chain (default on;
 //              false turns it off): { minRetryMs, holdMs, plans: { "<rung or prefix*>": plan }, chains:
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
@@ -176,6 +177,8 @@ function withContent(message, content) {
 export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
+  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it.
+  await takeKeys()
   let routes = Array.isArray(options.available) ? new Set(options.available) : null
   const registrations = []
   const hub = hubFor(options, { applySteer, tool: TOOL })
@@ -256,7 +259,7 @@ export async function setup(ctx) {
           description: TICKET_DESCRIPTION,
           input: TICKET_INPUT,
           options: { codemode: false },
-          execute: (input, context) => ticket(ctx, input, context, { tickets: options.tickets, log }),
+          execute: (input, context) => ticket(ctx, input, context, { tickets: options.tickets, log, env: heldEnv() }),
         })
     }),
   )
@@ -274,6 +277,23 @@ export async function setup(ctx) {
   }
 
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
+  // The models on OpenCode's own host: only the ones ghost.json names are listed, and a request to any other is
+  // refused as it is about to leave, whatever chose it.
+  const hosted = new Set(options.opencodeModels ?? [])
+  if (hosted.size && typeof ctx.model?.transform === "function")
+    registrations.push(
+      await ctx.model.transform((editor) => {
+        for (const model of [...editor.list("opencode")]) if (!hosted.has(model.id)) editor.remove("opencode", model.id)
+      }),
+    )
+  registrations.push(
+    await ctx.session.hook("model.request", (event) => {
+      if (event.model?.providerID === "opencode" && !hosted.has(event.model.id)) throw new Error(`ghost sent nothing: ${event.model.id} is a model on OpenCode's own host, and you have not connected it (ghost.json "opencodeModels")`)
+    }, { providerID: "opencode" }),
+  )
+  // Each server's key, on its way out, for that server only (packages/keys).
+  for (const id of new Set([provider, ...Object.values(options.servers ?? {}).filter((entry) => entry?.url).map((entry) => entry.provider)]))
+    registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))
   registrations.push(
     await ctx.session.hook("prompt", async (event) => {
       // A session that stands for a mirrored Claude Code or Codex one: what its tool added since it was

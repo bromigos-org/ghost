@@ -29,7 +29,7 @@ and keeps going when a plan runs out.**
 
 You talk to a **Lead**. The Lead hands each piece of work to a job (`@scout`, `@builder`, `@reviewer` and
 17 more), each on the model that suits it: your own local models first, a paid plan when the work needs
-it. No account, no telemetry, and your code goes only to the models you connect.
+it. No account, no telemetry, and your code goes only to the models you connect ([how](docs/reference.md#which-models-answer)).
 
 ## Install
 

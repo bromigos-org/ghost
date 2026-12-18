@@ -116,7 +116,7 @@ describe("two computers, no gateway", () => {
     assert.ok(!settings.stdout.includes("sk-laptop"), "never a key in OpenCode's settings")
     const out = JSON.parse(settings.stdout)
     assert.deepEqual(Object.keys(out.providers), ["ghost-desk", "ghost-laptop"], "no gateway, so no lab provider")
-    assert.deepEqual(out.providers["ghost-desk"].settings, { baseURL: desk.url, apiKey: "{env:GHOST_SERVER_DESK_KEY}" })
+    assert.deepEqual(out.providers["ghost-desk"].settings, { baseURL: desk.url, apiKey: "added-by-ghost" })
     assert.deepEqual(Object.keys(out.providers["ghost-desk"].models).sort(), ["qwen3-coder:30b", "qwen3:8b"])
     assert.deepEqual(Object.keys(out.providers["ghost-laptop"].models), ["qwen3:4b"])
     const options = out.plugins[0].options

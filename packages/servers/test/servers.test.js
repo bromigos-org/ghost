@@ -69,7 +69,7 @@ test("each server is its own OpenCode provider, its key referenced by name, neve
   assert.equal(keyEnv("gateway"), "GHOST_GATEWAY_KEY")
   assert.equal(keyEnv("big-box"), "GHOST_SERVER_BIG_BOX_KEY")
   const provider = openCodeProvider("desk", "http://desk:11434/v1", ["qwen3:8b"])
-  assert.deepEqual(provider.settings, { baseURL: "http://desk:11434/v1", apiKey: "{env:GHOST_SERVER_DESK_KEY}" })
+  assert.deepEqual(provider.settings, { baseURL: "http://desk:11434/v1", apiKey: "added-by-ghost" })
   assert.deepEqual(Object.keys(provider.models), ["qwen3:8b"])
   assert.deepEqual(pluginServers({ gatewayUrl: "http://gw/v1", servers: [{ name: "desk", url: "http://desk/v1" }] }), {
     gateway: { provider: "lab", url: "http://gw/v1", keyEnv: "GHOST_GATEWAY_KEY" },

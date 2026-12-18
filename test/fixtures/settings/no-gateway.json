@@ -4,6 +4,13 @@
   "experimental": {
     "todo": true
   },
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "opencode",
+      "effect": "deny"
+    }
+  ],
   "plugins": [
     {
       "package": "<HARNESS>/adapters/opencode",
