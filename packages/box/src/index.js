@@ -74,6 +74,9 @@ export function keptOut({ home = os.homedir(), env = process.env } = {}) {
     ["your SSH keys", [path.join(home, ".ssh")]],
     ["your GnuPG keys", [path.join(home, ".gnupg")]],
     ["your login keyring", [path.join(data, "keyrings"), path.join(home, ".local", "share", "keyrings")]],
+    ["your browsers' and mail's profiles", [".mozilla", ".thunderbird", ".var", ".pki", "snap"].map((name) => path.join(home, name)).concat(["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera"].map((name) => path.join(config, name)))],
+    ["your cloud and cluster sign-ins", [".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".terraform.d"].map((name) => path.join(home, name))],
+    ["your password store", [path.join(home, ".password-store")]],
     ...(env.XDG_RUNTIME_DIR ? [["your runtime folder, with your keyring's and other programs' sockets", [env.XDG_RUNTIME_DIR]]] : []),
   ].map(([what, folders]) => [what, [...new Set(folders.map(real))]])
 }

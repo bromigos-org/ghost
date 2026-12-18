@@ -32,7 +32,10 @@ the session store is kept, so `ghost --sandbox -c` goes on with the last session
 
 `--read <folder>` lets one folder of yours in, read-only, at the same path, and says so when it is in your home
 folder. ghost refuses a folder that holds keys or sign-ins, or one above it: its own folders, your settings folder
-(`~/.config`), `~/.ssh`, `~/.gnupg`, the login keyring and your runtime folder, and your home folder itself.
+(`~/.config`, which holds Chrome's, Chromium's and Brave's profiles too), `~/.ssh`, `~/.gnupg`, the login keyring,
+your runtime folder, Firefox's and Thunderbird's profiles (`~/.mozilla`, `~/.thunderbird`), Flatpak's and Snap's
+apps (`~/.var`, `~/snap`), `~/.pki`, cloud and cluster sign-ins (`~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`,
+`~/.gcloud`, `~/.oci`, `~/.terraform.d`), `~/.password-store`, and your home folder itself.
 
 ### The model requests
 

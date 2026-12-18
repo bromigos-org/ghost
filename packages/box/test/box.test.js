@@ -306,6 +306,16 @@ test("only a plain file of the session store is carried over, never what a link 
   assert.ok(!fs.existsSync(at("stale")))
 })
 
+test("--read never lets in browser profiles, cloud and cluster sign-ins or a password store", (t) => {
+  const home = temp(t)
+  const folders = [".mozilla/firefox", ".thunderbird", ".var/app", ".pki/nssdb", ".aws", ".kube", ".docker", ".password-store", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware"]
+  for (const dir of folders) fs.mkdirSync(path.join(home, dir), { recursive: true })
+  const env = { XDG_CONFIG_HOME: path.join(home, "settings") }
+  fs.mkdirSync(path.join(env.XDG_CONFIG_HOME, "google-chrome"), { recursive: true })
+  for (const folder of folders) assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(home, folder)], { home, env }), /would let in/, folder)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(env.XDG_CONFIG_HOME, "google-chrome")], { home, env }), /would let in/)
+})
+
 test("--read never lets in a folder with keys or sign-ins, nor one above it, and says when it lets in one of your home", (t) => {
   const home = temp(t)
   const runtime = temp(t)
