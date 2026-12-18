@@ -60,13 +60,14 @@ export function createChildren({ max = DEFAULT_MAX_CHILDREN, onError = () => {} 
     },
     running: (caller) => slots(caller).size,
     queued: (caller) => waiting.get(caller)?.length ?? 0,
-    // A child's run ended (succeeded, failed or interrupted): its slot goes to the next in line.
+    // A child's run ended (succeeded, failed or interrupted): its slot goes to the next in line. -> its caller
     finished(child) {
       const caller = callerOf.get(child)
       if (caller === undefined) return
       callerOf.delete(child)
       slots(caller).delete(child)
       next(caller)
+      return caller
     },
   }
 }

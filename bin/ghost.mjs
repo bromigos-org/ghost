@@ -927,7 +927,7 @@ async function runHost(argv, { session = true } = {}) {
     console.error(`ghost: ${why}, so nothing was sent. Connect one:\n  ghost setup accounts          a plan (ChatGPT, Copilot) or an API key\n  ghost setup --scan            models on your own computers\n  ghost setup --gateway <url>   a gateway\n\`ghost doctor --models\` shows what each job runs on.`)
     if (argv[0] !== "serve" && !argv.some((arg) => /^(-m|--model|-c|--continue|-s|--session)(=|$)/.test(arg))) return 1
   }
-  const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, OPENCODE_DISABLE_AUTOUPDATE: "1",
+  const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }) }
