@@ -75,7 +75,7 @@ const EVENT_KEYS = ["actor", "class", "occurred_at", "payload", "session", "sour
 
 test("what a ghost session sends holds only ids, state and an optional title", () => {
   const words = "the secret plan for the billing page"
-  const started = { seq: 1, session: "ses_01JGHOSTSESSION", type: "session.started", at: "2026-12-18T10:00:00.000Z", data: { title: "Fix the billing page", folder: "/home/ana/work/acme", job: "lead" } }
+  const started = { seq: 1, session: "ses_01JGHOSTSESSION", type: "session.started", at: "2026-12-18T10:00:00.000Z", data: { title: "Fix the billing page", folder: "/home/runner/work/acme", job: "lead" } }
   const log = [
     started,
     { seq: 2, type: "state.changed", at: "2026-12-18T10:00:01.000Z", data: { state: "working", detail: words } },
@@ -93,7 +93,7 @@ test("what a ghost session sends holds only ids, state and an optional title", (
       assert.ok(parseAnchor(event.session.anchor), "every event names a valid anchor")
       assert.equal(event.session.kind, "interactive")
       const text = JSON.stringify(event)
-      for (const kept of [words, "/home/ana", "lead"]) assert.ok(!text.includes(kept), `${kept} stays on this computer`)
+      for (const kept of [words, "/home/runner/work/acme", "lead"]) assert.ok(!text.includes(kept), `${kept} stays on this computer`)
       assert.equal(text.includes("Fix the billing page"), shareTitles, "the title only with shareTitles")
     }
     const [registered, working, blocked] = out
