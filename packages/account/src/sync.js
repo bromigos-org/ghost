@@ -87,9 +87,9 @@ const paneOf = (session) => session.replace(/[^A-Za-z0-9._:%-]/g, "-").replace(/
 // Nothing is built on an anchor the store would refuse (parseAnchor).
 export function storeEvents(events, { started, machine, shareTitles = false }) {
   if (!started || started.data?.mirror) return []
-  const uuid = sessionUuid(started.session)
-  const anchor = `${ENGINE}:${machine}/${uuid}`
-  if (parseAnchor(anchor)?.machine !== machine) return []
+  const anchor = checkedAnchor(started.session, machine)
+  if (!anchor) return []
+  const uuid = parseAnchor(anchor).session
   const session = { anchor, kind: "interactive", origin: "interactive", capabilities: CAPABILITIES }
   if (shareTitles) {
     session.share_titles = true
@@ -130,6 +130,14 @@ const ANCHOR = /^ghost:([A-Za-z0-9][A-Za-z0-9._-]{0,63})\/([0-9a-f]{8}-[0-9a-f]{
 export function parseAnchor(anchor) {
   const match = typeof anchor === "string" ? ANCHOR.exec(anchor) : null
   return match ? { engine: ENGINE, machine: match[1], session: match[2] } : null
+}
+
+// The anchor of one of ghost's sessions on `machine`, or null when the store would refuse it (a machine id
+// that is not a string, or not one the anchor allows). Every upload (events, words) goes on this one.
+export function checkedAnchor(session, machine) {
+  if (typeof machine !== "string") return null
+  const anchor = anchorOf(session, machine)
+  return parseAnchor(anchor)?.machine === machine ? anchor : null
 }
 
 // The store's transcript: a line at most 8,000 characters (longer keeps its head and tail), 200 lines and
@@ -291,6 +299,12 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
     const started = events.find((event) => event.type === "session.started")
     if (!started) continue
     const session = started.session
+    // Nothing goes up on an anchor the store would refuse; the cursor stays, so a fixed machine id sends it all.
+    const anchor = checkedAnchor(session, machine)
+    if (!anchor) {
+      result.skipped++
+      continue
+    }
     const entry = (cursor.sessions[name] ??= { session, size: 0, seq: 0 })
     if (started.data?.mirror) {
       Object.assign(entry, { size, done: "mirror" })
@@ -307,7 +321,7 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
     const out = storeEvents(fresh, { started, machine, shareTitles })
     const lines = transcripts ? transcriptLines(events.filter((event) => event.seq > (entry.lines ?? 0))) : []
     if (!work.has(company)) work.set(company, [])
-    work.get(company).push({ name, session, out, upTo, size, lines })
+    work.get(company).push({ name, session, anchor, out, upTo, size, lines })
   }
   try {
     for (const [company, sessions] of work) {
@@ -326,7 +340,7 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
           if (transcripts && !cursor.sessions[item.name].done) {
             try {
               for (const batch of lineBatches(item.lines)) {
-                const answer = await sendTranscript({ store, company, token: bearer, anchor: anchorOf(item.session, machine), lines: batch, fetchImpl })
+                const answer = await sendTranscript({ store, company, token: bearer, anchor: item.anchor, lines: batch, fetchImpl })
                 result.lines += answer?.kept ?? 0
               }
               cursor.sessions[item.name].lines = item.upTo

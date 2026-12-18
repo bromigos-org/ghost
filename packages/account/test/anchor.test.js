@@ -1,7 +1,12 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
 import { test } from "node:test"
-import { anchorOf, parseAnchor, sessionUuid, storeEvents } from "../src/index.js"
-import { ANCHOR_RE } from "./fakes.mjs"
+import { createEventLog, jsonlSink } from "../../session/src/index.js"
+import { companyResolver } from "../../transfer/src/mirror.js"
+import { anchorOf, parseAnchor, sessionUuid, storeEvents, syncOnce } from "../src/index.js"
+import { ANCHOR_RE, fakeStore } from "./fakes.mjs"
+import { tempDir } from "../../../test/temp.js"
 
 // The store's rule for a ghost session's anchor (agents sessions/sessions.py and agentlib/sessionids.py,
 // mirrored by the stand-in store's ANCHOR_RE in fakes.mjs): ghost:<machine>/<uuid>, the machine 1 to 64 of
@@ -96,5 +101,44 @@ test("what a ghost session sends holds only ids, state and an optional title", (
     assert.deepEqual(registered.payload, { engine: "ghost", engine_session: session, endpoint: { adapter: "ghost", machine_id: MACHINE, pane_id: "ses_01JGHOSTSESSION" } })
     assert.deepEqual(working.payload, { lane: "working", plain: "Working in ghost." })
     assert.deepEqual(blocked.payload, { lane: "needs_you", plain: "Needs you in ghost: a question or a permission." })
+  }
+})
+
+test("malformed: a machine id that is not a string builds no store event and throws nothing", () => {
+  const started = { seq: 1, session: "ses_01JGHOSTSESSION", type: "session.started", at: "2026-12-18T10:00:00.000Z", data: {} }
+  for (const machine of [Symbol("m"), 42, undefined, { toString: () => MACHINE }]) {
+    assert.deepEqual(storeEvents([started], { started, machine }), [], String(typeof machine))
+  }
+})
+
+test("malformed: a sync pass posts nothing, events or words, on an anchor the store would refuse", async () => {
+  const store = await fakeStore()
+  const root = tempDir("ghost-anchor-")
+  const events = path.join(root, "sessions")
+  const work = path.join(root, "work", "acme")
+  const log = createEventLog({ sinks: [jsonlSink(events)] })
+  const posted = []
+  const fetchImpl = (url, init) => {
+    posted.push({ url, anchor: init?.body ? (JSON.parse(init.body).anchor ?? JSON.parse(init.body).events?.[0]?.session?.anchor) : null })
+    return fetch(url, init)
+  }
+  try {
+    await log.emit("ses_01JGHOSTSESSION", "session.started", { folder: work })
+    await log.emit("ses_01JGHOSTSESSION", "message.user", { text: "words that must not go up on a bad anchor" })
+    await log.emit("ses_01JGHOSTSESSION", "state.changed", { state: "working" })
+    const pass = (machine) => syncOnce({ eventsDir: events, cursorFile: path.join(root, "cursor.json"), store: store.url, token: () => "tok-ana", machine, companyOf: companyResolver({ folders: { [work]: "acme" }, env: {} }), transcripts: true, fetchImpl })
+    for (const machine of ["my desk", ".hidden", "a".repeat(65)]) {
+      const result = await pass(machine)
+      assert.equal(result.error, null)
+      assert.equal(result.sent, 0)
+      assert.deepEqual(posted, [], `nothing is posted for machine ${JSON.stringify(machine)}`)
+    }
+    // The same session with a valid machine id goes up, events and words, all on a valid anchor.
+    const result = await pass(MACHINE)
+    assert.deepEqual([result.sent, result.lines], [2, 1])
+    assert.ok(posted.length >= 2 && posted.every((post) => parseAnchor(post.anchor)?.machine === MACHINE))
+  } finally {
+    await store.close()
+    fs.rmSync(root, { recursive: true, force: true })
   }
 })
