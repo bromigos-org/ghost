@@ -933,14 +933,14 @@ async function projectSettings(argv) {
 // `ghost --sandbox`: the session in a box, with the keys and the way out kept here (packages/box).
 function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   if (process.env.GHOST_SANDBOX) throw new Error("this is the sandbox already")
-  const { url, key, ca } = gateway()
-  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers().filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }])])
+  const { url, key, ca } = gatewayKey()
+  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }])])
   return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user: userConfig(), hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
 }
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(all, { session = true } = {}) {
-  const box = session ? sandboxFlags(all) : { on: false, argv: all }
+  const box = session ? sandboxFlags(all, { say: (line) => console.error(line) }) : { on: false, argv: all }
   const argv = box.argv
   const host = opencodeHost()
   if (box.on) return sandboxed(box, host)

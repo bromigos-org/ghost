@@ -51,25 +51,52 @@ export function copyPlain(from, to, { limit = STORE_LIMIT } = {}) {
 }
 const BOX = { home: "/home/ghost", ghost: "/opt/ghost", node: "/opt/node", host: "/opt/opencode", conf: "/run/ghost", way: "/run/ghost-out/s" }
 
-// `--read <folder>`: a folder let into the box read-only, at its own path. Not your home folder or one above it,
-// nor where the box keeps its own things.
-export function readable(folder, { home = os.homedir() } = {}) {
-  let real
+// `--read <folder>`: a folder let into the box read-only, at its own path. Never one that holds keys or sign-ins
+// (ghost's own folders, your settings, SSH, GnuPG, the keyring, your runtime folder) or a folder above one, nor your
+// home folder, nor where the box keeps its own things. Any other folder in your home is let in with a line saying so:
+// a repository's README can tell people what to type.
+const real = (file) => {
   try {
-    real = fs.realpathSync(folder)
+    return fs.realpathSync(file)
+  } catch {
+    return path.resolve(file)
+  }
+}
+const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+export function keptOut({ home = os.homedir(), env = process.env } = {}) {
+  const config = env.XDG_CONFIG_HOME || path.join(home, ".config")
+  const data = env.XDG_DATA_HOME || path.join(home, ".local", "share")
+  const state = env.XDG_STATE_HOME || path.join(home, ".local", "state")
+  const cache = env.XDG_CACHE_HOME || path.join(home, ".cache")
+  return [
+    ["ghost's own folders, with your keys and sessions", [path.join(data, "ghost-shift"), path.join(state, "ghost-shift"), path.join(cache, "ghost-shift")]],
+    ["your settings, where sign-ins and tokens are kept", [config, path.join(home, ".config")]],
+    ["your SSH keys", [path.join(home, ".ssh")]],
+    ["your GnuPG keys", [path.join(home, ".gnupg")]],
+    ["your login keyring", [path.join(data, "keyrings"), path.join(home, ".local", "share", "keyrings")]],
+    ...(env.XDG_RUNTIME_DIR ? [["your runtime folder, with your keyring's and other programs' sockets", [env.XDG_RUNTIME_DIR]]] : []),
+  ].map(([what, folders]) => [what, [...new Set(folders.map(real))]])
+}
+
+export function readable(folder, { home = os.homedir(), env = process.env, say = () => {} } = {}) {
+  let at
+  try {
+    at = fs.realpathSync(folder)
   } catch {
     throw new Error(`--read: there is no folder ${folder}`)
   }
-  if (!fs.statSync(real).isDirectory()) throw new Error(`--read takes a folder, and ${folder} is not one`)
-  const realHome = fs.realpathSync(home)
-  if (real === "/" || realHome === real || realHome.startsWith(`${real}/`)) throw new Error(`--read ${folder} would let in your home folder`)
+  if (!fs.statSync(at).isDirectory()) throw new Error(`--read takes a folder, and ${folder} is not one`)
+  const realHome = real(home)
+  if (at === "/" || realHome === at || realHome.startsWith(`${at}/`)) throw new Error(`--read ${folder} would let in your home folder`)
+  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, kept))) throw new Error(`--read ${folder} would let in ${what}`)
   // The box's /tmp is its own, made before what is let in, so a folder below it can still come in.
-  if (real === "/tmp" || ["/home/ghost", "/opt", "/work", "/run", "/proc", "/dev", "/usr", "/etc"].some((at) => real === at || real.startsWith(`${at}/`) || at.startsWith(`${real}/`))) throw new Error(`--read ${folder}: the box has a folder of its own there`)
-  return real
+  if (at === "/tmp" || ["/home/ghost", "/opt", "/work", "/run", "/proc", "/dev", "/usr", "/etc"].some((box) => overlaps(at, box))) throw new Error(`--read ${folder}: the box has a folder of its own there`)
+  if (at.startsWith(`${realHome}/`)) say(`ghost: --read lets ${at} into the sandbox, read-only`)
+  return at
 }
 
 // The flags of `ghost --sandbox`, taken out of `argv`: { on, argv, hosts, maxRequests, reads }.
-export function sandboxFlags(argv) {
+export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say = () => {} } = {}) {
   const rest = []
   const hosts = []
   const reads = []
@@ -94,7 +121,7 @@ export function sandboxFlags(argv) {
     } else rest.push(argv[at])
   }
   if (given && !on) throw new Error(`${given} belongs to --sandbox`)
-  return { on, argv: rest, hosts: on ? hostList(hosts) : null, maxRequests, reads: on ? reads.map((folder) => readable(folder)) : [] }
+  return { on, argv: rest, hosts: on ? hostList(hosts) : null, maxRequests, reads: on ? reads.map((folder) => readable(folder, { home, env, say })) : [] }
 }
 
 const exists = (file) => fs.existsSync(file)
@@ -175,6 +202,25 @@ export function innerConfig(user, routes) {
   return { ...kept, ...(routes.gateway ? { gateway: at("gateway") } : {}), ...(servers.length ? { servers: Object.fromEntries(servers.map((name) => [name, at(name)])) } : {}), mirror: false }
 }
 
+// A box with the session's copy of the repository and its home, no network, for ghost's own steps: making the copy
+// and collecting the work. The job's own git settings (core.fsmonitor, hooks) would run here too, in a box but for
+// nothing, so they are off; a filter it set up still runs, and the box is stopped after `ms`.
+export function helperBox({ bwrap = "bwrap", conf, home, tree, inner, script, args = [], binds = [], ms = HELPER_MS }) {
+  const quiet = { GIT_CONFIG_COUNT: 2, GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null" }
+  return spawnSync(bwrap, [...boxArgs({ conf, binds: [["--bind", home, BOX.home], ["--bind", tree, inner], ...binds], env: { HOME: BOX.home, ...quiet } }), "--chdir", inner, "--", "/bin/sh", "-c", script, "sh", ...args], { encoding: "utf8", maxBuffer: 1 << 26, timeout: ms, killSignal: "SIGKILL" })
+}
+
+// The files a box reads from `conf`.
+export function writeConf(conf, { name = "ghost", email = "ghost@localhost" } = {}) {
+  const write = (file, text) => (fs.mkdirSync(path.dirname(path.join(conf, file)), { recursive: true }), fs.writeFileSync(path.join(conf, file), text))
+  const [uid, gid] = [process.getuid(), process.getgid()]
+  write("passwd", `ghost:x:${uid}:${gid}:ghost:${BOX.home}:/bin/sh\n`)
+  write("group", `ghost:x:${gid}:\n`)
+  write("hosts", "127.0.0.1 localhost ghost\n::1 localhost\n")
+  write("gitconfig", `[user]\n\tname = ${JSON.stringify(name)}\n\temail = ${JSON.stringify(email)}\n[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = *\n`)
+  return write
+}
+
 // One session. `routes`: { <server>: { url, key, ca } }. -> its exit code.
 export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap" }) {
   const command = argv.find((arg) => !arg.startsWith("-"))
@@ -192,12 +238,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
   const store = path.join(place, "store")
   const inHome = path.join(home, ".local", "share", "ghost-shift")
   for (const dir of [home, conf, out]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const write = (file, text) => (fs.mkdirSync(path.dirname(path.join(conf, file)), { recursive: true }), fs.writeFileSync(path.join(conf, file), text))
-  const [uid, gid] = [process.getuid(), process.getgid()]
-  write("passwd", `ghost:x:${uid}:${gid}:ghost:${BOX.home}:/bin/sh\n`)
-  write("group", `ghost:x:${gid}:\n`)
-  write("hosts", "127.0.0.1 localhost ghost\n::1 localhost\n")
-  write("gitconfig", `[user]\n\tname = ${JSON.stringify(repository.name || "ghost")}\n\temail = ${JSON.stringify(repository.email || "ghost@localhost")}\n[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = *\n`)
+  const write = writeConf(conf, { name: repository.name || "ghost", email: repository.email || "ghost@localhost" })
   write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes), null, 2)}\n`)
   const runtime = env.XDG_RUNTIME_DIR && env.XDG_RUNTIME_DIR.length < 70 && exists(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   const way = fs.mkdtempSync(path.join(runtime, "ghost-b-"))
@@ -217,10 +258,8 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
     }
     for (const file of STORE) copyPlain(path.join(store, file), path.join(inHome, file))
     makeTree({ root: repository.root, commit: start, tree })
-    // The job's own git settings (core.fsmonitor, hooks) would run here too: in a box, but for nothing.
-    const quiet = { GIT_CONFIG_COUNT: 2, GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null" }
-    const helper = (script, args = [], binds = []) => spawnSync(bwrap, [...boxArgs({ conf, binds: [["--bind", home, BOX.home], ["--bind", tree, inner], ...binds], env: { HOME: BOX.home, ...quiet } }), "--chdir", inner, "--", "/bin/sh", "-c", script, "sh", ...args], { encoding: "utf8", maxBuffer: 1 << 26, timeout: HELPER_MS, killSignal: "SIGKILL" })
-    const failed = (result) => (result.status === 0 ? null : result.signal ? `it took more than ${HELPER_MS / 60_000} minutes` : plain(result.stderr))
+    const helper = (script, args = [], binds = []) => helperBox({ bwrap, conf, home, tree, inner, script, args, binds })
+    const failed = (result) => (result.status === 0 ? null : result.signal ? `it took more than ${Math.round(HELPER_MS / 60_000)} minutes` : plain(result.stderr))
     const ready = helper(CHECKOUT)
     if (failed(ready)) throw new Error(`the sandbox's copy of the repository could not be made: ${failed(ready)}`)
     if (repository.dirty) say("ghost: what you have not committed is not in the sandbox")

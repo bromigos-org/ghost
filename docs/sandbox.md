@@ -30,8 +30,9 @@ Inside the box, the session's own home holds its OpenCode database, caches and t
 new for each session, so nothing a job leaves in it (a program on its PATH, a plugin) is there the next time. Only
 the session store is kept, so `ghost --sandbox -c` goes on with the last session.
 
-`--read <folder>` lets one folder of yours in, read-only, at the same path. ghost refuses your home folder and the
-folders above it.
+`--read <folder>` lets one folder of yours in, read-only, at the same path, and says so when it is in your home
+folder. ghost refuses a folder that holds keys or sign-ins, or one above it: its own folders, your settings folder
+(`~/.config`), `~/.ssh`, `~/.gnupg`, the login keyring and your runtime folder, and your home folder itself.
 
 ### The model requests
 
@@ -130,8 +131,8 @@ when an administrator says so:
 | `--allow-host` | `packages/box/src/outside.js` (`hostList`, `hostAllowed`) | `contract/sandbox.mjs`; `packages/box/test` |
 | The key outside; model paths only; no redirect; the key taken out of answers; `--max-requests` | `packages/box/src/outside.js` (`send`, `without`) | `contract/sandbox.mjs`: the key in no process, its memory or files in the box; `/key/generate` refused; `packages/box/test` |
 | The session ends when the part outside does | `packages/box/src/inside.mjs`, bubblewrap's `--die-with-parent` | `contract/sandbox.mjs` (killed half way); `packages/box/test` |
-| OpenCode's program alone, no other file of its folder; a new home each session, with only the session store carried over as plain files; `--read` never your home | `packages/box/src/index.js` (`runSandboxed`, `copyPlain`, `readable`) | `packages/box/test` |
-| The boxes that copy and collect stop after 10 minutes; the files are then kept, disarmed | `packages/box/src/index.js` (`HELPER_MS`) | not by a check |
+| OpenCode's program alone, no other file of its folder; a new home each session, with only the session store carried over as plain files; `--read` never a folder with keys or sign-ins | `packages/box/src/index.js` (`runSandboxed`, `copyPlain`, `readable`, `keptOut`) | `packages/box/test` |
+| The boxes that copy and collect stop after 10 minutes; the files are then kept, disarmed | `packages/box/src/index.js` (`helperBox`, `HELPER_MS`) | `packages/box/test` (a git filter that never ends) |
 | A copy of one commit's history: no other branch, stash, setting or shared file | `packages/box/src/work.js` (`makeTree`) | `packages/box/test` |
 | The work back as a bundle, taken only as a plain file of the old kind, under names ghost chose; nothing checked out | `packages/box/src/work.js` (`takeBundle`, `bringBack`) | `packages/box/test`; `contract/sandbox.mjs` |
 | Hidden repositories refused, in any commit, also split over two folders, in any case | `packages/box/src/work.js` (`hiddenRepository`) | `packages/box/test` |

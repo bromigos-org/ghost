@@ -7,9 +7,9 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { copyPlain, innerConfig, plainer, sandboxFlags, whyNot } from "../src/index.js"
+import { copyPlain, helperBox, innerConfig, plainer, sandboxFlags, whyNot, writeConf } from "../src/index.js"
 import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
-import { bringBack, clean, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
+import { bringBack, clean, COLLECT, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src")
 const KEY = "sk-box-test-0123456789"
@@ -46,6 +46,7 @@ test("--sandbox and what belongs to it are taken out of the arguments", () => {
   assert.throws(() => sandboxFlags(["--sandbox", "--read", "/"]), /your home folder/)
   assert.throws(() => sandboxFlags(["--sandbox", "--read", os.homedir()]), /your home folder/)
   assert.throws(() => sandboxFlags(["--sandbox", "--read", "/nonexistent-ghost"]), /there is no folder/)
+
   assert.throws(() => sandboxFlags(["--read", "/srv"]), /belongs to --sandbox/)
 
 })
@@ -303,4 +304,40 @@ test("only a plain file of the session store is carried over, never what a link 
   assert.ok(!fs.existsSync(at("out/link")))
   assert.ok(!copyPlain(at("none"), at("stale")), "a file that is gone takes the old copy with it")
   assert.ok(!fs.existsSync(at("stale")))
+})
+
+test("--read never lets in a folder with keys or sign-ins, nor one above it, and says when it lets in one of your home", (t) => {
+  const home = temp(t)
+  const runtime = temp(t)
+  const env = { XDG_RUNTIME_DIR: runtime }
+  for (const dir of [".local/share/ghost-shift/config", ".local/state/ghost-shift", ".config/gh", ".ssh", ".gnupg", ".local/share/keyrings", "code/data"]) fs.mkdirSync(path.join(home, dir), { recursive: true })
+  fs.mkdirSync(path.join(runtime, "bus"))
+  fs.symlinkSync(path.join(home, ".ssh"), path.join(home, "code", "keys"))
+  const read = (folder) => {
+    const said = []
+    sandboxFlags(["--sandbox", "--read", path.join(home, folder)], { home, env, say: (line) => said.push(line) })
+    return said
+  }
+  for (const [folder, why] of [[".local/share/ghost-shift", /ghost's own folders/], [".local/share/ghost-shift/config", /ghost's own folders/], [".local/state/ghost-shift", /ghost's own folders/], [".local/share", /ghost's own folders/], [".local", /ghost's own folders/], [".config", /your settings/], [".config/gh", /your settings/], [".ssh", /SSH/], ["code/keys", /SSH/], [".gnupg", /GnuPG/], [".local/share/keyrings", /keyring/]]) assert.throws(() => read(folder), why, folder)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(runtime, "bus")], { home, env }), /runtime folder/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", runtime], { home, env }), /runtime folder/)
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", path.dirname(runtime)], { home, env }), /runtime folder|home folder|of its own/)
+  assert.deepEqual(read("code/data"), [`ghost: --read lets ${fs.realpathSync(path.join(home, "code", "data"))} into the sandbox, read-only`])
+})
+
+const bwrapWorks = process.platform === "linux" && !whyNot({ conf: (() => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-box-")); writeConf(dir); return dir })() })
+test("collecting the work stops at its time limit when a job's git filter never ends", { skip: !bwrapWorks && "no bubblewrap box here" }, (t) => {
+  const repo = repository(t)
+  const tree = path.join(repo.dir, "tree")
+  makeTree({ root: repo.root, commit: repo.base, tree })
+  git(tree, "reset", "--quiet", "--hard", "work")
+  put(tree, { ".gitattributes": "*.txt filter=slow\n", "b.txt": "b" })
+  fs.appendFileSync(path.join(tree, ".git", "config"), '[filter "slow"]\n\tclean = sleep 60\n')
+  const [conf, home, out] = ["conf", "home", "out"].map((name) => fs.mkdirSync(path.join(repo.dir, name), { recursive: true }) ?? path.join(repo.dir, name))
+  writeConf(conf)
+  const started = Date.now()
+  const result = helperBox({ conf, home, tree, inner: "/work/mine", script: COLLECT, args: [repo.base], binds: [["--bind", out, "/out"]], ms: 2000 })
+  assert.equal(result.signal, "SIGKILL")
+  assert.ok(Date.now() - started < 15_000, `${Date.now() - started} ms`)
+  assert.ok(!fs.existsSync(path.join(out, "work.bundle")))
 })
