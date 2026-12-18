@@ -14,13 +14,13 @@ frontier models for planning, hard building and the final review.
 
 | Job | Called as | Writes |
 |---|---|---|
-| Lead · VECTOR | the session's own seat | nothing; delegates |
-| Planner · Owen, Plan Reviewer · Lena, Architect · Hugo | `@planner`, `@plan-reviewer`, `@architect` | plans only / nothing |
-| Scout · Skye, Researcher · Ian | `@scout`, `@researcher` | nothing |
-| Builder · Max (quick, standard, deep lanes) | `@builder:quick`, `@builder`, `@builder:deep` | its worktree; never pushes |
-| Designer · Diego, Writer · Paige, Tester · Tess | `@designer`, `@writer`, `@tester` | worktree / docs / tests |
-| Reviewer · Ruth, Risk Reviewer · Zoe, Verifier · Vera, Design Judge · June | `@reviewer`, `@risk-reviewer`, `@verifier`, `@judge` | nothing |
-| CI Doctor · Cole, Security · Kai, Archivist · Ada, Triage · Tom, Ops · Otto, Release · Leo, Analyst · Nate | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
+| ◆ Lead · VECTOR | the session's own seat | nothing; delegates |
+| ≡ Planner · Owen, ⊙ Plan Reviewer · Lena, ⌂ Architect · Hugo | `@planner`, `@plan-reviewer`, `@architect` | plans only / nothing |
+| ⌖ Scout · Skye, ∑ Researcher · Ian | `@scout`, `@researcher` | nothing |
+| ▣ Builder · Max (quick, standard, deep lanes) | `@builder:quick`, `@builder`, `@builder:deep` | its worktree; never pushes |
+| ◇ Designer · Diego, ¶ Writer · Paige, ▷ Tester · Tess | `@designer`, `@writer`, `@tester` | worktree / docs / tests |
+| ◎ Reviewer · Ruth, ∆ Risk Reviewer · Zoe, ⊢ Verifier · Vera, § Design Judge · June | `@reviewer`, `@risk-reviewer`, `@verifier`, `@judge` | nothing |
+| ⊕ CI Doctor · Cole, ⊠ Security · Kai, ▤ Archivist · Ada, ∴ Triage · Tom, ∞ Ops · Otto, ↗ Release · Leo, ∫ Analyst · Nate | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
 
 The names show in OpenCode's agent list, in each job's session title ("Builder · Max: <the goal>") and in the
 job's own instructions ("You are the Builder, called Max, on a Ghost Shift crew."). OpenCode 2.4 labels a session
@@ -230,6 +230,40 @@ starts it, with the findings in the reviewers' brief to confirm or dismiss. Each
 `ticket` tool: one ticket per call, in the ticket standard's shape, to the company and project the
 folder's git remote and your company map name, asked once per folder when that could be several. Only the
 Lead (and Triage) may use it. [tickets.md](tickets.md) has the map, the shape and the service's protocol.
+
+## How ghost looks
+
+ghost runs OpenCode unmodified and brings its look through what OpenCode lets a plugin and a theme change
+([`packages/brand`](../packages/brand/src/index.js), [`adapters/opencode/tui.jsx`](../adapters/opencode/tui.jsx)):
+
+- **The ghost theme.** Green phosphor on near-black glass, with a light version for light terminals; OpenCode's
+  `system` mode follows your terminal. ghost puts it in its own OpenCode config folder and chooses it once; pick
+  any other theme in OpenCode (`/theme`) and ghost keeps your choice. The colours are the Ghost UI's shared
+  tokens, the same as Bromigos' other apps; [`tokens.js`](../packages/brand/src/tokens.js) says where each set
+  comes from, and the tests check every text colour reads at 4.5:1 or more.
+- **The crew.** Each job has a mark of one character (the table above) and its "Job · Character" name, in the
+  agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
+  is working, done, failed or stopped), and a short notice
+  when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **Who answers and who pays.** Under the prompt: the job's mark and name, and who pays for its model (ChatGPT
+  plan, Copilot plan, Gemini API, own model); on a key billed by the token, the dollars the session has cost
+  once there are any. ghost doesn't know how much of a plan you have used, so it names the plan and nothing
+  more. The prompt itself names the model, by its real name when the gateway says ("GPT-6.2 Sol").
+- **Each job's work as it happens.** Above the prompt, each job working now with its latest steps: the tools
+  it calls and what on (`⋯ bash  rg -n hosts.json bin`), and the first line of what it writes, so the pane
+  shows the work while the Lead waits. Six steps with one job working, three each with two.
+- **The ghost itself.** `ghost` draws the ghost and its wordmark while it asks your models what they serve,
+  in the largest of four sizes that fits the terminal (64, 40, 16 or 10 columns), in plain ASCII without a
+  UTF-8 locale. `ghost banner` draws it alone; the installer shows it when it finishes. After a session,
+  one line says how to continue it (`ghost -c`). Ctrl-C belongs to OpenCode while it runs.
+- **No colour when you say so.** `NO_COLOR` (any value) turns colour off in ghost's own output, as does
+  output that is not a terminal; `FORCE_COLOR=0..3` sets it, and `GHOST_THEME=light` tells ghost your terminal
+  is light. Nothing depends on colour alone: every state has its word.
+
+What a plugin cannot change: OpenCode's own wordmark in the middle of its start screen. OpenCode 2.4 gives
+plugins no place there (its slots are the footer, the prompt's status line, above the prompt and the
+sidebar), so ghost draws its ghost before the screen opens and in the footer instead, and leaves OpenCode's
+wordmark as it is rather than change OpenCode.
 
 ## Long waits: background shells and monitors
 
@@ -540,7 +574,9 @@ packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenC
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)
 packages/claude      your own Claude Code program: found, asked if it is signed in, run with ghost's tools  (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
-adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts
+packages/brand       ghost's look: the colour tokens, the OpenCode theme, the ghost art, job marks, CLI colour  (no host imports)
+adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts;
+                     and its TUI plugin (tui.jsx): the crew, who answers and who pays, hand-off notices
 opencode-layer       reliability behaviours for unattended runs on open models (its own README)
 bench                one measured run of a task in one arm, the per-arm summary and the comparison report
 contract             the contract rig: our plugins in a real `opencode serve`, against pin, latest and dev

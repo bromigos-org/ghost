@@ -35,6 +35,7 @@
     "packages/*/src/**",
     "adapters/opencode/package.json",
     "adapters/opencode/server.js",
+    "adapters/opencode/tui.jsx",
     "adapters/opencode/lib/**",
     "opencode-layer/package.json",
     "opencode-layer/server.js",

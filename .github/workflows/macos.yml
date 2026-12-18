@@ -21,6 +21,7 @@ on:
       - contract/host.mjs
       - opencode-layer/lib/diagnostics.js
       - packages/account/src/computer.js
+      - packages/brand/src/index.js
       - test/install.test.js
       - .github/workflows/mac.yml
       - .github/workflows/macos.yml

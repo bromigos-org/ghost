@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-brand",
+  "version": "0.1.0",
+  "description": "ghost's look in one place: the colour tokens, the OpenCode theme made from them, the ghost art in four sizes, each job's mark, and colour for the command line that falls back to none.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}
