@@ -41,8 +41,10 @@ Expose each MCP tool's `annotations` to server plugins, exactly as the server se
   alone.
 
 A tool whose server sent no annotations has none (`undefined`), so a plugin can apply the spec's
-defaults itself (not read-only, destructive). Nothing else changes: OpenCode keeps not acting on
-annotations, and trusting them stays the plugin's decision.
+defaults itself (not read-only, destructive). Nothing else changes: OpenCode keeps its own use of
+annotations as it is today (Code Mode marks a tool idempotent when it sends `readOnlyHint` or
+`idempotentHint`), it adds no new trust or permission policy, and trusting them stays the plugin's
+decision.
 
 ### How to verify
 
@@ -53,12 +55,12 @@ with `annotations: { destructiveHint: true }`. From a server plugin:
 2. In a permission `evaluate` hook, a call to `<server>_wipe` carries `{ destructiveHint: true }`.
 3. A third tool with no annotations shows none.
 
-(ghost's own contract rig uses such a server: [contract/fake-mcp.mjs](../../contract/fake-mcp.mjs).)
+(ghost's own contract rig uses such a server: [contract/fake-mcp.mjs](https://github.com/bromigos-org/ghost/blob/a5b353362cb28c8ca0f7febcb995b15fbb8d3076/contract/fake-mcp.mjs).)
 
 ### What it would let ghost drop
 
 `ghost mcp trust`'s second connection and the stale-list problem: the call-time check in
-[adapters/opencode/lib/permissions.js](../../adapters/opencode/lib/permissions.js) (`readOnlyGuard`)
+[adapters/opencode/lib/permissions.js](https://github.com/bromigos-org/ghost/blob/a5b353362cb28c8ca0f7febcb995b15fbb8d3076/adapters/opencode/lib/permissions.js) (`readOnlyGuard`)
 could read the annotations of the tool being called, for any server, including ones that need a sign-in,
 and still let the person decide which servers to trust.
 
@@ -124,11 +126,11 @@ With an MCP server whose tool asks a form-mode question during `tools/call`:
 
 ### What it would let ghost drop
 
-The guess in [adapters/opencode/lib/translate.js](../../adapters/opencode/lib/translate.js) (`askedBy`)
+The guess in [adapters/opencode/lib/translate.js](https://github.com/bromigos-org/ghost/blob/a5b353362cb28c8ca0f7febcb995b15fbb8d3076/adapters/opencode/lib/translate.js) (`askedBy`)
 and the `answer_at: "machine"` limit in
-[adapters/opencode/lib/engine.js](../../adapters/opencode/lib/engine.js) (`machineOnly`): MCP questions
+[adapters/opencode/lib/engine.js](https://github.com/bromigos-org/ghost/blob/a5b353362cb28c8ca0f7febcb995b15fbb8d3076/adapters/opencode/lib/engine.js) (`machineOnly`): MCP questions
 would reach only the session that asked and could be answered over the control socket like any other
-question ([docs/control-socket.md](../control-socket.md), "Questions").
+question ([docs/control-socket.md](https://github.com/bromigos-org/ghost/blob/a5b353362cb28c8ca0f7febcb995b15fbb8d3076/docs/control-socket.md), "Questions").
 
 ---
 
