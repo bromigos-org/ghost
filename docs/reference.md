@@ -238,7 +238,7 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 
 - **The ghost theme.** Green phosphor on near-black glass, with a light version for light terminals; OpenCode's
   `system` mode follows your terminal. ghost puts it in its own OpenCode config folder and chooses it once; pick
-  any other theme in OpenCode (`/theme`) and ghost keeps your choice. The colours are the Ghost UI's shared
+  any other theme in OpenCode (`/themes`) and ghost keeps your choice. The colours are the Ghost UI's shared
   tokens, the same as Bromigos' other apps; [`tokens.js`](../packages/brand/src/tokens.js) says where each set
   comes from, and the tests check every text colour reads at 4.5:1 or more.
 - **The crew.** Each job has a mark of one character (the table above) and its "Job · Character" name, in the
