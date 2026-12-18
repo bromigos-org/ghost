@@ -118,7 +118,7 @@ Three ways to add one:
   nothing goes to the internet. `--no-mdns` skips mDNS, `--json` prints what it found and keeps nothing.
 - Write it into `ghost.json` yourself.
 
-`ghost doctor --models` then shows every role's server and model and whether that server answers now, each
+`ghost doctor --models --check` then shows every role's server and model and whether that server answers now, each
 server's state, and every job with the model and server it runs on now; a job whose first server is down
 shows where it runs instead.
 
@@ -613,6 +613,9 @@ terminals, monitors, MCP servers, formatters and git hooks of a session start wi
 `/proc/<pid>/environ` shows none for ghost or OpenCode, also when you gave ghost a key in the environment. The
 password of the local server a session runs on is kept out of the same places. `contract/environment.mjs` checks
 this through `ghost run`, the terminal screen and `ghost serve`.
+
+Only what talks to a model reads a key: a session, `ghost doctor --models --check` and `ghost config --check`. `ghost
+doctor --models` and `ghost config` without `--check` read your files alone, and ask neither the keyring nor the network.
 
 **What this can't do.** A job's programs run as you, so they can read what you can:
 

@@ -53,7 +53,7 @@ model of yours.
 ## 2. See the jobs
 
 ```sh
-ghost doctor --models
+ghost doctor --models --check
 ```
 
 ```
@@ -209,7 +209,7 @@ question if it takes none, which is Ollama's default). Then say which computer p
 }
 ```
 
-`ghost doctor --models` shows each role's server and model and whether that server answers now, then each
+`ghost doctor --models --check` shows each role's server and model and whether that server answers now, then each
 job with where it runs. With the laptop switched off (shortened):
 
 ```

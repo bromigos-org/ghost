@@ -13,7 +13,9 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
   const names = Object.keys(servers ?? {}).filter((name) => name !== DEFAULT_SERVER)
   let available = gateway.checked && gateway.models ? new Set(gateway.models) : null
   let down = null
-  if (names.length) {
+  // Nothing was asked (ghost doctor --models without --check): every route is taken to answer.
+  const asked = gateway.checked || names.some((name) => servers[name]?.checked && !servers[name]?.account)
+  if (names.length && asked) {
     // With several servers, one that does not answer is skipped, so the doctor shows where each job runs
     // while it is off.
     available = new Set(gateway.models ?? [])
@@ -61,13 +63,19 @@ export function formatDoctor(report) {
           ? `gateway: not reachable (${g.error}); its roles are skipped until it answers`
           : `gateway: not reachable (${g.error}); live picks below assume every route answers`
         : `gateway: ${g.models.length} ${g.models.length === 1 ? "model answers" : "models answer"}`
-      : named.length
+      : g.url
+        ? `gateway: ${g.url}, not checked`
+        : named.length
         ? "gateway: not set (only roles on a named server can run)"
         : "gateway: not checked (set the gateway URL and key to check live routes)",
   )
   for (const server of named) {
     if (server.account) {
       out.push(`account ${server.name}: connected, ${count(server.models, "model", "models")} in use (ghost setup accounts)`)
+      continue
+    }
+    if (!server.checked) {
+      out.push(`server ${server.name}: ${server.url}, not checked`)
       continue
     }
     out.push(
@@ -77,10 +85,11 @@ export function formatDoctor(report) {
     )
   }
   const { claude } = report
-  if (claude) out.push(claude.ready ? `Claude Code: ${claude.version}, signed in; the CC: rungs run on it` : `Claude Code: off (${claude.why}); the CC: rungs are skipped`)
+  if (claude?.checked === false) out.push("Claude Code: not checked; the CC: rungs are taken to run on it")
+  else if (claude) out.push(claude.ready ? `Claude Code: ${claude.version}, signed in; the CC: rungs run on it` : `Claude Code: off (${claude.why}); the CC: rungs are skipped`)
   else out.push(`child engines: ${report.engines.length ? report.engines.join(", ") : "none on this host (CC: rungs are skipped)"}`)
   out.push("")
-  const noGateway = named.length && !g.checked
+  const noGateway = named.length && !g.checked && !g.url
   const up = (role) =>
     role.up === null ? (noGateway && role.server === DEFAULT_SERVER ? "no gateway set" : "not checked") : !role.up ? "no" : role.served === false ? "yes, but it does not list this model" : "yes"
   const roles = (report.roles ?? []).filter((role) => role.server !== null)

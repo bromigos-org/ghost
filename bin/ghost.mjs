@@ -18,9 +18,10 @@
 //                                       Code, local models or a gateway; shows what is connected (docs/accounts.md)
 //   ghost setup --claude [--lead]       let the jobs' CC: rungs (and, with --lead, the Lead) run on your own signed-in
 //                                       Claude Code, on your Claude plan; --no-claude stops it (docs/claude-code.md)
-//   ghost doctor --models [--json]      every role's server and model and whether it is up, every job and
-//                                       lane with the model it runs on now
-//   ghost config                        print the OpenCode settings ghost runs with
+//   ghost doctor --models [--check] [--json]   every role's server and model, every job and lane with the
+//                                       model it runs on; --check asks your servers and Claude Code what is up now
+//   ghost config [--check]              print the OpenCode settings ghost runs with (--check: with what your
+//                                       servers serve now). Without --check these read no key and ask nothing
 //   ghost trust [folder] [--yes|--no|--forget|--list]   a repository's own settings (opencode.json, .opencode/) can
 //                                       run programs as you, so ghost leaves them out until you say yes; shows them
 //   ghost --version                     ghost's version and the OpenCode version it pins
@@ -210,25 +211,29 @@ async function ctl(method, raw) {
   return response.ok ? 0 : 1
 }
 
-// The gateway now: environment first, then what `ghost setup` kept (packages/gateway).
+// The gateway now: environment first, then what `ghost setup` kept (packages/gateway). Its address and CA only: the
+// key is read by gatewayKey(), and only by what talks to a model.
 let gatewayCache = null
 function gateway() {
   if (!gatewayCache) {
-    gatewayCache = resolveGateway({ config: userConfig(), configFile: userConfigPath() })
+    gatewayCache = resolveGateway({ config: userConfig(), configFile: userConfigPath(), withKey: false })
     if (gatewayCache.ca && !trustCa(gatewayCache.ca)) console.error(`ghost: this Node (${process.version}) cannot add the CA in ghost.json at run time; set NODE_EXTRA_CA_CERTS=${gatewayCache.ca}`)
   }
   return gatewayCache
 }
 const gatewayUrl = () => gateway().url
+let gatewayKeyCache = null
+const gatewayKey = () => (gatewayKeyCache ??= resolveGateway({ config: userConfig(), configFile: userConfigPath() }))
 
-// The named servers now (ghost.json "servers"), with their keys; each one's private CA is trusted here.
-let serversCache = null
-function namedServers() {
-  if (!serversCache) {
-    serversCache = resolveServers(userConfig(), { configFile: userConfigPath() })
-    for (const server of serversCache) if (server.ca && !trustCa(server.ca)) console.error(`ghost: this Node (${process.version}) cannot add server ${server.name}'s CA at run time; set NODE_EXTRA_CA_CERTS=${server.ca}`)
+// The named servers now (ghost.json "servers"), each one's private CA trusted here. With `keys`, their keys too.
+const serversCache = new Map()
+function namedServers({ keys = false } = {}) {
+  if (!serversCache.has(keys)) {
+    const servers = resolveServers(userConfig(), { configFile: userConfigPath(), withKey: keys })
+    if (!serversCache.size) for (const server of servers) if (server.ca && !trustCa(server.ca)) console.error(`ghost: this Node (${process.version}) cannot add server ${server.name}'s CA at run time; set NODE_EXTRA_CA_CERTS=${server.ca}`)
+    serversCache.set(keys, servers)
   }
-  return serversCache
+  return serversCache.get(keys)
 }
 
 // Your ghost.json: which model plays each role, and the plugin's other options. Missing is fine.
@@ -422,7 +427,7 @@ function serverSettings({ gateway, user, lives, claude = null, info = null }) {
 }
 
 async function gatewayModels({ timeoutMs } = {}) {
-  const { url, key, missingKey } = gateway()
+  const { url, key, missingKey } = gatewayKey()
   const [live, info] = await Promise.all([listModels(url, key, timeoutMs ? { timeoutMs } : {}), modelInfo(url, key)])
   live.info = live.models ? info : null
   if (missingKey && !live.models) live.error = `${live.error}; the key kept in the ${missingKey === "keyring" ? "login keyring" : "key file"} was not found, run ghost setup again`
@@ -432,7 +437,7 @@ async function gatewayModels({ timeoutMs } = {}) {
 // What each named server serves now, all at once: { <name>: { url, checked, models | null, error? } }.
 async function serverModels({ timeoutMs = 4000 } = {}) {
   const found = await Promise.all(
-    namedServers().map(async (server) => {
+    namedServers({ keys: true }).map(async (server) => {
       const live = await listModels(server.url, server.key, { timeoutMs })
       if (server.missingKey && !live.models) live.error = `${live.error}; the key kept in the ${server.missingKey === "keyring" ? "login keyring" : "key file"} was not found, run ghost setup --server ${server.name} again`
       return [server.name, { url: server.url, ...live }]
@@ -485,9 +490,10 @@ async function setupCommand(args) {
   }
   const again = async () => {
     gatewayCache = null
-    serversCache = null
+    gatewayKeyCache = null
+    serversCache.clear()
     console.log("")
-    const code = await main(["doctor", "--models"])
+    const code = await main(["doctor", "--models", "--check"])
     console.log(`\n${sessionsFound()}`)
     return code
   }
@@ -579,19 +585,29 @@ async function main(argv) {
   const [command, ...rest] = argv
   if (command === "doctor") {
     if (!rest.includes("--models")) {
-      console.error("usage: ghost doctor --models [--json]")
+      console.error("usage: ghost doctor --models [--check] [--json]")
       return 2
     }
     const named = serverNames(userConfig()).length
-    const [{ gateway: gatewayState, named: found }, claude] = await Promise.all([named ? allLives() : gatewayModels().then((state) => ({ gateway: state, named: null })), claudeNow()])
+    // Without --check it says what you set, from your files alone: no key is read, and nothing is asked.
+    const check = rest.includes("--check")
+    const [{ gateway: gatewayState, named: found }, claude] = check
+      ? await Promise.all([named ? allLives() : gatewayModels().then((state) => ({ gateway: state, named: null })), claudeNow()])
+      : [{ gateway: gatewayUrl() ? { checked: false, models: null, url: gatewayUrl() } : null, named: named ? Object.fromEntries(namedServers().map((server) => [server.name, { url: server.url, checked: false, models: null }])) : null }, claudeConfig(userConfig()) ? { checked: false, ready: true } : null]
     const user = withAccounts(withLead(userConfig()), { gateway: Boolean(gatewayUrl()), live: gatewayState?.models ?? null, claude })
     const own = Object.entries(user.servers ?? {}).filter(([, entry]) => entry.account).map(([name, entry]) => [name, { account: true, checked: true, models: entry.models }])
     const servers = named || own.length ? { ...(found ?? {}), ...Object.fromEntries(own) } : null
+    if (!check && !rest.includes("--json")) console.log("Not checked: what each server serves and whether Claude Code is signed in. ghost doctor --models --check asks them.\n")
     const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
     console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report))
     return 0
   }
   if (command === "config") {
+    // What a session would get, from your files alone; --check asks your servers which models they serve now.
+    if (!rest.includes("--check")) {
+      console.log(JSON.stringify(settings({ context: contextAdds(process.cwd()) }), null, 2))
+      return 0
+    }
     if (serverNames(userConfig()).length) {
       const { lives, info } = await allLives()
       console.log(JSON.stringify(settings({ lives, info, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
@@ -916,7 +932,7 @@ async function runHost(argv, { session = true } = {}) {
   if (session) splash(argv)
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
-  const named = namedServers()
+  const named = namedServers({ keys: session })
   const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
   const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
@@ -931,7 +947,7 @@ async function runHost(argv, { session = true } = {}) {
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }) }
-  const { key, keyFrom, ca } = gateway()
+  const { key, keyFrom, ca } = session ? gatewayKey() : gateway()
   // What the plugin holds: your own overrides in the environment, then each server's key under its name.
   const keys = Object.fromEntries(Object.entries(process.env).filter(([name]) => isKeyName(name)))
   keys.GHOST_GATEWAY_KEY = key || (keyFrom === "none" ? "none" : "")

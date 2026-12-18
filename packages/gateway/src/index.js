@@ -46,11 +46,13 @@ function keyringWrite(url, key, env, label = "ghost gateway key") {
 }
 
 // The gateway as ghost uses it now. `config` is the parsed ghost.json, `configFile` its path.
-export function resolveGateway({ config = {}, configFile, env = process.env } = {}) {
+// `withKey: false`: the address and CA only; no key is read from anywhere, and none of the keyring is asked.
+export function resolveGateway({ config = {}, configFile, env = process.env, withKey = true } = {}) {
   const saved = (config && typeof config.gateway === "object" && config.gateway) || {}
   // GHOST_GATEWAY_URL beats what setup kept; LITELLM_BASE_URL, a variable other tools set too, does not.
   const url = trim(env.GHOST_GATEWAY_URL) || trim(saved.url) || trim(env.LITELLM_BASE_URL)
   const savedUsed = Boolean(url && url === trim(saved.url))
+  if (!withKey) return { url, key: "", keyFrom: null, ca: env.NODE_EXTRA_CA_CERTS || saved.ca || null, missingKey: null }
   let key = env.GHOST_GATEWAY_KEY || env.LAB_GATEWAY_KEY || ""
   let keyFrom = key ? "environment" : null
   if (!key && savedUsed && saved.key === "none") keyFrom = "none"

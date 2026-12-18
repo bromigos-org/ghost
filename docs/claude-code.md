@@ -16,7 +16,7 @@ plan.
    ghost setup --claude --lead   # the Lead too: the session you talk to runs on Claude
    ```
 
-3. `ghost doctor --models` says `Claude Code: 2.1.350, signed in; the CC: rungs run on it`, and shows the jobs
+3. `ghost doctor --models --check` says `Claude Code: 2.1.350, signed in; the CC: rungs run on it`, and shows the jobs
    that run on it now.
 
 It is off until you do this, even with `claude` installed: ghost sends your code only to models you connect.

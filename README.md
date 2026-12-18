@@ -113,7 +113,7 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 
 ### 🩺 Every job and the model it runs on now
 
-`ghost doctor --models` asks your gateway what it serves, and shows which model each job runs on right
+`ghost doctor --models --check` asks your gateway what it serves, and shows which model each job runs on right
 now and which jobs wait for a role you haven't filled.
 
 <picture>
