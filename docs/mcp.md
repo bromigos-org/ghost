@@ -8,7 +8,8 @@ own MCP client connects them. A project's own `opencode.json` can add more serve
 # A remote server. If it asks you to sign in, `ghost mcp auth docs` opens the sign-in page.
 ghost mcp add docs --url https://mcp.example.com/mcp
 
-# A remote server that takes a key: write the key as {env:NAME}, and set NAME in your environment.
+# A remote server that takes a key: write the key as {env:NAME}, and set NAME in your environment (not one of
+# ghost's own names, GHOST_..._KEY: those never reach OpenCode).
 ghost mcp add search --url https://search.example.com/mcp --header "Authorization=Bearer {env:SEARCH_TOKEN}"
 
 # A local server: the command after --, with its own flags.

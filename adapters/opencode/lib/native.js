@@ -25,6 +25,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { TOOL_NAMES } from "../../../packages/transfer/src/index.js"
+import { withoutKeys } from "../../../packages/keys/src/index.js"
 
 export const NATIVE_LIMITS = { sessions: 20, subagents: 20, idleMs: 60_000, readyMs: 20_000 }
 
@@ -108,7 +109,7 @@ export function createImporter({ binary, env = process.env, idleMs = NATIVE_LIMI
     const port = await freePort()
     const password = crypto.randomBytes(24).toString("base64url")
     const quiet = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-import-"))
-    const childEnv = { ...env, XDG_CONFIG_HOME: quiet, OPENCODE_SERVER_PASSWORD: password, OPENCODE_PASSWORD: password, GHOST_MIRROR: "off", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1" }
+    const childEnv = { ...withoutKeys(env), XDG_CONFIG_HOME: quiet, OPENCODE_SERVER_PASSWORD: password, OPENCODE_PASSWORD: password, GHOST_MIRROR: "off", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1" }
     delete childEnv.OPENCODE_CONFIG
     delete childEnv.OPENCODE_CONFIG_CONTENT
     const child = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: quiet, env: childEnv, stdio })

@@ -9,13 +9,14 @@
 // A role is put on one with "server/model" in "models" ({ "local-coder": "desk/qwen3-coder:30b" }), and a
 // fallover chain may name "desk/qwen3:8b" directly. The gateway stays the default server ("gateway"): a role
 // with no "server/" prefix runs there, as before. Each server is its own OpenCode provider ("ghost-<name>";
-// the gateway keeps "lab"), keyed by {env:GHOST_SERVER_<NAME>_KEY}. Like the gateway's, a server's key lives
+// the gateway keeps "lab"), its key added to each request by ghost's plugin (packages/keys). Like the gateway's, a server's key lives
 // in the login keyring or a 0600 file (`key`: "keyring", "file" or "none"), never in ghost.json or in
 // OpenCode's settings. Nothing here talks to a network except `listServers`, which asks each server's
 // /models.
 
 import fs from "node:fs"
 import { DEFAULT_SERVER } from "../../jobs/src/routing.js"
+import { PLACEHOLDER } from "../../keys/src/index.js"
 import { keyFilePath, keyringRead, listModels } from "../../gateway/src/index.js"
 
 export { DEFAULT_SERVER }
@@ -83,7 +84,7 @@ export async function listServers({ gateway = null, servers = [], timeoutMs = 40
 }
 
 // The plugin's `servers` option: which OpenCode provider each server is, its URL for the health probe, and
-// the environment variable that holds its key (the key itself never).
+// the name its key has among the ones ghost holds (the key itself never).
 export function pluginServers({ gatewayUrl = null, servers = [] } = {}) {
   return Object.fromEntries([
     ...(gatewayUrl ? [[DEFAULT_SERVER, { provider: providerId(DEFAULT_SERVER), url: gatewayUrl, keyEnv: keyEnv(DEFAULT_SERVER) }]] : []),
@@ -97,7 +98,7 @@ export function pluginServers({ gatewayUrl = null, servers = [] } = {}) {
 export function openCodeProvider(name, url, routes, label = (id) => id, price = () => null) {
   return {
     name: name === DEFAULT_SERVER ? "ghost gateway" : `ghost server ${name}`,
-    settings: { baseURL: url, apiKey: `{env:${keyEnv(name)}}` },
+    settings: { baseURL: url, apiKey: PLACEHOLDER },
     models: Object.fromEntries(
       routes.map((id) => [
         id,

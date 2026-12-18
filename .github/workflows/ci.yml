@@ -123,6 +123,10 @@ jobs:
         env:
           CHANNEL: ${{ matrix.channel }}
         run: node contract/run.mjs "$CHANNEL"
+      - name: Keys and models, through the ghost command
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: node contract/environment.mjs "$CHANNEL" && node contract/connected.mjs "$CHANNEL"
 
   latest:
     name: Contract on OpenCode latest

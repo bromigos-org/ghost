@@ -4,6 +4,13 @@
   "experimental": {
     "todo": true
   },
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "opencode",
+      "effect": "deny"
+    }
+  ],
   "plugins": [
     {
       "package": "<HARNESS>/adapters/opencode",
@@ -58,7 +65,7 @@
       "name": "ghost gateway",
       "settings": {
         "baseURL": "<LIVE>",
-        "apiKey": "{env:GHOST_GATEWAY_KEY}"
+        "apiKey": "added-by-ghost"
       },
       "models": {
         "gpt-6.2-sol": {

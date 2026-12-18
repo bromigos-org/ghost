@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-keys",
+  "version": "0.1.0",
+  "description": "How ghost holds its keys: handed to the plugin once over a private socket, added to a request for their own server only, and in no environment a job's programs get.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

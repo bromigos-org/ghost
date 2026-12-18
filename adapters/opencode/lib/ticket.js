@@ -1,6 +1,6 @@
 // The Lead's `ticket` tool: work found in a session becomes a ticket in the company's tracker, through the
 // ticket service (packages/tickets). Registered only when ghost.json has "tickets"; the key that opens the
-// service comes from the environment ghost started OpenCode with (GHOST_TICKETS_KEY), never from options.
+// service is held by ghost (packages/keys), never in the options.
 
 import { TICKET_INPUT, describeResult, fileTicket } from "../../../packages/tickets/src/index.js"
 

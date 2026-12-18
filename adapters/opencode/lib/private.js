@@ -12,6 +12,7 @@ import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { withoutKeys } from "../../../packages/keys/src/index.js"
 
 const freePort = () =>
   new Promise((resolve, reject) => {
@@ -29,7 +30,7 @@ export async function openHost({ binary, env = process.env, readyMs = 30_000 }) 
   const password = crypto.randomBytes(24).toString("base64url")
   const port = await freePort()
   // Only accounts you connect here count: a key or token that happens to be in your environment does not.
-  const own = { ...env, XDG_CONFIG_HOME: quiet, GHOST_MIRROR: "off", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }
+  const own = { ...withoutKeys(env), XDG_CONFIG_HOME: quiet, GHOST_MIRROR: "off", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }
   for (const name of Object.keys(own)) if (/_API_KEY$|^(GITHUB|GH|COPILOT_GITHUB)_TOKEN$/.test(name)) delete own[name]
   const child = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: quiet, env: { ...own, OPENCODE_SERVER_PASSWORD: password, OPENCODE_PASSWORD: password }, stdio: "ignore" })
   let gone = null

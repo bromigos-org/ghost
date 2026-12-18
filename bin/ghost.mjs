@@ -60,14 +60,14 @@
 //
 // Gateway: `ghost setup` keeps its URL (and a private CA) in ghost.json and its key in the login keyring, or
 // in a 0600 file where there is none. GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY in the environment override
-// them (LITELLM_BASE_URL is read when nothing is set up). The key is only ever referenced as
-// {env:GHOST_GATEWAY_KEY} in OpenCode's settings file, never written into it. Any OpenAI-compatible server
+// them (LITELLM_BASE_URL is read when nothing is set up). The key is never in OpenCode's settings or its
+// environment: ghost's plugin holds it and adds it to each request (packages/keys). Any OpenAI-compatible server
 // works, Ollama's own included (http://localhost:11434/v1, any key).
 //
 // Servers: besides the gateway, ghost.json "servers" may name more OpenAI-compatible servers, such as each of
 // your computers' Ollama: { "servers": { "desk": { "url": "http://desk:11434/v1", "key": "none" } } }.
 // A role runs on one with "server/model" in "models" ({ "local-coder": "desk/qwen3-coder:30b" }); each is its
-// own OpenCode provider, its key kept like the gateway's and referenced as {env:GHOST_SERVER_DESK_KEY}. A
+// own OpenCode provider, its key kept and held like the gateway's (GHOST_SERVER_DESK_KEY overrides it). A
 // session whose server stops answering moves to the next rung of its chain on another server, and back when
 // the server answers again (packages/servers, adapters/opencode/lib/fallover.js).
 //
@@ -159,6 +159,7 @@ import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
+import { holdOwnKeys, isKeyName, OFFER, offerKeys, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -266,6 +267,8 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  if ("opencodeModels" in config && !(Array.isArray(config.opencodeModels) && config.opencodeModels.every((id) => typeof id === "string" && id.trim())))
+    throw new Error(`${file}: "opencodeModels" names the models on OpenCode's own host you want, e.g. ["big-pickle"]; none unless you name them`)
   const accountProblems = validateAccounts(config.accounts)
   if (accountProblems.length) throw new Error(`${file}: ${accountProblems.join("; ")}`)
   const claudeProblems = validateClaude(config.claude)
@@ -339,7 +342,7 @@ function contextHomes() {
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
 function baseSettings(user, extra) {
-  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror", "jobs", "monitor"].filter((key) => key in user).map((key) => [key, user[key]]))
+  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror", "jobs", "monitor", "opencodeModels"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
   const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)
@@ -349,6 +352,10 @@ function baseSettings(user, extra) {
     update: "disable",
     share: "disabled",
     experimental: { todo: true },
+    // A session runs only on models you connected. OpenCode has models of its own host switched on from the start;
+    // ghost.json "opencodeModels": ["big-pickle"] asks for the ones it names, and the plugin holds to that list. A
+    // project's settings cannot ask: ghost's come first.
+    ...(user.opencodeModels?.length ? {} : { policies: [{ action: "provider.use", resource: "opencode", effect: "deny" }] }),
     plugins: [
       { package: path.join(HARNESS, "adapters", "opencode"), options },
       // The loop guard is ghost's own plugin's here (its `guard` option); the layer's copy is for runs without it.
@@ -539,11 +546,12 @@ function prepareConfigHome(lists) {
     }
   }
   writeOnce(path.join(own, "opencode", "opencode.json"), "{}\n", { replace: true })
-  const text = `${JSON.stringify(settings({ ...(lists ?? {}), context: contextAdds(process.cwd()) }), null, 2)}\n`
+  const made = settings({ ...(lists ?? {}), context: contextAdds(process.cwd()) })
+  const text = `${JSON.stringify(made, null, 2)}\n`
   const file = path.join(ROOT, "settings", `${crypto.createHash("sha256").update(text).digest("hex").slice(0, 16)}.json`)
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   writeOnce(file, text)
-  return { home: own, file }
+  return { home: own, file, model: made.model ?? null }
 }
 
 // Write `text` to `file` unless it already holds exactly that (`replace`: whatever it holds), through a
@@ -857,39 +865,56 @@ function splash(argv) {
   const term = terminal({ stream: process.stderr })
   process.stderr.write(`\n${banner({ term, columns: term.columns })}\n\n`)
 }
+const NO_MODEL_NEEDED = new Set(["mcp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 const NO_SPLASH = new Set(["run", "serve", "mcp", "acp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(argv, { session = true } = {}) {
   const host = opencodeHost()
   if (session) splash(argv)
-  if (session && !gatewayUrl() && !Object.keys(userConfig().accounts ?? {}).length && !serverNames(userConfig()).length && !claudeConfig(userConfig())) console.error("ghost: no gateway set (ghost setup --gateway <url>, or GHOST_GATEWAY_URL); jobs on gateway models stay off until it is. Your own accounts: ghost setup accounts.")
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers()
   const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
   const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null })
-  const env = { ...process.env, XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath }
+  // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
+  // host that keeps running (`ghost serve`) stays up, and refuses each session until one can. A model you name
+  // (-m) or a session you go back to (-c, -s) has its own.
+  if (session && !config.model && !NO_MODEL_NEEDED.has(argv[0])) {
+    const why = gatewayUrl() || serverNames(userConfig()).length ? "none of the models you connected can play the Lead now" : "no model is connected"
+    console.error(`ghost: ${why}, so nothing was sent. Connect one:\n  ghost setup accounts          a plan (ChatGPT, Copilot) or an API key\n  ghost setup --scan            models on your own computers\n  ghost setup --gateway <url>   a gateway\n\`ghost doctor --models\` shows what each job runs on.`)
+    if (argv[0] !== "serve" && !argv.some((arg) => /^(-m|--model|-c|--continue|-s|--session)(=|$)/.test(arg))) return 1
+  }
+  const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, OPENCODE_DISABLE_AUTOUPDATE: "1", ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }) }
   const { key, keyFrom, ca } = gateway()
-  if (key) env.GHOST_GATEWAY_KEY = key
-  else if (keyFrom === "none" && !env.GHOST_GATEWAY_KEY) env.GHOST_GATEWAY_KEY = "none"
-  for (const server of named) env[keyEnv(server.name)] = server.key || env[keyEnv(server.name)] || "none"
+  // What the plugin holds: your own overrides in the environment, then each server's key under its name.
+  const keys = Object.fromEntries(Object.entries(process.env).filter(([name]) => isKeyName(name)))
+  keys.GHOST_GATEWAY_KEY = key || (keyFrom === "none" ? "none" : "")
+  for (const server of named) keys[keyEnv(server.name)] = server.key || keys[keyEnv(server.name)] || "none"
+  const routes = [
+    ...(gatewayUrl() ? [{ provider: providerId(DEFAULT_SERVER), url: gatewayUrl(), key: keyEnv(DEFAULT_SERVER) }] : []),
+    ...named.filter((server) => server.url).map((server) => ({ provider: providerId(server.name), url: server.url, key: keyEnv(server.name) })),
+  ]
   const cas = [...new Set([env.NODE_EXTRA_CA_CERTS, ca, ...named.map((server) => server.ca)].filter(Boolean))]
   if (named.some((server) => server.ca) && cas.length > 1) env.NODE_EXTRA_CA_CERTS = caBundle(cas)
   else if (cas.length && !env.NODE_EXTRA_CA_CERTS) env.NODE_EXTRA_CA_CERTS = cas[0]
   const tickets = ticketsConfig(userConfig(), userConfigPath())
-  if (tickets && !env.GHOST_TICKETS_KEY) {
+  if (tickets && !keys.GHOST_TICKETS_KEY) {
     const { key: ticketsKey } = readTicketsKey(tickets, { configFile: userConfigPath() })
-    if (ticketsKey) env.GHOST_TICKETS_KEY = ticketsKey
+    if (ticketsKey) keys.GHOST_TICKETS_KEY = ticketsKey
   }
+  // Only a session loads the plugin that takes them; OpenCode's own commands (`mcp auth`) have no use for a key.
+  const held = session ? await offerKeys({ keys, routes }) : null
+  if (held) env[OFFER] = held.offer
   prepareLook(env.XDG_CONFIG_HOME)
-  if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env })
+  if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())
   const child = spawn(host.binary, hostArgs(argv), { stdio: "inherit", env })
   // Ctrl-C belongs to OpenCode while it runs (it asks before it quits); the terminal sends it to ghost too.
   const keep = () => {}
   process.on("SIGINT", keep)
   const code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
   process.off("SIGINT", keep)
+  held?.close()
   // Back at the shell after a session: how to pick it up again. The splash stays above it.
   if (session && !NO_SPLASH.has(argv[0]) && process.stderr.isTTY) {
     const paint = painter(terminal({ stream: process.stderr }))
@@ -898,4 +923,6 @@ async function runHost(argv, { session = true } = {}) {
   return code
 }
 
+// First of all: a key given in the environment does not stay readable in this process's /proc entry.
+holdOwnKeys()
 process.exitCode = await main(process.argv.slice(2)).catch((error) => (console.error(`ghost: ${error.message}`), 1))

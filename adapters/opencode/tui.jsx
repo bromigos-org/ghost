@@ -62,6 +62,9 @@ function HomeLine(props) {
         <Mark context={props.context} mark={lead.mark} />
         <span style={{ fg: c().ink }}>{` ${lead.name}`}</span>
       </Show>
+      <Show when={!model()}>
+        <span style={{ fg: c().amberText }}> · no model ready</span>
+      </Show>
       <Show when={model() && dims().width >= 110}>{` · ${model().model}${model().payer ? ` · ${model().payer}` : ""}`}</Show>
     </text>
   )

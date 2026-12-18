@@ -217,17 +217,24 @@ export const LIMIT_SHAPES = {
   }),
 }
 
-export function startFakeModel({ port = 0 } = {}) {
+// `key`: the only key it answers to (any other gets a 401). `answer`: a script of the caller's own.
+export function startFakeModel({ port = 0, key = null, answer: scripted = script, models = [] } = {}) {
   const requests = []
+  const refused = []
   const limits = new Map() // model -> { status, headers, body }: its turns (requests with tools) get this answer
   let calls = 0
   const server = http.createServer((req, res) => {
     let raw = ""
     req.on("data", (chunk) => (raw += chunk))
     req.on("end", () => {
+      if (key && req.headers.authorization !== `Bearer ${key}`) {
+        refused.push(req.url)
+        res.writeHead(401, { "content-type": "application/json" })
+        return res.end(JSON.stringify({ error: { message: "wrong key" } }))
+      }
       if (req.method === "GET" && req.url.endsWith("/models")) {
         res.writeHead(200, { "content-type": "application/json" })
-        return res.end(JSON.stringify({ object: "list", data: [] }))
+        return res.end(JSON.stringify({ object: "list", data: models.map((id) => ({ id })) }))
       }
       if (!req.url.endsWith("/chat/completions")) {
         res.writeHead(404)
@@ -246,7 +253,7 @@ export function startFakeModel({ port = 0 } = {}) {
         res.writeHead(limited.status, { "content-type": "application/json", ...limited.headers })
         return res.end(JSON.stringify(limited.body))
       }
-      const answer = script(body)
+      const answer = scripted(body)
       const record = { model: body.model, body, answer, at: Date.now() }
       requests.push(record)
       const reply = () => {
@@ -284,6 +291,7 @@ export function startFakeModel({ port = 0 } = {}) {
       resolve({
         url: `http://127.0.0.1:${server.address().port}/v1`,
         requests,
+        refused,
         limit: (model, shape) => (shape ? limits.set(model, shape) : limits.delete(model)),
         // Keep-alive connections are closed too, so a client sees the server go away at once.
         close: () => new Promise((r) => (server.closeAllConnections?.(), server.close(r))),

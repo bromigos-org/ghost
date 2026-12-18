@@ -20,6 +20,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { NO_SETTINGS } from "./child.js"
+import { isKeyName } from "../../keys/src/index.js"
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
 export { claudeModel } from "../../jobs/src/registry.js"
@@ -82,7 +83,7 @@ export function findClaude(command = "claude", env = process.env) {
 export function childEnv(env = process.env) {
   const out = {}
   for (const [name, value] of Object.entries(env)) {
-    if (/^(ANTHROPIC_|CLAUDE|GHOST_|OPENCODE)/i.test(name)) continue
+    if (/^(ANTHROPIC_|CLAUDE|GHOST_|OPENCODE)/i.test(name) || isKeyName(name)) continue
     out[name] = value
   }
   return out

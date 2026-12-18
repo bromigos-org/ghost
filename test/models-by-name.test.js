@@ -91,4 +91,14 @@ describe("every model by name", () => {
       server.info = null
     }
   })
+
+  it("leaves OpenCode's own hosted models off unless ghost.json names them", async () => {
+    const deny = [{ action: "provider.use", resource: "opencode", effect: "deny" }]
+    assert.deepEqual((await config()).policies, deny)
+    assert.deepEqual((await config({ opencodeModels: [] })).policies, deny)
+    const named = await config({ opencodeModels: ["big-pickle"] })
+    assert.equal(named.policies, undefined)
+    assert.deepEqual(named.plugins[0].options.opencodeModels, ["big-pickle"], "the plugin holds to the names")
+    for (const wrong of [true, "big-pickle", [""]]) await assert.rejects(config({ opencodeModels: wrong }), /"opencodeModels" names the models/)
+  })
 })

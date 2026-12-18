@@ -4,6 +4,13 @@
   "experimental": {
     "todo": true
   },
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "opencode",
+      "effect": "deny"
+    }
+  ],
   "plugins": [
     {
       "package": "<HARNESS>/adapters/opencode",
@@ -26,7 +33,7 @@
       "name": "ghost gateway",
       "settings": {
         "baseURL": "http://127.0.0.1:9/v1",
-        "apiKey": "{env:GHOST_GATEWAY_KEY}"
+        "apiKey": "added-by-ghost"
       },
       "models": {
         "chatgpt-main": {
