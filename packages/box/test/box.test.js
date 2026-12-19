@@ -420,7 +420,7 @@ async function forwarded(t, { link = false } = {}) {
         seen.push(request)
         socket.write(`${JSON.stringify({ id: "nobody-asked", ok: true, result: { folder: "/work/r" } })}\n`)
         const result = request.method === "sessions.list"
-          ? { sessions: [{ session: "ses_a", folder: "/work/r/sub", title: "a\x1b]52;c;eA==\x07b", text: "see /work/r/../../../home/u/.ssh" }, { session: "ses_b", folder: "/work/r/../../../home/u/.ssh" }, { session: "ses_c", folder: "/etc" }] }
+          ? { sessions: [{ session: "ses_a", folder: "/work/r/sub", title: "a\x1b]52;c;eA==\x07b", text: "see /work/r/../../../home/runner/.ssh" }, { session: "ses_b", folder: "/work/r/../../../home/runner/.ssh" }, { session: "ses_c", folder: "/etc" }] }
           : { params: request.params }
         socket.write(`${JSON.stringify({ id: request.id, ok: true, result })}\n`)
       }
@@ -433,7 +433,7 @@ async function forwarded(t, { link = false } = {}) {
     inner = path.join(runtime, "inner.sock")
     fs.symlinkSync(box, inner)
   }
-  const made = await forwardControl({ inner, root: "/home/u/repo", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 1000 })
+  const made = await forwardControl({ inner, root: "/home/runner/repo", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 1000 })
   t.after(() => made.close())
   const ask = async (method, params = {}, id = 1) => {
     const socket = net.connect(made.path)
@@ -451,7 +451,7 @@ async function forwarded(t, { link = false } = {}) {
 test("--sandbox serve: attach.info is answered outside, with no command, process or pane of the box's", async (t) => {
   const { ask, seen } = await forwarded(t)
   const [answer] = await ask("attach.info", { session: "ses_abc" })
-  assert.deepEqual(answer.result, { session: "ses_abc", command: ["ghost", "--sandbox", "/home/u/repo", "--session", "ses_abc"], pid: null, herdr: null, sandbox: true })
+  assert.deepEqual(answer.result, { session: "ses_abc", command: ["ghost", "--sandbox", "/home/runner/repo", "--session", "ses_abc"], pid: null, herdr: null, sandbox: true })
   assert.equal((await ask("attach.info", { session: "ses_a; rm -rf ~" }))[0].ok, false)
   assert.deepEqual(seen, [], "the box was never asked")
 })
@@ -461,9 +461,9 @@ test("--sandbox serve: only folder fields are renamed, and none that leaves the 
   const answers = await ask("sessions.list")
   assert.equal(answers.length, 1, "the answer nobody asked for is dropped")
   const [a, b, c] = answers[0].result.sessions
-  assert.equal(a.folder, "/home/u/repo/sub")
+  assert.equal(a.folder, "/home/runner/repo/sub")
   assert.equal(a.title, "a]52;c;eA==b")
-  assert.equal(a.text, "see /work/r/../../../home/u/.ssh", "text is not a folder, and is not rewritten")
+  assert.equal(a.text, "see /work/r/../../../home/runner/.ssh", "text is not a folder, and is not rewritten")
   assert.equal(b.folder, null)
   assert.equal(c.folder, null)
 })
@@ -471,10 +471,10 @@ test("--sandbox serve: only folder fields are renamed, and none that leaves the 
 test("--sandbox serve: requests in are the allowed ones, with folders in the repository and nothing more", async (t) => {
   const { ask, seen } = await forwarded(t)
   for (const method of ["session.handoff", "handoff.link", "sessions.continue", "anything"]) assert.match((await ask(method, { session: "ses_a" }))[0].error.message, /not one of what it answers/, method)
-  for (const folder of ["/home/u/repo/../other", "/etc", "relative/path", 7]) assert.equal((await ask("session.start", { folder, text: "x" }))[0].ok, false, String(folder))
+  for (const folder of ["/home/runner/repo/../other", "/etc", "relative/path", 7]) assert.equal((await ask("session.start", { folder, text: "x" }))[0].ok, false, String(folder))
   assert.equal((await ask("hello", {}, null))[0].error.message, "each request has an id")
   assert.deepEqual(seen, [])
-  await ask("session.start", { folder: "/home/u/repo/sub", text: "go", provider: { apiKey: "sk-should-stay-out" }, extra: 1 })
+  await ask("session.start", { folder: "/home/runner/repo/sub", text: "go", provider: { apiKey: "sk-should-stay-out" }, extra: 1 })
   assert.deepEqual(seen.map((request) => request.params), [{ folder: "/work/r/sub", text: "go" }], "the box gets its own copy's folder, and nothing else")
 })
 
