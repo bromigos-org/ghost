@@ -8,6 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { limitFrom, pickId, resolve } from "../../../packages/jobs/src/index.js"
+import { programIdentity } from "../../../packages/claude/src/child.js"
 import { claudeError, createClaudeModels, errorOf, replay } from "../lib/claude.js"
 import { createFallover, SIGNED_OUT_TEXT } from "../lib/fallover.js"
 import { serverMap } from "../lib/servers.js"
@@ -21,7 +22,7 @@ const fake = (...steps) => user(`FAKE:${JSON.stringify(steps)}`)
 function rig(t, { env = {}, settings = {}, accounts, now } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-cc-test-"))
   const logFile = path.join(dir, "log")
-  const models = createClaudeModels({ file: FAKE, node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ANTHROPIC_API_KEY: "never", ANTHROPIC_BASE_URL: "never", CLAUDE_CODE_OAUTH_TOKEN: "never", CLAUDE_CONFIG_DIR: "never", ...env }, settings, ...(accounts ? { accounts } : {}), ...(now ? { now } : {}) })
+  const models = createClaudeModels({ file: FAKE, identity: programIdentity(FAKE), node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ANTHROPIC_API_KEY: "never", ANTHROPIC_BASE_URL: "never", CLAUDE_CODE_OAUTH_TOKEN: "never", CLAUDE_CONFIG_DIR: "never", ...env }, settings, ...(accounts ? { accounts } : {}), ...(now ? { now } : {}) })
   t.after(() => (models.close(), fs.rmSync(dir, { recursive: true, force: true })))
   const model = models.languageModel("opus-5.5")
   const history = []

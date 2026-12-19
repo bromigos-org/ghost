@@ -121,7 +121,7 @@ const usageOf = (usage = {}) => {
 
 // options: { file, node, accounts } (the plugin's `claude`; accounts: the sign-ins to use, in order, null for your
 // usual one and, for each other, its Claude Code folder as it was resolved when checked); folderOf(session) -> the folder the session works in now.
-export function createClaudeModels({ file, node, accounts = [null], folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild, now = () => Date.now() }) {
+export function createClaudeModels({ file, identity = null, node, accounts = [null], folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild, now = () => Date.now() }) {
   const settings = { ...CLAUDE_DEFAULTS, ...own }
   const sessions = new Map() // OpenCode session -> its running program and what it has seen
   const errors = new Map() // OpenCode session -> the error its last step ended on
@@ -355,7 +355,7 @@ export function createClaudeModels({ file, node, accounts = [null], folderOf = a
     const account = freeAccount()
     if (account === -1) throw allOut("Claude Code was not started")
     run.account = account
-    run.child = await startChild({ file, node, model, system, tools, cwd, env: accountEnvAt(env, accounts[account]), on: (event) => hear(run, event) })
+    run.child = await startChild({ file, identity, node, model, system, tools, cwd, env: accountEnvAt(env, accounts[account]), on: (event) => hear(run, event) })
     return run
   }
 

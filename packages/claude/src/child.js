@@ -35,7 +35,7 @@ const STDERR_MAX = 4000
 // or hooks. Its own `auth status` is asked the same way, so it answers for the sign-in the child will use.
 export const NO_SETTINGS = ["--setting-sources", ""]
 
-const CHILD_ENV = {
+export const CHILD_ENV = {
   // The host runs long work in the background itself (its shell tool, ghost's monitor).
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
   CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
@@ -47,6 +47,29 @@ const CHILD_ENV = {
   DISABLE_AUTOUPDATER: "1",
   // Memory and instructions are the host's.
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+  // No attachments: a user message that names a file or folder with "@" is sent as it is, and Claude Code reads
+  // nothing for it. claudeStatus checks that the program honours this (textOnly in index.js).
+  CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+}
+
+// What a user message to Claude Code may carry: text, and pictures as data. (Tool results go back through answer(), as
+// MCP results; with the switch, Claude Code adds nothing for an "@" in those either, and it was seen not to without.) Its text reaches the model as it is: with
+// CLAUDE_CODE_DISABLE_ATTACHMENTS Claude Code opens nothing a message names with "@", and claudeStatus (index.js)
+// checks that the installed program honours it before ghost uses it (textOnly). A message that starts with "/" would
+// be taken for a command and not reach the model, so a zero-width space goes in front of that "/" (nothing comes back
+// that needs it taken out: it is the start of a message ghost sends).
+const ZWSP = "\u200b"
+export const asText = (text) => text.replace(/^(\s*)\//, `$1${ZWSP}/`)
+export function userContent(content) {
+  if (typeof content === "string") return asText(content)
+  if (!Array.isArray(content)) throw new Error("a message to Claude Code is text or a list of blocks")
+  // The "/" that matters is the start of the first text with something in it.
+  const first = content.findIndex((block) => block?.type === "text" && typeof block.text === "string" && block.text.trim())
+  return content.map((block, index) => {
+    if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: index === first ? asText(block.text) : block.text }
+    if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string" && typeof block.source.media_type === "string") return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
+    throw new Error(`a message to Claude Code carries text and pictures only, not ${String(block?.type ?? typeof block).slice(0, 40)}`)
+  })
 }
 
 export function claudeArgs({ model, mcpFile, systemFile }) {
@@ -130,9 +153,24 @@ function removeAll() {
 
 // tools: [{ name, description, inputSchema }]. node: the Node that runs bridge.mjs.
 // Throws for a model ghost never runs on Claude Code, whoever asked for it.
-export async function createClaudeChild({ file, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
+// The program file as it is on disk: its real path, device, inode, size and modification time; null when it isn't there.
+export function programIdentity(file) {
+  try {
+    const real = fs.realpathSync(file)
+    const stat = fs.statSync(real)
+    return [real, stat.dev, stat.ino, stat.size, stat.mtimeMs].join("\0")
+  } catch {
+    return null
+  }
+}
+
+// identity: the program as claudeStatus checked it (programIdentity), required: a program that was not checked, or
+// is no longer that file (updated, replaced, relinked), is not started.
+export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
   const model = claudeModel(asked)
   if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
+  if (typeof identity !== "string") throw Object.assign(new Error("ghost starts only a Claude Code it has checked (ghost doctor --models checks it)"), { code: "program_unchecked" })
+  if (programIdentity(file) !== identity) throw Object.assign(new Error("Claude Code changed since ghost checked it: start the session again, and ghost checks it again"), { code: "program_changed" })
   const base = env.XDG_RUNTIME_DIR && fs.existsSync(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   sweep(base)
   const dir = fs.mkdtempSync(path.join(base, `ghost-cc-${process.pid}-`))
@@ -194,7 +232,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
     pid: child.pid,
     alive: () => !closed,
     // content: the Messages API's user content blocks.
-    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}\n`),
+    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`),
     answer: (id, content, isError = false) => reply({ id, result: { content, ...(isError ? { isError: true } : {}) } }),
     offer(next) {
       if (JSON.stringify(next) === JSON.stringify(offered)) return

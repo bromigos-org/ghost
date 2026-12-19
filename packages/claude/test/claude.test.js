@@ -28,7 +28,9 @@ test("off until ghost.json connects it; a bad setting is refused", () => {
 test("only a claude.ai login made on this computer counts: no API key, helper, token or cloud provider", async () => {
   assert.match((await claudeStatus({ command: "no-such-claude" }, { env: env() })).why, /there is no no-such-claude program/)
   const status = (more) => claudeStatus({ command: FAKE }, { env: env(more) })
-  assert.deepEqual(await status({}), { ready: true, file: FAKE, version: "2.1.350", method: "claude.ai", why: null })
+  const { identity, ...rest } = await status({})
+  assert.deepEqual(rest, { ready: true, file: FAKE, version: "2.1.350", method: "claude.ai", why: null })
+  assert.equal(identity.split("\0")[0], FAKE)
   for (const [method, words] of [["api_key", /an API key/], ["api_key_helper", /an API key helper/], ["oauth_token", /a token/], ["third_party", /a cloud provider/]]) {
     const found = await status({ FAKE_CLAUDE_AUTH: method })
     assert.equal(found.ready, false, method)
@@ -122,8 +124,8 @@ test("ghost ending before the program has takes the program's folder with it", (
   // stop() only asks: this process is gone before the program's end could be seen.
   const ends = `
     import fs from "node:fs"
-    import { createClaudeChild } from ${JSON.stringify(child)}
-    const program = await createClaudeChild({ file: ${JSON.stringify(FAKE)}, model: "opus-5.5", system: "s", tools: [], env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: ${JSON.stringify(base)} }, on: () => {} })
+    import { createClaudeChild, programIdentity } from ${JSON.stringify(child)}
+    const program = await createClaudeChild({ file: ${JSON.stringify(FAKE)}, identity: programIdentity(${JSON.stringify(FAKE)}), model: "opus-5.5", system: "s", tools: [], env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: ${JSON.stringify(base)} }, on: () => {} })
     console.log(fs.readdirSync(${JSON.stringify(base)}).length)
     program.stop()
     process.exit(0)`
@@ -220,4 +222,77 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
   assert.equal(await claudeSetup(["--claude", "--no-account", "/h/.claude-work"], io({ FAKE_CLAUDE_AUTH: "none" })), 0, "no working sign-in needed to drop one")
   assert.deepEqual(saved.claude, { command: FAKE })
   assert.match(lines.join("\n"), /None of your Claude sign-ins works now/)
+})
+
+test("a message to Claude Code: text and pictures only, and a leading / reaches the model as text", async () => {
+  const { userContent, asText } = await import("../src/child.js")
+  const Z = "\u200b"
+  assert.equal(asText("/config set model x"), `${Z}/config set model x`)
+  assert.equal(asText("  /add-dir /"), `  ${Z}/add-dir /`)
+  assert.equal(asText("a/b and /c, @property and me@here"), "a/b and /c, @property and me@here", "everything else as it is")
+  const picture = { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }
+  assert.deepEqual(userContent([{ type: "text", text: "/x" }, picture, { type: "text", text: "/y" }]), [{ type: "text", text: `${Z}/x` }, picture, { type: "text", text: "/y" }])
+  assert.deepEqual(userContent([picture, { type: "text", text: "  " }, { type: "text", text: "/y" }]), [picture, { type: "text", text: "  " }, { type: "text", text: `${Z}/y` }], "the first text with something in it")
+  for (const block of [{ type: "image", source: { type: "url", url: "file:///etc/passwd" } }, { type: "document", source: {} }, { type: "tool_result", content: "x" }, "text", null]) assert.throws(() => userContent([block]), /text and pictures only/)
+  assert.throws(() => userContent({ type: "text" }), /text or a list/)
+})
+
+test("every message to Claude Code goes through the one gate, and the program is told to open nothing a message names", () => {
+  const source = fs.readFileSync(new URL("../src/child.js", import.meta.url), "utf8")
+  assert.equal((source.match(/stdin\.write\(/g) ?? []).length, 1, "one place writes to Claude Code's input")
+  assert.match(source, /say: \(content\) => child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
+  assert.match(source, /CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"/)
+  assert.match(source, /env: \{ \.\.\.env, \.\.\.CHILD_ENV \}/, "and nothing the caller passes can turn that off")
+  // The other writer is textOnly's check (index.js), which talks to a program of its own, with its own made-up text.
+  const index = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8")
+  assert.equal((index.match(/stdin\.(write|end)\(\S/g) ?? []).length, 1)
+  assert.match(index, /child\.stdin\.end\(message\(asked\[0\]\) \+ message\(\[\{ type: "text", text: asked\[1\] \}\]\) \+ message\(/)
+  for (const other of ["../src/bridge.mjs", "../src/cli.js", "../src/opencode.js", "../../../adapters/opencode/lib/claude.js"]) assert.doesNotMatch(fs.readFileSync(new URL(other, import.meta.url), "utf8"), /stdin\.write\(|stdin\.end\(\S/, other)
+})
+
+test("Claude Code is used only when it keeps a message to text: checked once per program and version, with no sign-in", async (t) => {
+  const { textOnly } = await import("../src/index.js")
+  // The check gives the program a home and settings of its own, so each variant of the stand-in is its own program.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-variants-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const variant = (name, vars) => {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${vars} exec "${process.execPath}" "${FAKE}" "$@"\n`, { mode: 0o755 })
+    return file
+  }
+  const ok = await claudeStatus({ command: FAKE }, { env: env() })
+  assert.equal(ok.ready, true, ok.why)
+  const opens = await claudeStatus({ command: variant("opens", "FAKE_CLAUDE_EXPANDS=1") }, { env: env() })
+  assert.equal(opens.ready, false)
+  assert.match(opens.why, /opens what a message names with @ \(absolute, home, relative, quoted, folder\)/)
+  const silent = await claudeStatus({ command: variant("silent", "FAKE_CLAUDE_ASKS_NOTHING=1") }, { env: env() })
+  assert.equal(silent.ready, false)
+  assert.match(silent.why, /could not check/)
+  const later = variant("later", "")
+  fs.writeFileSync(later, `#!/bin/sh\n[ -e "${path.join(dir, "fixed")}" ] || export FAKE_CLAUDE_ASKS_NOTHING=1\nexec "${process.execPath}" "${FAKE}" "$@"\n`)
+  assert.equal((await textOnly(later, "2.1.350", { env: env() })).ok, false)
+  fs.writeFileSync(path.join(dir, "fixed"), "")
+  assert.equal((await textOnly(later, "2.1.350", { env: env() })).ok, true, "a check that could not tell is tried again")
+  // The program ghost starts is the one checked, by its real path; one replaced under the same version is checked again.
+  const link = path.join(dir, "linked")
+  fs.symlinkSync(later, link)
+  const linked = await claudeStatus({ command: link }, { env: env() })
+  assert.equal(linked.file, fs.realpathSync(later))
+  const swapped = variant("swapped", "")
+  assert.equal((await textOnly(swapped, "2.1.350", { env: env() })).ok, true)
+  fs.writeFileSync(swapped, `#!/bin/sh\nFAKE_CLAUDE_EXPANDS=1 exec "${process.execPath}" "${FAKE}" "$@"\n# replaced\n`)
+  assert.equal((await textOnly(swapped, "2.1.350", { env: env() })).opened, true, "a program replaced in place is checked again")
+  // Ready, then replaced before a session starts it: not started.
+  const ready = variant("ready", "")
+  const status = await claudeStatus({ command: ready }, { env: env() })
+  assert.equal(status.ready, true, status.why)
+  assert.equal(typeof status.identity, "string")
+  await assert.rejects(createClaudeChild({ file: status.file, model: "haiku-4.5", system: "s", tools: [], env: env(), on: () => {} }), /only a Claude Code it has checked/, "not without the check's identity")
+  fs.appendFileSync(ready, "# updated\n")
+  await assert.rejects(createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env: env(), on: () => {} }), /changed since ghost checked it/)
+  // A check that doesn't end in time is not known: not used, and tried again.
+  const slow = variant("slow", "sleep 5;")
+  const timed = await textOnly(slow, "2.1.350", { env: env(), timeoutMs: 300 })
+  assert.deepEqual([timed.ok, timed.opened], [false, false])
+  assert.match(timed.why, /did not end in time|did not reach/)
 })

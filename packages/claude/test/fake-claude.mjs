@@ -14,6 +14,7 @@
 // FAKE_CLAUDE_SIGNED_OUT: folders (comma-separated; "default" for none) whose `auth status` says signed out.
 import { spawn } from "node:child_process"
 import fs from "node:fs"
+import path from "node:path"
 import readline from "node:readline"
 
 const argv = process.argv.slice(2)
@@ -33,6 +34,25 @@ if (argv.includes("auth")) {
   process.exit(method === "none" ? 1 : 0)
 }
 
+// ghost's check that it keeps a message to text (packages/claude textOnly): no ghost server, a stand-in model service.
+// Like the real program, it adds a file the message names with "@" unless CLAUDE_CODE_DISABLE_ATTACHMENTS is set;
+// FAKE_CLAUDE_EXPANDS=1 plays a version that adds it anyway.
+if (!JSON.parse(fs.readFileSync(flag("--mcp-config"), "utf8")).mcpServers.ghost) {
+  const expands = !process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS || process.env.FAKE_CLAUDE_EXPANDS === "1"
+  for await (const line of readline.createInterface({ input: process.stdin })) {
+    const content = JSON.parse(line).message.content
+    let text = typeof content === "string" ? content : content.filter((block) => block.type === "text").map((block) => block.text).join("\n")
+    if (expands)
+      for (const [, quoted, plain] of text.matchAll(/(?:^|\s)@(?:"([^"]+)"|(\S+))/g)) {
+        const at = path.resolve((quoted ?? plain).replace(/^~\//, `${process.env.HOME}/`).replace(/[,.]$/, ""))
+        try {
+          text += `\n${fs.statSync(at).isDirectory() ? fs.readdirSync(at).join("\n") : fs.readFileSync(at, "utf8")}`
+        } catch {}
+      }
+    if (process.env.FAKE_CLAUDE_ASKS_NOTHING !== "1") await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: text }] }) }).catch(() => {})
+  }
+  process.exit(1)
+}
 const config = JSON.parse(fs.readFileSync(flag("--mcp-config"), "utf8")).mcpServers.ghost
 log({ argv, cwd: process.cwd(), env: Object.keys(process.env), account: process.env.CLAUDE_CONFIG_DIR ?? null, system: fs.readFileSync(flag("--system-prompt-file"), "utf8") })
 const server = spawn(config.command, config.args, { stdio: ["pipe", "pipe", "inherit"] })

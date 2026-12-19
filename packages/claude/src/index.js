@@ -21,12 +21,14 @@
 // Off until you connect it: `ghost setup --claude`, ghost.json "claude": true (or { "command", "lead" }). Code goes only to the models you
 // connect, and a `claude` on PATH is not yet a yes.
 
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import crypto from "node:crypto"
+import http from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { NO_SETTINGS } from "./child.js"
+import { CHILD_ENV, claudeArgs, NO_SETTINGS, programIdentity } from "./child.js"
 import { isKeyName } from "../../keys/src/index.js"
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
@@ -143,6 +145,11 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
+  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000) })
+  if (!text.ok) return { ...none, version, why: text.why }
+  // The program ghost asks and starts is the one that was checked: its real path, and the file as it was then
+  // (`identity`, which createClaudeChild compares before each start).
+  const checked = text.real
   const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
   const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
   // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
@@ -151,11 +158,12 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   // Each folder is resolved once: the program is checked, and later started, in that same folder (`path`).
   const signIns = await Promise.all([null, ...accounts].map(async (folder) => {
     const dir = folder ? accountFolder(folder, env) : null
-    return { ...(await signIn(file, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
+    return { ...(await signIn(checked, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
   }))
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
-  return { ready, file, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
+  if (programIdentity(checked) !== text.identity) return { ...none, version, why: "Claude Code changed while ghost checked it: ask again" }
+  return { ready, file: checked, identity: text.identity, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
 }
 
 // One sign-in, from `claude auth status` with its environment: { folder, ready, method, why }.
@@ -173,4 +181,116 @@ async function signIn(file, env, folder, timeoutMs, note = "") {
   if (method !== "claude.ai" || status.apiProvider !== "firstParty" || status.apiKeySource)
     return { folder, ready: false, method, why: `Claude Code${folder ? ` in ${folder}` : ""} is signed in with ${status.apiProvider === "firstParty" ? (METHOD_WORDS[method] ?? "something else") : "another provider"}, not with your own Claude plan: run ${where} and sign in there (/login)${note}` }
   return { folder, ready: true, method, why: null }
+}
+
+// Whether this Claude Code keeps a message to text: told to (CHILD_ENV's CLAUDE_CODE_DISABLE_ATTACHMENTS), it must
+// not add a file or folder a message names with "@" to what goes to the model. A compatibility check of the program
+// you installed (it runs as you, like every use of it), not a guard against a program that means harm: it is run as
+// ghost starts it, pointed at a stand-in model service on this computer (127.0.0.1), with a made-up key and a home and
+// settings folder of its own: it is given no sign-in, and no address but that one. It tries every form of "@"
+// seen to add something: at the start, after a space or a new line, by absolute, "~/", relative and quoted path, and
+// a folder, each with a marker of its own, in three messages: text, a text block, and a picture then a text block.
+// { ok, why }: ok only when each message reached the service whole, as a model request, and no marker did. Anything
+// else (a marker arrived: refused; nothing to tell by, a time-out, too much sent: not known) and ghost doesn't use it.
+// The check runs with an API key and real use with your claude.ai sign-in: that the switch works for both is Claude
+// Code's, which the check can't see.
+// Once per program file as it is on disk (its real path, version, device, inode, size and modification time), so a
+// program replaced or relinked is checked again; claudeStatus gives the real path, and that is what ghost starts.
+const textChecked = new Map()
+const PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+const MOST_SENT = 16 << 20
+const MOST_REQUESTS = 50
+
+export { programIdentity } from "./child.js"
+export function programStamp(file, version) {
+  const identity = programIdentity(file)
+  return identity ? { real: identity.split("\0")[0], identity, key: `${identity}\0${version}` } : null
+}
+
+export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000 } = {}) {
+  const stamp = programStamp(file, version)
+  if (!stamp) return { ok: false, opened: false, why: `ghost could not check ${file}, so it doesn't use it` }
+  if (!textChecked.has(stamp.key)) textChecked.set(stamp.key, checkText(stamp.real, { env, timeoutMs }).catch((error) => ({ ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.message ?? error).slice(0, 80)}), so it doesn't use it` })))
+  const result = await textChecked.get(stamp.key)
+  if (!result.ok && !result.opened) textChecked.delete(stamp.key)
+  return result.ok ? { ...result, real: stamp.real, identity: stamp.identity } : result
+}
+
+// The user text of a model request, or null when it is not one ghost can read whole.
+function userTexts(raw) {
+  let body
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(body?.messages)) return null
+  return body.messages.filter((message) => message?.role === "user").flatMap((message) => (typeof message.content === "string" ? [message.content] : Array.isArray(message.content) ? message.content.filter((block) => block?.type === "text").map((block) => String(block.text)) : []))
+}
+
+async function checkText(file, { env, timeoutMs }) {
+  let dir = null
+  const requests = []
+  let sent = 0
+  let started = 0
+  let tooMuch = false
+  const service = http.createServer((request, response) => {
+    let body = ""
+    if (++started > MOST_REQUESTS) return (tooMuch = true), request.destroy()
+    request.setEncoding("utf8")
+    request.on("data", (chunk) => {
+      sent += Buffer.byteLength(chunk)
+      if (sent > MOST_SENT) return (tooMuch = true), request.destroy()
+      body += chunk
+    })
+    request.on("end", () => {
+      requests.push({ method: request.method, path: request.url.split("?")[0], body })
+      response.writeHead(400, { "content-type": "application/json" })
+      response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "ghost's check of Claude Code" } }))
+    })
+  })
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-text-"))
+    const at = (...parts) => path.join(dir, ...parts)
+    const mark = () => `ghost-check-${crypto.randomBytes(12).toString("hex")}`
+    const named = { absolute: mark(), home: mark(), relative: mark(), quoted: mark(), folder: mark() }
+    for (const sub of ["home", "home/folder", "config", "work"]) fs.mkdirSync(at(sub), { mode: 0o700 })
+    fs.writeFileSync(at("home", "absolute.txt"), `${named.absolute}\n`)
+    fs.writeFileSync(at("home", "home.txt"), `${named.home}\n`)
+    fs.writeFileSync(at("work", "relative.txt"), `${named.relative}\n`)
+    fs.writeFileSync(at("home", "with space.txt"), `${named.quoted}\n`)
+    fs.writeFileSync(at("home", "folder", `${named.folder}.txt`), "\n")
+    fs.writeFileSync(at("system.txt"), "Answer briefly.")
+    fs.writeFileSync(at("mcp.json"), JSON.stringify({ mcpServers: {} }))
+    await new Promise((resolve, reject) => (service.once("error", reject), service.listen(0, "127.0.0.1", resolve)))
+    const own = { PATH: env.PATH ?? "/usr/bin:/bin", HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${service.address().port}`, ANTHROPIC_API_KEY: "sk-made-up-for-ghost-s-check", DISABLE_AUTOUPDATER: "1", ...CHILD_ENV }
+    const text = (ask) => `@${at("home", "absolute.txt")}\n${ask}\n@~/home.txt and @relative.txt, @"${at("home", "with space.txt")}" and @${at("home", "folder")}`
+    const asked = [mark(), mark(), mark()].map(text)
+    const message = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}\n`
+    const child = spawn(file, claudeArgs({ model: "claude-haiku-4-5", mcpFile: at("mcp.json"), systemFile: at("system.txt") }), { cwd: at("work"), env: own, stdio: ["pipe", "ignore", "ignore"] })
+    let timedOut = false
+    const ended = new Promise((resolve) => (child.on("exit", resolve), child.on("error", resolve)))
+    const timer = setTimeout(() => ((timedOut = true), child.kill("SIGKILL")), timeoutMs)
+    child.stdin.on("error", () => {})
+    child.stdin.end(message(asked[0]) + message([{ type: "text", text: asked[1] }]) + message([{ type: "image", source: { type: "base64", media_type: "image/png", data: PICTURE } }, { type: "text", text: asked[2] }]))
+    await ended
+    clearTimeout(timer)
+    // Every marker is looked for in all that came, whatever it was; whole delivery only in model requests.
+    const opened = Object.entries(named).filter(([, marker]) => requests.some((one) => one.body.includes(marker))).map(([form]) => form)
+    if (opened.length) return { ok: false, opened: true, why: `this Claude Code opens what a message names with @ (${opened.join(", ")}), even when told not to, so ghost doesn't use it: run claude update` }
+    const unknown = (what) => ({ ok: false, opened: false, why: `ghost could not check that this Claude Code keeps a message to text (${what}), so it doesn't use it` })
+    if (tooMuch) return unknown("it sent more than a check needs")
+    if (timedOut) return unknown("it did not end in time")
+    if (requests.length !== started) return unknown("a request it did not finish")
+    const delivered = requests.filter((one) => one.method === "POST" && one.path === "/v1/messages").map((one) => userTexts(one.body))
+    if (delivered.some((texts) => texts === null)) return unknown("a request ghost could not read")
+    if (!asked.every((whole) => delivered.some((texts) => texts.includes(whole)))) return unknown("its messages did not reach a stand-in service whole")
+    return { ok: true, opened: false, why: null }
+  } finally {
+    service.closeAllConnections?.()
+    service.close()
+    try {
+      if (dir) fs.rmSync(dir, { recursive: true, force: true })
+    } catch {}
+  }
 }
