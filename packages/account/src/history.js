@@ -248,7 +248,8 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
     const { all, children } = discovery?.scanAll() ?? { all: [], children: new Map() }
     for (const source of all) {
       const ref = `${source.tool}:${source.id}`
-      if (!UUID.test(source.id) || (!continued.has(ref) && now() - source.mtimeMs > RECENT_DAYS * DAY)) continue
+      // Only the tools the store has a scheme for (Copilot CLI sessions are listed, not sent).
+      if (!SCHEME[source.tool] || !UUID.test(source.id) || (!continued.has(ref) && now() - source.mtimeMs > RECENT_DAYS * DAY)) continue
       let row
       try {
         row = discovery.describe(source)

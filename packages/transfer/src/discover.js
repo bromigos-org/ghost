@@ -1,11 +1,12 @@
-// Finding this computer's Claude Code and Codex sessions, for the mirror (mirror.js), which lists them next to
-// ghost's own and keeps them current.
+// Finding this computer's Claude Code, Codex and Copilot CLI sessions, for the mirror (mirror.js), which lists
+// them next to ghost's own and keeps them current.
 //
 // What it reads, and nothing more:
 //   Claude Code  <CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/*.jsonl          (its subagents' transcripts,
 //                <...>/projects/*/<session>/subagents/agent-*.jsonl            go under their session)
 //   Codex        <CODEX_HOME or ~/.codex>/sessions/**/rollout-*.jsonl          (its subagent threads go under
 //                                                                             their session)
+//   Copilot CLI  <COPILOT_HOME or ~/.copilot>/session-state/<id>/events.jsonl
 // The names, sizes and times of those files; the first 8 KB of each Codex file, to tell its subagent
 // threads and their sessions; the last 64 KB of a subagent transcript for its outcome, when its session's
 // brief is made; and for the sessions on the page being listed only, the first 256 KB and the last 64 KB of each
@@ -24,14 +25,26 @@ import path from "node:path"
 import { redact } from "../../session/src/index.js"
 
 export const DISCOVER_LIMITS = { head: 256 * 1024, tail: 64 * 1024, probe: 8 * 1024, page: 20, maxPage: 200, files: 20000, first: 120 }
-export const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", ghost: "ghost" }
+export const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", "copilot-cli": "Copilot CLI", ghost: "ghost" }
+// The tools whose sessions discovery finds, in the order they are counted.
+export const FOUND_TOOLS = ["claude-code", "codex", "copilot-cli"]
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+const UUID_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-// Where each tool keeps its sessions, honouring the same overrides the tools themselves do.
+// Where Claude Code and Codex keep their sessions, honouring the same overrides the tools themselves do.
 export function sessionRoots(env = process.env, home = os.homedir()) {
   return {
     "claude-code": path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects"),
     codex: path.join(env.CODEX_HOME || path.join(home, ".codex"), "sessions"),
+  }
+}
+
+// Where every tool discovery reads keeps its sessions: Claude Code's and Codex's, and Copilot CLI's
+// (COPILOT_HOME moves ~/.copilot, as @github/copilot-sdk's README says).
+export function toolRoots(env = process.env, home = os.homedir()) {
+  return {
+    ...sessionRoots(env, home),
+    "copilot-cli": path.join(env.COPILOT_HOME || path.join(home, ".copilot"), "session-state"),
   }
 }
 
@@ -43,7 +56,7 @@ export function idOfFile(file) {
 
 export const refOf = (tool, id) => `${tool}:${id}`
 export function parseRef(text) {
-  const match = /^(claude-code|codex):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
+  const match = /^(claude-code|codex|copilot-cli):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
   return match ? { tool: match[1].toLowerCase(), id: match[2].toLowerCase() } : null
 }
 
@@ -118,6 +131,50 @@ function codexFiles(root, tally, depth = 0, found = []) {
     }
   }
   return found
+}
+
+// Copilot CLI: one folder per session, named by its id, holding the session's events.jsonl. No link is
+// followed: not a session-state folder that is itself a link, a session folder that is one, or an events.jsonl
+// that is one (counted as `linked`). A file that is missing is simply not there yet; one that cannot be
+// looked at (permissions, an I/O error) is counted as `unreadable`, never taken for missing.
+function copilotFiles(root, tally) {
+  const found = []
+  const top = lstatOf(root, tally)
+  if (!top) return found
+  if (top.isSymbolicLink()) {
+    tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
+    return found
+  }
+  for (const entry of entries(root)) {
+    if (entry.isSymbolicLink()) tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
+    if (!entry.isDirectory()) continue
+    const file = path.join(root, entry.name, "events.jsonl")
+    const stat = lstatOf(file, tally)
+    if (!stat) continue
+    if (!stat.isFile()) {
+      if (stat.isSymbolicLink()) tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
+      continue
+    }
+    tally.files++
+    if (!UUID_NAME.test(entry.name)) {
+      tally.skipped.name++
+      continue
+    }
+    if (stat.size > 0) found.push({ tool: "copilot-cli", file, id: entry.name.toLowerCase(), mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
+    else tally.skipped.empty++
+  }
+  return found
+}
+
+// A path's own stat, links not followed: null when it is not there (ENOENT, ENOTDIR); any other failure is
+// counted in the tally as `unreadable` and also gives null.
+function lstatOf(file, tally) {
+  try {
+    return fs.lstatSync(file)
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") tally.skipped.unreadable = (tally.skipped.unreadable ?? 0) + 1
+    return null
+  }
 }
 
 function readRange(file, start, length) {
@@ -225,6 +282,19 @@ function codexDetails(head, tail) {
   return { folder, first, subagent }
 }
 
+function copilotDetails(head, tail) {
+  let folder = null
+  let first = null
+  for (const record of head) {
+    const data = record.data ?? {}
+    if (record.type === "session.start" || record.type === "session.resume") folder ??= data.context?.cwd ?? null
+    else if (record.type === "user.message" && !record.agentId && first === null) first = typedLine(data.content)
+    if (folder && first !== null) break
+  }
+  for (const record of tail) if (record.type === "session.resume") folder ??= record.data?.context?.cwd ?? null
+  return { folder, first }
+}
+
 // The last activity: the newest timestamp in the file's tail, else the file's own time.
 function lastActivity(tail, mtimeMs) {
   for (let i = tail.length - 1; i >= 0; i--) {
@@ -232,6 +302,13 @@ function lastActivity(tail, mtimeMs) {
     if (Number.isFinite(at)) return new Date(at).toISOString()
   }
   return new Date(mtimeMs).toISOString()
+}
+
+// Sessions by tool: Claude Code and Codex always, the other tools when this computer has any of theirs.
+function countsOf(all) {
+  const counts = { "claude-code": 0, codex: 0 }
+  for (const candidate of all) counts[candidate.tool] = (counts[candidate.tool] ?? 0) + 1
+  return counts
 }
 
 // One discovery per process: rows are kept by file, size and time, so a listing asked for often (a desktop
@@ -255,7 +332,7 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
   // file is looked at once); one whose session is not on this computer is listed on its own, marked, so
   // nothing found goes unlisted. At most `files` sessions per tool, newest first.
   const candidates = () => {
-    const roots = sessionRoots(env, home)
+    const roots = toolRoots(env, home)
     const tallies = {}
     const children = new Map()
     const all = []
@@ -275,7 +352,8 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
     }
     const codexIds = new Set(codexTop.map((candidate) => candidate.id))
     for (const [parent, kids] of codexKids) if (!codexIds.has(parent)) for (const kid of kids) codexTop.push({ ...kid, orphan: true })
-    for (const [tool, list, kids] of [["claude-code", claude, claudeKids], ["codex", codexTop.sort((a, b) => b.mtimeMs - a.mtimeMs), codexKids]]) {
+    const copilot = copilotFiles(roots["copilot-cli"], tally("copilot-cli")).sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const [tool, list, kids] of [["claude-code", claude, claudeKids], ["codex", codexTop.sort((a, b) => b.mtimeMs - a.mtimeMs), codexKids], ["copilot-cli", copilot, new Map()]]) {
       const listed = list.slice(0, DISCOVER_LIMITS.files)
       tallies[tool].skipped.over_cap = list.length - listed.length
       tallies[tool].listed = listed.length
@@ -298,7 +376,7 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
     const head = records(readRange(candidate.file, 0, headLength), { cutEnd: headLength < candidate.size })
     const tailStart = Math.max(headLength, candidate.size - DISCOVER_LIMITS.tail)
     const tail = tailStart < candidate.size ? records(readRange(candidate.file, tailStart, candidate.size - tailStart), { cutStart: true }) : head
-    const details = candidate.tool === "claude-code" ? claudeDetails(head, tail) : codexDetails(head, tail)
+    const details = candidate.tool === "claude-code" ? claudeDetails(head, tail) : candidate.tool === "codex" ? codexDetails(head, tail) : copilotDetails(head, tail)
     const row = {
       ref: refOf(candidate.tool, candidate.id),
       tool: candidate.tool,
@@ -329,16 +407,15 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
       }
       return null
     },
-    roots: () => sessionRoots(env, home),
+    roots: () => toolRoots(env, home),
     // One file's row: folder, last activity and masked first line, from its head and tail only.
     describe,
-    // { sessions, total, counts: { "claude-code", codex }, offset, next_offset, roots }
+    // { sessions, total, counts: { "claude-code", codex, and "copilot-cli" when there are any }, offset, next_offset, roots }
     list({ limit = DISCOVER_LIMITS.page, offset = 0, tool = null } = {}) {
       const size = Math.max(1, Math.min(Number.isInteger(limit) ? limit : DISCOVER_LIMITS.page, DISCOVER_LIMITS.maxPage))
       const start = Math.max(0, Number.isInteger(offset) ? offset : 0)
       const { roots, all, tallies } = candidates()
-      const counts = { "claude-code": 0, codex: 0 }
-      for (const candidate of all) counts[candidate.tool]++
+      const counts = countsOf(all)
       const chosen = tool ? all.filter((candidate) => candidate.tool === tool) : all
       const sessions = []
       for (const candidate of chosen.slice(start, start + size)) {
@@ -360,20 +437,18 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
     // subagent transcripts under them.
     counts() {
       const { all, tallies } = candidates()
-      const counts = { "claude-code": 0, codex: 0, subagents: { "claude-code": tallies["claude-code"].subagents, codex: tallies.codex.subagents } }
-      for (const candidate of all) counts[candidate.tool]++
-      return counts
+      return { ...countsOf(all), subagents: { "claude-code": tallies["claude-code"].subagents, codex: tallies.codex.subagents } }
     },
   }
 }
 
 // One line for `ghost setup`.
 export function foundLine(counts) {
-  const claude = counts["claude-code"] ?? 0
-  const codex = counts.codex ?? 0
-  if (!claude && !codex) return "No Claude Code or Codex sessions found on this computer."
-  const parts = [claude && `${claude} Claude Code ${claude === 1 ? "session" : "sessions"}`, codex && `${codex} Codex ${codex === 1 ? "session" : "sessions"}`].filter(Boolean)
+  const parts = FOUND_TOOLS.map((tool) => [tool, counts[tool] ?? 0]).filter(([, n]) => n).map(([tool, n]) => `${n} ${TOOL_NAMES[tool]} ${n === 1 ? "session" : "sessions"}`)
+  // The wording `ghost setup` has always printed when there are none, of any tool.
+  if (!parts.length) return "No Claude Code or Codex sessions found on this computer."
   const kids = (counts.subagents?.["claude-code"] ?? 0) + (counts.subagents?.codex ?? 0)
   const under = kids ? ` (and ${kids} subagent ${kids === 1 ? "transcript" : "transcripts"} under them)` : ""
-  return `Found ${parts.join(" and ")}${under} on this computer; ghost lists them with its own and keeps them current while it runs.`
+  const listed = parts.length > 2 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts.join(" and ")
+  return `Found ${listed}${under} on this computer; ghost lists them with its own and keeps them current while it runs.`
 }

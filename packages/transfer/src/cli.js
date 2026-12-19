@@ -1,11 +1,11 @@
 // `ghost import`, `ghost export` and `ghost bundles`.
 //
-// ghost finds the Claude Code and Codex sessions in their usual folders by itself and keeps them current
-// (mirror.js); `ghost import` is for a session file kept anywhere else.
+// ghost finds the Claude Code, Codex and Copilot CLI sessions in their usual folders by itself and keeps them
+// current (mirror.js); `ghost import` is for a session file kept anywhere else.
 //
-//   ghost import <session file> --company <name> [--from claude-code|codex] [--to ghost|claude-code|codex]
-//                [--folder <dir>] [--ask <text>] [--again]
-//       Reads a Claude Code or Codex session file, saves a scrubbed bundle for the company, and opens it in
+//   ghost import <session file> --company <name> [--from claude-code|codex|copilot-cli]
+//                [--to ghost|claude-code|codex] [--folder <dir>] [--ask <text>] [--again]
+//       Reads a Claude Code, Codex or Copilot CLI session file, saves a scrubbed bundle for the company, and opens it in
 //       the target: a new ghost session in ASK mode (default; needs a running ghost), or a session Claude
 //       Code or Codex resumes. A session this company already imported into that target is not imported
 //       again; --again does.
@@ -69,7 +69,7 @@ export async function transfer(command, args, env) {
   const shown = (file) => (home && (file === home || file.startsWith(`${home}${path.sep}`)) ? `~${file.slice(home.length)}` : file)
 
   if (command === "import" && !positional[0])
-    return fail("ghost finds your Claude Code and Codex sessions by itself and keeps them current: the newest are in the TUI's /sessions, and all of them in `ghost ctl sessions.list`. `ghost import <file>` is for a session file kept anywhere else.")
+    return fail("ghost finds your Claude Code and Codex sessions by itself (and Copilot CLI's) and keeps them current: the newest are in the TUI's /sessions, and all of them in `ghost ctl sessions.list`. `ghost import <file>` is for a session file kept anywhere else.")
   if (!named) return fail("name the company (--company or GHOST_COMPANY); each company's sessions stay separate")
 
   if (command === "bundles") {
