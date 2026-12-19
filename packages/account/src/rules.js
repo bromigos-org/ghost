@@ -57,7 +57,9 @@ const byPeople = (data) => {
   const made = data.page?.made_by ?? data.made_by ?? null
   const versions = Array.isArray(data.versions) ? data.versions.filter((v) => Number.isInteger(v?.version)) : []
   const newest = versions.reduce((best, v) => (!best || v.version > best.version ? v : best), null)
-  return made?.kind === "person" && newest?.by?.kind === "person"
+  // The newest listed must be the version served, or the history given is not the whole of it.
+  const current = Number.isInteger(data.version) ? data.version : null
+  return made?.kind === "person" && newest?.by?.kind === "person" && (current === null || newest.version === current)
 }
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " }
@@ -103,16 +105,16 @@ export function pageText(declaration = {}) {
 // complete answer that has no rules page means the company keeps none; a partial one is a failure.
 export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   const isRules = (page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`)
-  let pages = []
-  let complete = true
+  // Only a whole list is used: one given in part could leave a rules page out. The shelf first, then the word.
+  let pages = null
   for (const q of ["", "?q=rules"]) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
     if (!Array.isArray(listed?.pages)) throw new Error("the store's list of pages was not one ghost can read")
-    if (listed.more || listed.next || listed.cursor || listed.next_cursor) complete = false
+    if (listed.more || listed.next || listed.cursor || listed.next_cursor) continue
     pages = listed.pages.filter(isRules)
     if (pages.length) break
   }
-  if (!pages.length && !complete) throw new Error("the store listed only part of the company's pages, with no rules page in it")
+  if (pages === null) throw new Error("the store listed only part of the company's pages")
   if (!pages.length) return null
   // One page's words, when a person made and last changed it; null otherwise.
   const read = async (page) => {
@@ -169,7 +171,8 @@ export async function refreshRules({ store, token, company, file, maxAgeMs = RUL
   try {
     text = await fetchRules({ store, token: bearer, company, fetchImpl })
   } catch (error) {
-    mark()
+    // Past the deadline the answer is another ghost start's to give: nothing is marked either.
+    if (now() <= deadline) mark()
     return { file, state: "stale", why: error instanceof DossierError ? error.message : String(error?.message ?? error) }
   }
   if (now() > deadline) return { file, state: "stale", why: "the answer came too late" }

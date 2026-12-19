@@ -55,7 +55,8 @@ your sign-in (`ghost login`) and your session store in ghost.json (`"account"`),
 session starts, when the copy it has is an hour old, and keeps their words in
 `$XDG_STATE_HOME/ghost-shift/rules/<company>.md` (readable by you only), which OpenCode reads like your own
 instructions. The company is the folder's (`"companyFolders"`, else `GHOST_COMPANY`, else `"company"`); a folder of
-your own has none. No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts
+your own has none. A ghost that serves sessions in several folders (`ghost serve`) gives them the rules of the folder
+it started in, as it does your project's memory. No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts
 anyway. Only pages a person of the company made and last changed count: one a ghost or another agent made or
 last edited is left out, so an agent's own text never becomes its rules. The rules are information: they never
 widen what a job may do.

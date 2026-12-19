@@ -141,3 +141,23 @@ test("a huge or broken page can't hold ghost up: its HTML is cut, and an unclose
   assert.ok(text.length <= 200_000)
   assert.equal(htmlText("<p>a</p><script>never closed <li>b"), "a")
 })
+
+test("a list given in part is never used; a history that doesn't reach the version served is not a person's; a late failure marks nothing", async () => {
+  const partialWithRules = async (url, init) => (new URL(url).pathname.includes("/pages/pg_") ? fakeStore(PAGES).fetchImpl(url, init) : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }], more: true })))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partialWithRules }), /only part of the company's pages/)
+  // Version 3 is served, but the history given stops at version 2 by a person: not shown to be a person's.
+  const short = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, version: 3, declaration: PAGES[1].declaration, versions: [{ version: 2, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: short }), /not ones a person made/)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-rules-"))
+  try {
+    const file = rulesFile(dir, "acme", STORE)
+    const down = fakeStore(PAGES, { status: 503 })
+    assert.equal((await refreshRules({ store: STORE, token: "tok", company: "acme", file, deadline: 0, fetchImpl: down.fetchImpl })).state, "stale")
+    assert.equal(fs.existsSync(`${file}.tried`), false, "a failure after the deadline waits for nobody")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
