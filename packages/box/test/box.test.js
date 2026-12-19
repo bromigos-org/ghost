@@ -375,3 +375,28 @@ test("the terminal screen keeps drawing, and nothing a terminal does outside the
   assert.equal(out, "\x1b[31mred\x1b[0m alink\x1b]0;title\x1b\\\x1b[?1049h\x1b(B\x1b]11;?\x1b\\\x1b[6né")
   assert.deepEqual(left, ["OSC 52", "OSC 8", "OSC 8", "DCS", "APC", "PM", "SOS", "OSC 52", "DCS", "OSC 9", "OSC 7", "OSC 52"])
 })
+
+test("no sequence rides inside a colour's or a string's body, and the window is only drawn on", async () => {
+  const run = async (pieces) => {
+    const left = []
+    const filter = screenFilter({ report: (what) => left.push(what) })
+    let out = ""
+    filter.on("data", (chunk) => (out += chunk))
+    for (const piece of pieces) filter.write(piece)
+    await new Promise((resolve) => filter.end(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+    return { out, left }
+  }
+  const nested = await run(["\x1b]11;\x1b]52;c;cHduZWQ=\x07after"])
+  assert.equal(nested.out, "after")
+  assert.ok(!nested.out.includes("52") && nested.left.length === 1)
+  const tmux = await run(["\x1b]4;1;rgb:00/00/00\x1bPtmux;\x1b\x1b]52;c;cHduZWQ=\x07\x1b\\\x07after"])
+  assert.ok(!tmux.out.includes("tmux") && !tmux.out.includes("52;") && !tmux.out.includes("\x1bP"), JSON.stringify(tmux.out))
+  const dcsBell = await run(["\x1bPtmux;\x07\x1b\x1b]52;c;x\x07\x1b\\after"])
+  assert.equal(dcsBell.out, "after", "a DCS string ends at ST only")
+  const good = await run(["\x1b]4;1;rgb:ff/00/00\x07\x1b]11;?\x07\x1b]10;#ffffff\x1b\\\x1b]11;red\x07"])
+  assert.equal(good.out, "\x1b]4;1;rgb:ff/00/00\x1b\\\x1b]11;?\x1b\\\x1b]10;#ffffff\x1b\\")
+  const window = await run(["\x1b[8;100;300t\x1b[3;0;0t\x1b[21t\x1b[20t\x1b[22;0t\x1b[23;0t\x1b[2J"])
+  assert.equal(window.out, "\x1b[22;0t\x1b[23;0t\x1b[2J")
+  assert.deepEqual(window.left, ["CSI t", "CSI t", "CSI t", "CSI t"])
+})

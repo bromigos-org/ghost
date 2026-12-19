@@ -16,7 +16,7 @@ import { StringDecoder } from "node:string_decoder"
 import { Transform } from "node:stream"
 import { fileURLToPath } from "node:url"
 import { DEFAULT_REQUESTS, hostList, startOutside } from "./outside.js"
-import { RESET, screenFilter } from "./screen.js"
+import { BEGIN, RESET, screenFilter } from "./screen.js"
 import { bringBack, CHECKOUT, COLLECT, disarm, makeTree, repositoryOf, takeBundle } from "./work.js"
 
 export { clean } from "./work.js"
@@ -294,6 +294,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       ? spawn("script", ["-q", "-e", "-c", `stty rows ${process.stdout.rows || 24} cols ${process.stdout.columns || 80} 2>/dev/null; exec ${boxed.map(quote).join(" ")}`, "/dev/null"], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: "/usr/bin:/bin", SHELL: "/bin/sh", TERM: env.TERM || "xterm-256color" }, cwd: "/" })
       : spawn(boxed[0], boxed.slice(1), { stdio: ["inherit", "pipe", "pipe"], env: {}, cwd: "/" })
     if (terminal) {
+      process.stdout.write(BEGIN)
       screen = screenFilter({ report: (what) => left.set(what, (left.get(what) ?? 0) + 1) })
       child.stdout.pipe(screen).pipe(process.stdout, { end: false })
       if (process.stdin.isTTY) process.stdin.setRawMode(true)
@@ -304,8 +305,6 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       child.on("close", () => {
         process.stdout.off("resize", resize)
         process.stdin.unpipe(child.stdin)
-        if (process.stdin.isTTY) process.stdin.setRawMode(false)
-        process.stdin.pause()
       })
     } else {
       child.stdout.pipe(plainer()).pipe(process.stdout, { end: false })
@@ -325,7 +324,14 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
     })
     outside.close()
     if (terminal) {
-      if (code) process.stdout.write(RESET)
+      process.stdout.write(RESET)
+      // An answer your terminal is still sending to a question the box asked last is read here, not by your shell.
+      const drain = () => {}
+      process.stdin.on("data", drain)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      process.stdin.off("data", drain)
+      if (process.stdin.isTTY) process.stdin.setRawMode(false)
+      process.stdin.pause()
       if (left.size) say(`ghost: the session sent your terminal things it shows nothing of, and they were left out: ${[...left].map(([what, count]) => `${what}${count > 1 ? ` (${count})` : ""}`).join(", ")}`)
     }
     for (const file of STORE) copyPlain(path.join(inHome, file), path.join(store, file))
