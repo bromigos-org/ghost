@@ -354,8 +354,25 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
   })
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
   assert.match(await raw([start, JSON.stringify({ op: "say", content: "hi" })]), /stopped answering/)
+  // More messages while the turn is under way don't give it more time.
+  const says = Array.from({ length: 5 }, () => JSON.stringify({ op: "say", content: "again" }))
+  const started = Date.now()
+  const many = await raw([start, says[0]])
+  assert.match(many, /stopped answering/)
+  assert.ok(Date.now() - started < 2000)
   // Claude Code takes nothing more: the messages wait, and past the bytes allowed the session ends.
   slow = new Promise(() => {})
   const said = JSON.stringify({ op: "say", content: "x".repeat(1000) })
   assert.match(await raw([start, said, said, said, said, said, said]), /too much waiting/)
+})
+
+test("a tool's streamed input goes back whole, read as JSON and scrubbed as such, when its block ends", () => {
+  const stream = streamScrubber()
+  const input = JSON.stringify({ command: "ls", note: { access_token: "x".repeat(30), other: `key ${shaped("api")}` } })
+  const pieces = [input.slice(0, 10), input.slice(10, 40), input.slice(40)].map((piece) => messageOut({ type: "stream_event", event: { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: piece } } }, stream))
+  assert.ok(pieces.every((one) => one.event.delta.partial_json === ""), "nothing of it goes before the block ends")
+  const end = messageOut({ type: "stream_event", event: { type: "content_block_stop", index: 2 } }, stream)
+  assert.equal(end.length, 2)
+  assert.deepEqual(JSON.parse(end[0].event.delta.partial_json), { command: "ls", note: { access_token: "[removed]", other: "key [removed]" } })
+  assert.equal(end[0].event.delta.type, "input_json_delta")
 })

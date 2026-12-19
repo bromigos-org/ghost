@@ -61,7 +61,22 @@ export function scrub(value) {
 // { push(key, text) -> text to send now, flush(key) -> what was held }
 export function streamScrubber() {
   const held = new Map()
+  const inputs = new Map()
   return {
+    json(key, piece) {
+      const sofar = (inputs.get(key) ?? "") + piece
+      inputs.set(key, sofar.length > 4 << 20 ? "\u0000too long" : sofar)
+    },
+    jsonDone(key) {
+      const whole = inputs.get(key)
+      inputs.delete(key)
+      if (whole === undefined) return ""
+      try {
+        return JSON.stringify(scrub(JSON.parse(whole)))
+      } catch {
+        return "{}"
+      }
+    },
     push(key, text) {
       const all = (held.get(key) ?? "") + text
       const tail = TOKEN_START.exec(all)
@@ -280,11 +295,15 @@ export function messageOut(message, stream) {
       out.delta = { type: word(delta.type, 40), stop_reason: word(delta.stop_reason, 40) }
       if (typeof delta.text === "string") out.delta.text = stream.push(key, delta.text)
       if (typeof delta.thinking === "string") out.delta.thinking = stream.push(`${key}:thinking`, delta.thinking)
-      if (typeof delta.partial_json === "string") out.delta.partial_json = stream.push(`${key}:json`, delta.partial_json)
+      // A tool's input is held until its block ends, then read as JSON, scrubbed as such, and sent once.
+      if (typeof delta.partial_json === "string") {
+        stream.json(key, delta.partial_json)
+        out.delta.partial_json = ""
+      }
     }
     // A block's end sends what its last piece held back, as one more piece before it.
     if (event.type === "content_block_stop") {
-      const rest = { text: stream.flush(`${index}`), thinking: stream.flush(`${index}:thinking`), partial_json: stream.flush(`${index}:json`) }
+      const rest = { text: stream.flush(`${index}`), thinking: stream.flush(`${index}:thinking`), partial_json: stream.jsonDone(`${index}`) }
       const before = Object.entries(rest).filter(([, text]) => text).map(([kind, text]) => ({ type: "stream_event", parent_tool_use_id: parent, event: { type: "content_block_delta", index, delta: { type: { text: "text_delta", thinking: "thinking_delta", partial_json: "input_json_delta" }[kind], [kind]: text } } }))
       return [...before, { type: "stream_event", parent_tool_use_id: parent, event: out }]
     }
@@ -331,9 +350,10 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
     // A turn under way must hear from Claude Code in time; waiting for a tool's answer or for the next message is not
     // a turn under way.
     let turn = null
+    let turnActive = false
     const turnOn = () => {
       clearTimeout(turn)
-      turn = setTimeout(() => !open.size && end("Claude Code stopped answering"), limits.turnMs)
+      turn = setTimeout(() => (open.size ? null : end("Claude Code stopped answering")), limits.turnMs)
       turn.unref()
     }
     const turnOff = () => clearTimeout(turn)
@@ -418,14 +438,16 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
         } catch (error) {
           fail(error.message)
         }
-        turnOn()
+        // A message starts a turn; one sent while a turn is under way joins it, and does not give it more time.
+        if (!turnActive) (turnActive = true), turnOn()
         return state.child.say(content)
       }
       if (ask?.op === "answer") {
         if (!open.has(ask.id)) fail("no call is waiting with that id")
         const content = resultOf(ask.content)
         open.delete(ask.id)
-        turnOn()
+        // Waiting for a tool's answer did not count; the turn goes on from here.
+        if (turnActive) turnOn()
         return state.child.answer(ask.id, content, ask.isError === true)
       }
       if (ask?.op === "offer") {
@@ -474,10 +496,12 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
           box,
           on: (event) => {
             if (event.type === "message") {
-              heard = true
-              // A result ends the turn; anything else shows it goes on.
-              if (event.message?.type === "result") turnOff()
-              else if (turn) turnOn()
+              const kind = event.message?.type
+              // Started is when it says it is (its init message); a turn goes on with what it says of it, and ends
+              // with its result.
+              if (kind === "system" && event.message.subtype === "init") heard = true
+              if (kind === "result") (turnActive = false), turnOff()
+              else if (turnActive && (kind === "stream_event" || kind === "assistant")) turnOn()
               const out = event.message && typeof event.message === "object" ? messageOut(event.message, stream) : null
               for (const message of [out].flat()) if (message) send({ ev: "message", message })
               return

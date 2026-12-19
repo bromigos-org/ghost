@@ -203,14 +203,24 @@ export async function createClaudeChild({ file, identity = null, node = process.
   let pipe = null // the bridge's connection
   let closed = false
 
-  // A write the bridge can't take yet stops reading its requests until it can (backpressure on the MCP side too).
+  // A write the bridge can't take yet stops its requests being handled, and read, until it can: requests already read
+  // wait their turn (backpressure on the MCP side too). Two reasons to hold the bridge, each let go on its own:
+  // `full` (it can't take our replies) and `held` (whoever reads what the program says can't take more).
+  const holds = { full: false, held: false }
+  const waitingRequests = []
+  const settle = () => {
+    if (!pipe) return
+    while (!holds.full && !holds.held && waitingRequests.length) rpc(waitingRequests.shift())
+    if (holds.full || holds.held) pipe.pause()
+    else pipe.resume()
+  }
   const reply = (message) => {
     if (!pipe) return true
     const wrote = pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
-    if (wrote === false && !pipe.waiting) {
-      pipe.waiting = true
+    if (wrote === false && !holds.full) {
+      holds.full = true
       pipe.pause()
-      pipe.once("drain", () => ((pipe.waiting = false), pipe.resume()))
+      pipe.once("drain", () => ((holds.full = false), settle()))
     }
     return wrote
   }
@@ -225,7 +235,11 @@ export async function createClaudeChild({ file, identity = null, node = process.
   const server = net.createServer((socket) => {
     pipe = socket
     socket.on("error", () => {})
-    lines(socket, (line) => rpc(parse(line)))
+    lines(socket, (line) => {
+      waitingRequests.push(parse(line))
+      if (waitingRequests.length > 256) return socket.destroy()
+      settle()
+    })
   })
   const cleanup = () => {
     server.close()
@@ -278,8 +292,8 @@ export async function createClaudeChild({ file, identity = null, node = process.
     say: (content) => drained(child.stdin, child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`)),
     answer: (id, content, isError = false) => drained(pipe, reply({ id, result: { content, ...(isError ? { isError: true } : {}) } })),
     // What the program says, held while its reader cannot take more.
-    pause: () => (child.stdout.pause(), pipe?.pause()),
-    resume: () => (child.stdout.resume(), pipe?.resume()),
+    pause: () => (child.stdout.pause(), (holds.held = true), settle()),
+    resume: () => (child.stdout.resume(), (holds.held = false), settle()),
     offer(next) {
       if (JSON.stringify(next) === JSON.stringify(offered)) return Promise.resolve()
       offered = next
