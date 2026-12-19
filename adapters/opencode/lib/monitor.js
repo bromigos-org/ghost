@@ -112,7 +112,7 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
     running.delete(monitor.id)
     const reason = monitor.stopReason ?? (code === 0 ? "exited" : "failed")
     // Closed with ghost, it stays written down for the next ghost to start again; any other end takes it off.
-    const resumes = reason === "closed" && Boolean(store) && monitor.resumable === true && store.has(monitor.id)
+    const resumes = reason === "closed" && Boolean(store) && monitor.resumable === true
     // Taken off; if that fails, the next sweep and this ghost's close try again, and never start it.
     if (!resumes && store && !store.remove(monitor.id)) unremoved.add(monitor.id)
     const how = {
@@ -132,7 +132,8 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
   function stop(id, reason = "stopped") {
     const monitor = running.get(id)
     if (!monitor || monitor.ended) return false
-    monitor.stopReason = reason
+    // The first reason holds: a monitor stopped on purpose and then closed with ghost is still stopped.
+    monitor.stopReason ??= reason
     monitor.kill()
     return true
   }
@@ -144,7 +145,10 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
     const record = { id, session, agent, folder, command, description, timeoutMinutes, started, until, resumable, owner: self, instance, pid: null }
     // Written down as this ghost's before it runs (one the person said yes to as well, so a crash leaves nothing
     // running unseen: the next ghost ends it and tells the session); started again only when that worked.
-    if (store && !store.put(record) && resumedFrom) return null
+    // Started again: only while its record is still there (another ghost may have finished it meanwhile).
+    if (resumedFrom ? !store?.replace(record) : store && !store.put(record)) {
+      if (resumedFrom) return null
+    }
     const child = spawnCommand(command, { cwd: folder ?? undefined, env: { ...process.env, GHOST_SESSION_ID: session, GHOST_MONITOR_ID: id } })
     monitor.pid = child.pid
     monitor.kill = () => {
@@ -214,7 +218,10 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
       // A command still running from a ghost that crashed is ended first, whatever happens next, so it never runs
       // twice and never outlives its session: every process group whose environment names this monitor.
       let stuck = false
-      for (const group of orphansOf(record.id)) {
+      const groups = orphansOf(record.id)
+      // Where the processes can't be looked at, a group still alive under its old id is waited out, never doubled.
+      if (groups === null && record.pid && groupAlive(record.pid)) stuck = true
+      for (const group of groups ?? []) {
         if (!go()) break
         if (!(await endGroup(group))) stuck = true
       }
@@ -441,6 +448,15 @@ export function monitorStore(file, { alive = processAlive, waitMs = 2000, staleM
     all: read,
     has: (id) => read().some((m) => m.id === id),
     put: (record) => locked((monitors) => [...monitors.filter((m) => m.id !== record.id), record]),
+    // Written only over a record that is still there; false when it is gone (or the file can't be written).
+    replace: (record) => {
+      let found = false
+      const ok = locked((monitors) => {
+        found = monitors.some((m) => m.id === record.id)
+        return found ? monitors.map((m) => (m.id === record.id ? record : m)) : monitors
+      })
+      return ok && found
+    },
     remove: (id) => locked((monitors) => (monitors.some((m) => m.id === id) ? monitors.filter((m) => m.id !== id) : monitors)),
   }
 }
@@ -456,15 +472,16 @@ function processAlive(pid) {
 
 // A monitor's command still running after its ghost crashed: the process group of every process of this user
 // whose environment names the monitor (GHOST_MONITOR_ID, which its command and everything it started inherit),
-// found in Linux's /proc, so a group whose first process ended is found by the rest. Elsewhere none, and a
-// command that clears its own environment (`env -i ...`) can't be found either.
+// found in Linux's /proc, so a group whose first process ended is found by the rest. null where /proc can't be
+// read (then the old group, if still alive, is waited out); a command that clears its own environment
+// (`env -i ...`) can't be found.
 function orphanGroups(id, root = "/proc") {
   const groups = new Set()
   let names
   try {
     names = fs.readdirSync(root).filter((name) => /^\d+$/.test(name))
   } catch {
-    return []
+    return null
   }
   const mark = `GHOST_MONITOR_ID=${id}`
   for (const name of names) {
@@ -477,6 +494,15 @@ function orphanGroups(id, root = "/proc") {
     } catch {}
   }
   return [...groups]
+}
+
+function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (error) {
+    return error.code === "EPERM"
+  }
 }
 
 // Ends a process group and waits for it to be gone: SIGTERM, then SIGKILL after 5 s. true once it is gone.

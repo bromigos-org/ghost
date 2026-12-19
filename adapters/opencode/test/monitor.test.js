@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
+import { spawn } from "node:child_process"
 import { createMonitors, MAX_MINUTES, monitorStore } from "../lib/monitor.js"
 import { effectOf, permissionRules } from "../lib/permissions.js"
 import { backgroundShell, createTranslator } from "../lib/translate.js"
@@ -331,6 +332,39 @@ test("a store file that isn't the store's JSON is kept aside, never written over
     assert.equal(fs.readFileSync(path.join(dir, aside), "utf8"), "{ half a file")
     assert.deepEqual(monitorStore(file).all().map((m) => m.id), ["mon_a"])
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("stopped on purpose then closed with ghost stays stopped; a record finished meanwhile is not brought back; unseen processes are waited out", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mon-"))
+  const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
+  try {
+    const store = path.join(dir, "monitors.json")
+    const one = setup({ options: { store } })
+    await one.monitors.execute({ action: "start", command: "sleep 30", description: "x" }, { sessionID: "s", agent: "lead", folder: dir })
+    const id = one.events[0].data.monitor
+    one.monitors.stop(id)
+    one.monitors.stopAll()
+    await until(() => one.events.some((e) => e.type === "monitor.ended"), "it ends")
+    assert.equal(one.events.at(-1).data.reason, "stopped")
+    assert.deepEqual(monitorStore(store).all(), [], "stopped is for good")
+
+    const kept = monitorStore(store)
+    assert.equal(kept.replace({ id: "mon_none", session: "s", command: "x" }), false, "nothing to write over")
+    const record = { id: "mon_hidden", session: "s", agent: "lead", folder: dir, command: "sleep 30", description: "hidden", timeoutMinutes: 60, started: new Date().toISOString(), until: new Date(Date.now() + 30 * 60_000).toISOString(), resumable: true, owner: 999999, pid: sleeper.pid }
+    kept.put(record)
+    const blind = setup({ options: { store }, alive: () => false, orphansOf: () => null })
+    assert.deepEqual(await blind.monitors.resume(), { resumed: [], ended: [], left: ["mon_hidden"] }, "its old group still runs and can't be looked into")
+    process.kill(-sleeper.pid, "SIGKILL")
+    await until(() => sleeper.exitCode !== null || sleeper.signalCode !== null, "the old group ends")
+    assert.deepEqual((await blind.monitors.resume()).resumed, ["mon_hidden"])
+    blind.monitors.stopAll()
+    await until(() => blind.events.some((e) => e.type === "monitor.ended"), "it ends")
+  } finally {
+    try {
+      process.kill(-sleeper.pid, "SIGKILL")
+    } catch {}
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
