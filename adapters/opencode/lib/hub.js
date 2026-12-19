@@ -88,10 +88,13 @@ function createHub(options, { applySteer, tool, forget }) {
   })
 
   // Your own Claude Code program, one per session that runs on it (lib/claude.js).
+  // In `ghost --sandbox`, Claude Code runs outside, in a Claude box of its own: the relay there starts it
+  // (packages/box claude.js), and is all this side talks to.
   hub.claude = options.claude?.file
     ? createClaudeModels({
         file: options.claude.file,
         identity: options.claude.identity ?? null,
+        ...(options.claude.relay ? { startChild: async (asked) => (await import("../../../packages/box/src/claude.js")).claudeClient(options.claude.relay)(asked) } : {}),
         node: options.claude.node ?? "node",
         ...(Array.isArray(options.claude.accounts) && options.claude.accounts.length ? { accounts: options.claude.accounts } : {}),
         folderOf: async (sessionID) => {

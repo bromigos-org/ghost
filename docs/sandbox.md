@@ -67,7 +67,34 @@ the refresh fails, the request gets no token at all. A ChatGPT sign-in's token i
 (`api.githubcopilot.com` and its individual, business and enterprise hosts), or to the GitHub Enterprise host the
 sign-in was made for, and never to GitHub's own API. Every value of the sign-in is taken out of what comes back.
 
-Claude Code doesn't work in the sandbox yet: ghost says so and leaves it out.
+**Your own Claude Code (the CC: rungs)** runs outside the sandbox, in a box of its own, on a sign-in made for the
+sandbox alone. Sign in once more, in a folder of its own, and tell ghost about it:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-sandbox claude     # type /login, sign in, then quit
+ghost setup --claude --sandbox-account ~/.claude-sandbox
+```
+
+This is a second sign-in of your Claude account, for the sandbox alone. Sign it out at claude.ai (Settings, sessions)
+if you stop using it; `ghost setup --claude --no-sandbox-account` stops using it. ghost refuses your usual
+`~/.claude`, your other plan folders, and a folder with things of yours in it (`CLAUDE.md`, settings, skills and
+such). Without one, the CC: rungs are left out of the sandbox and each chain goes on to its next model; ghost says so.
+
+How it works:
+
+- **Claude's box.** The `claude` program runs in a box of its own beside the sandbox. That box holds only its own
+  files, the sign-in folder above, an empty home, and a network that reaches only Anthropic's API and sign-in hosts.
+  Of the sign-in folder, only the sign-in file is seen as it is. Its settings file is an empty one of the box's own, and
+  the folders Claude Code writes into are given empty. Those empty folders and files stay in the folder afterwards:
+  they are where the box hides such things.
+- **Talking to Claude.** The sandbox never talks to Claude Code directly. It asks the part of ghost outside, which
+  writes each message to Claude Code itself: text and pictures, the tools, the model. Nothing else is sent: no
+  setting, MCP server, hook or command. What comes back is rebuilt from what the sandbox needs, and anything shaped
+  like a Claude sign-in token is taken out. Tool calls come back to the sandbox and run there, under its rules.
+- **The same checks as outside.** Claude Code runs with its file mentions off. Before a session, ghost checks in a
+  box just like this one that the program keeps a message to text, and starts only the program it checked.
+- **Its sign-in stays its own.** ghost never reads the sign-in; Claude Code refreshes it in that folder as it does
+  outside the sandbox.
 
 ### The internet
 

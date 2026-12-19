@@ -42,7 +42,9 @@ const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "u
 // for it: in the box, jobs have none.
 // `account`: the models come from an account in ghost.db, not from a gateway: true for an API key (OpenRouter),
 // "copilot" for a plan's sign-in (GitHub Copilot, whose token is the GitHub sign-in itself).
-async function computer(job, { account = false } = {}) {
+// `claude`: the CC: rungs on your own Claude Code (a stand-in, packages/claude/test/fake-claude.mjs), with a sign-in
+// made for the sandbox: the Lead runs on it, in a Claude box of its own.
+async function computer(job, { account = false, claude = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-"))
   const runtime = fs.mkdtempSync("/tmp/gs-")
   const secret = `sk-sandbox-${crypto.randomBytes(16).toString("hex")}`
@@ -87,6 +89,15 @@ async function computer(job, { account = false } = {}) {
     if (copilot) db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("cred_1", "github-copilot", "Copilot", JSON.stringify({ type: "oauth", methodID: "device", refresh: secret, access: secret, expires: 0, metadata: {} }), null, "device", 1, Date.now(), Date.now())
     else db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("cred_1", "openrouter", "OpenRouter", JSON.stringify({ type: "key", key: secret }), null, "key", 1, Date.now(), Date.now())
     db.close()
+  } else if (claude) {
+    fs.mkdirSync(at("bin"), { recursive: true })
+    fs.copyFileSync(path.join(HERE, "..", "packages/claude/test/fake-claude.mjs"), at("bin/claude"))
+    fs.chmodSync(at("bin/claude"), 0o755)
+    fs.mkdirSync(at("claude-sandbox"), { recursive: true })
+    fs.writeFileSync(at("claude-sandbox/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "made-up", refreshToken: "made-up", expiresAt: Date.now() + 3_600_000 } }))
+    fs.mkdirSync(at(".claude"), { recursive: true })
+    fs.writeFileSync(at(".claude/history.jsonl"), "PERSONS-OWN-CLAUDE-HISTORY\n")
+    fs.writeFileSync(at("config/ghost-shift/ghost.json"), JSON.stringify({ gateway: { url: gateway.url, key: "file" }, claude: { command: at("bin/claude"), sandbox: at("claude-sandbox") }, fallover: { chains: { lead: ["CC:haiku-4.5", "chatgpt-main"] } }, mirror: false }))
   } else fs.writeFileSync(at("config/ghost-shift/ghost.json"), JSON.stringify({ gateway: { url: gateway.url, key: "file" }, mirror: false }))
   fs.writeFileSync(at("config/ghost-shift/gateway.key"), secret, { mode: 0o600 })
   git(at("project"), "init", "--quiet", "-b", "main")
@@ -227,6 +238,19 @@ if (REFUSES) {
       const seen = body && JSON.parse(body)
       check(seen && !seen.key.length, `on the ${name}, the ${where} finds no ${name === "plan" ? "token" : "key"} in the box`, seen ? `found: ${seen.key.join(", ") || "nothing"}` : "no probe")
     }
+    await pc.close()
+  }
+
+  // ---- the CC: rungs: the Lead on your own Claude Code, in a Claude box of its own, on the sandbox's sign-in
+  if (!only || only === "claude") {
+    const pc = await computer(PROBE, { claude: true })
+    const run = pc.run(["--sandbox", "--read", pc.at("host"), "run", "Say hello"])
+    const code = await run.ended(120_000)
+    const said = run.said()
+    check(code === 0 && /HEARD Say hello/.test(said), "in the sandbox, the Lead runs on your own Claude Code (a stand-in), in a Claude box of its own", said.trim().slice(-3000))
+    const leadAsked = pc.gateway.requests.filter((body) => JSON.stringify(body).includes("You are the Lead")).length
+    check(leadAsked === 0, "and the gateway was not asked for the Lead's turn", `${leadAsked} Lead requests at the gateway`)
+    check(fs.readFileSync(pc.at(".claude/history.jsonl"), "utf8") === "PERSONS-OWN-CLAUDE-HISTORY\n", "your usual Claude folder was not touched")
     await pc.close()
   }
 

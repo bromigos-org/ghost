@@ -206,7 +206,7 @@ function claudeBoxRun({ bwrap, conf, program, way, binds, env, args, ghost, node
   const own = [["--ro-bind", node, `${BOX.node}/node`], ["--ro-bind", path.join(ghost, "packages/box/src/inside.mjs"), IN_BOX.inside], ["--ro-bind", path.join(ghost, "packages/claude/src/bridge.mjs"), IN_BOX.bridge]]
   return {
     command: bwrap,
-    args: [...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
+    args: [...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), PATH: `${BOX.node}:/usr/local/bin:/usr/bin:/bin`, HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
   }
 }
@@ -358,6 +358,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
     // a turn under way.
     let turn = null
     let turnActive = false
+    const laterSays = []
     const turnOn = () => {
       clearTimeout(turn)
       turn = setTimeout(() => (open.size ? null : end("Claude Code stopped answering")), limits.turnMs)
@@ -396,7 +397,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
       // Anything Claude Code made in the sign-in folder that the box did not hide is said, so the list can follow.
       if (state.folder && state.before) {
         try {
-          const added = fs.readdirSync(state.folder).filter((name) => !state.before.has(name) && name !== SIGN_IN_FILE && !LOCKS.has(name) && !SCRATCH.includes(name) && name !== ".claude.json")
+          const added = fs.readdirSync(state.folder).filter((name) => !state.before.has(name) && name !== SIGN_IN_FILE && !LOCKS.has(name) && !SCRATCH.includes(name) && !HIDDEN_FILES.includes(name) && name !== ".claude.json")
           if (added.length) note(`Claude Code made ${added.join(", ")} in ${state.folder}, which the Claude box did not hide`)
         } catch {}
       }
@@ -445,8 +446,14 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
         } catch (error) {
           fail(error.message)
         }
-        // A message starts a turn; one sent while a turn is under way joins it, and does not give it more time.
-        if (!turnActive) (turnActive = true), turnOn()
+        // A message starts a turn. One sent while a turn is under way waits for its result, and starts the next.
+        if (turnActive) {
+          if (laterSays.length >= 16) fail("too many messages waiting for Claude Code")
+          laterSays.push(content)
+          return
+        }
+        turnActive = true
+        turnOn()
         return state.child.say(content)
       }
       if (ask?.op === "answer") {
@@ -507,7 +514,12 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
               // Started is when it says it is (its init message); a turn goes on with what it says of it, and ends
               // with its result.
               if (kind === "system" && event.message.subtype === "init") heard = true
-              if (kind === "result") (turnActive = false), turnOff()
+              if (kind === "result") {
+                turnActive = false
+                turnOff()
+                const next = laterSays.shift()
+                if (next) (turnActive = true), turnOn(), state.child.say(next)
+              }
               else if (turnActive && (kind === "stream_event" || kind === "assistant")) turnOn()
               const out = event.message && typeof event.message === "object" ? messageOut(event.message, stream) : null
               for (const message of [out].flat()) if (message) send({ ev: "message", message })

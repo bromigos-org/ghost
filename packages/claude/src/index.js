@@ -44,8 +44,41 @@ const METHOD_WORDS = { api_key: "an API key", api_key_helper: "an API key helper
 export function claudeConfig(config = {}) {
   const own = config.claude
   if (own === undefined || own === null || own === false) return null
-  if (own === true) return { command: "claude", lead: false, accounts: [] }
-  return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [] }
+  if (own === true) return { command: "claude", lead: false, accounts: [], sandbox: null }
+  return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [], sandbox: typeof own.sandbox === "string" ? own.sandbox : null }
+}
+
+// What a Claude Code folder made for the sandbox must not hold: things of yours, a sign that it is one you use.
+const YOURS = ["CLAUDE.md", "settings.json", "settings.local.json", "agents", "commands", "skills", "hooks", "projects", "history.jsonl"]
+
+// Why `folder` can't be the sandbox's Claude sign-in (ghost.json "claude": { "sandbox": "~/.claude-sandbox" }), or
+// null. It must be a folder of its own, signed in to for the sandbox alone: not your usual one, not one of your plan
+// folders, and with nothing of yours in it. Only names are looked at, never what is in the sign-in.
+export function sandboxFolderWhy(folder, config = {}, env = process.env) {
+  const own = claudeConfig(config)
+  const at = accountFolder(folder, env)
+  if (at === accountFolder("~/.claude", env)) return `${folder} is your usual Claude Code folder; the sandbox takes one made for it alone`
+  if ((own?.accounts ?? []).some((one) => accountFolder(one, env) === at)) return `${folder} is one of your Claude plan folders; the sandbox takes one made for it alone`
+  let names
+  try {
+    if (!fs.statSync(at).isDirectory()) return `${folder} is not a folder`
+    names = fs.readdirSync(at)
+  } catch {
+    return `there is no folder ${folder}`
+  }
+  // Empty ones are the sandbox's own (where the Claude box hides such things): only something in them counts.
+  const holds = (name) => {
+    try {
+      const stat = fs.statSync(path.join(at, name))
+      return stat.isDirectory() ? fs.readdirSync(path.join(at, name)).length > 0 : stat.size > 0
+    } catch {
+      return false
+    }
+  }
+  const found = names.filter((name) => (YOURS.includes(name) || /^settings.*\.json$/.test(name)) && holds(name))
+  if (found.length) return `${folder} holds things of yours (${found.join(", ")}); the sandbox takes a folder made for it alone`
+  if (!names.includes(".credentials.json")) return `nothing is signed in in ${folder}: run CLAUDE_CONFIG_DIR=${folder} claude and sign in there (/login)`
+  return null
 }
 
 // An account's folder on disk, always absolute: "~/" is your home folder (HOME, else the system's idea of it).
@@ -85,12 +118,12 @@ export function withLead(config = {}) {
 
 // Problems with ghost.json's "claude" ([] when sound).
 export function validateClaude(own) {
-  const shape = '"claude" is true, false or { "command": "claude", "lead": false, "accounts": ["~/.claude-work"] }'
+  const shape = '"claude" is true, false or { "command": "claude", "lead": false, "accounts": ["~/.claude-work"], "sandbox": "~/.claude-sandbox" }'
   if (own === undefined || own === null || typeof own === "boolean") return []
   if (typeof own !== "object" || Array.isArray(own)) return [shape]
   const folder = (v) => typeof v === "string" && (v.startsWith("/") || v.startsWith("~/")) && v.length > 2
   const accounts = (v) => Array.isArray(v) && v.every(folder) && new Set(v).size === v.length
-  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean", accounts }
+  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean", accounts, sandbox: folder }
   return Object.entries(own).some(([key, value]) => !known[key]?.(value)) ? [shape] : []
 }
 

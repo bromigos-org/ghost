@@ -18,8 +18,8 @@ const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
 test("off until ghost.json connects it; a bad setting is refused", () => {
   assert.equal(claudeConfig({}), null)
   assert.equal(claudeConfig({ claude: false }), null)
-  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude", lead: false, accounts: [] })
-  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude", lead: false, accounts: [] })
+  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude", lead: false, accounts: [], sandbox: null })
+  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude", lead: false, accounts: [], sandbox: null })
   assert.deepEqual(claudeConfig({ claude: { accounts: ["~/.claude-work"] } }).accounts, ["~/.claude-work"])
   for (const good of [undefined, true, false, {}, { command: "claude" }, { accounts: [] }, { accounts: ["~/.claude-work", "/srv/claude-2"] }]) assert.deepEqual(validateClaude(good), [])
   for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: true }, { lead: 1 }, { accounts: "~/.c" }, { accounts: ["relative"] }, { accounts: ["~/.a", "~/.a"] }, { accounts: [""] }]) assert.equal(validateClaude(bad).length, 1)
@@ -331,4 +331,37 @@ socket.on("connect", () => {
   child.stop()
   const result = seen.find((event) => event.type === "message")?.message
   assert.equal(result?.result, Array.from({ length: 40 }, (_, i) => i).join(","))
+})
+
+test("the sandbox's Claude sign-in: a folder of its own, signed in, with nothing of yours in it; set and dropped with ghost setup", async (t) => {
+  const { sandboxFolderWhy } = await import("../src/index.js")
+  const { claudeSetup } = await import("../src/cli.js")
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-sign-in-"))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const at = (...parts) => path.join(home, ...parts)
+  for (const dir of [".claude", ".claude-work", ".claude-sandbox", "used", "empty"]) fs.mkdirSync(at(dir))
+  for (const dir of [".claude", ".claude-work", ".claude-sandbox", "used"]) fs.writeFileSync(at(dir, ".credentials.json"), "{}")
+  fs.writeFileSync(at("used", "CLAUDE.md"), "my notes")
+  fs.mkdirSync(at("used", "skills", "mine"), { recursive: true })
+  // The Claude box leaves empty ones where it hides such things: those are the sandbox's own.
+  fs.writeFileSync(at(".claude-sandbox", "settings.json"), "")
+  fs.mkdirSync(at(".claude-sandbox", "projects"))
+  const e = { HOME: home, PATH: process.env.PATH }
+  const config = { claude: { accounts: ["~/.claude-work"] } }
+  assert.match(sandboxFolderWhy("~/.claude", config, e), /your usual Claude Code folder/)
+  assert.match(sandboxFolderWhy(at(".claude-work"), config, e), /one of your Claude plan folders/)
+  assert.match(sandboxFolderWhy("~/used", config, e), /holds things of yours \(CLAUDE.md, skills\)/)
+  assert.match(sandboxFolderWhy("~/empty", config, e), /nothing is signed in/)
+  assert.match(sandboxFolderWhy("~/nowhere", config, e), /there is no folder/)
+  assert.equal(sandboxFolderWhy("~/.claude-sandbox", config, e), null)
+  let saved = { claude: { command: FAKE } }
+  const lines = []
+  const io = { readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: home }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`) }
+  assert.equal(await claudeSetup(["--claude", "--sandbox-account", "~/used"], io), 1)
+  assert.match(lines.at(-1), /^E ghost: not set: ~\/used holds things of yours/)
+  assert.equal(await claudeSetup(["--claude", "--sandbox-account", "~/.claude-sandbox"], io), 0)
+  assert.deepEqual(saved, { claude: { command: FAKE, sandbox: "~/.claude-sandbox" } })
+  assert.ok(lines.some((line) => /a second sign-in of your Claude account, for the sandbox alone: sign it out at claude.ai/.test(line)))
+  assert.equal(await claudeSetup(["--claude", "--no-sandbox-account"], io), 0)
+  assert.deepEqual(saved, { claude: { command: FAKE } })
 })

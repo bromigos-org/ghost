@@ -149,7 +149,7 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
-import { claudeConfig, claudeStatus, validateClaude, withLead } from "../packages/claude/src/index.js"
+import { accountFolder, claudeConfig, claudeStatus, sandboxFolderWhy, validateClaude, withLead } from "../packages/claude/src/index.js"
 import { accountsCommand } from "../packages/providers/src/cli.js"
 import { validateAccounts, withAccounts } from "../packages/providers/src/index.js"
 import { openHost } from "../adapters/opencode/lib/private.js"
@@ -173,6 +173,7 @@ import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
+import { checkBox } from "../packages/box/src/claude.js"
 import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
@@ -353,12 +354,17 @@ function byName(listed, routes) {
 
 // Your own Claude Code (ghost.json "claude", packages/claude), asked whether it is signed in: null when it is
 // not connected.
-const claudeNow = async (user = userConfig()) => (claudeConfig(user) ? claudeStatus(claudeConfig(user)) : null)
+// In the sandbox, Claude Code is outside it: the CC: rungs go to the relay (packages/box claude.js), which the part of
+// ghost outside started only after it checked the program and its sign-in for the sandbox.
+const claudeNow = async (user = userConfig()) => {
+  if (process.env.GHOST_SANDBOX) return user.sandbox?.claude ? { ready: true, file: "claude-box", relay: user.sandbox.claude, version: null, method: "claude.ai", why: null } : null
+  return claudeConfig(user) ? claudeStatus(claudeConfig(user)) : null
+}
 const enginesOf = (claude) => new Set(claude?.ready ? ["claude-code"] : [])
 // The sign-ins the CC: rungs take turns on: only those signed in now, your usual one (null) first.
 const claudeOptions = (claude) =>
   claude?.ready
-    ? { engines: ["claude-code"], claude: { file: claude.file, identity: claude.identity, node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.path) } : {}) } }
+    ? { engines: ["claude-code"], claude: { file: claude.file, identity: claude.identity, ...(claude.relay ? { relay: claude.relay } : {}), node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.path) } : {}) } }
     : {}
 
 // The instruction files and skill folders ghost adds (packages/context): OpenCode's `instructions` and
@@ -1011,7 +1017,23 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   const taken = namedServers().find((server) => server.name.startsWith("acct-"))
   if (taken) throw new Error(`--sandbox keeps the names that start with acct- for accounts, and a server of yours is called ${taken.name}`)
   const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }]), ...Object.entries(accountRoutes(keys)), ...Object.entries(planRoutes)])
-  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
+  // The CC: rungs: on the sign-in made for the sandbox alone, in a Claude box of their own, checked in one first.
+  const claude = async ({ conf, ghost }) => {
+    const own = claudeConfig(user)
+    if (!own) return null
+    if (!own.sandbox) {
+      console.error("ghost: the CC: rungs are left out of the sandbox: it needs a Claude sign-in of its own (CLAUDE_CONFIG_DIR=~/.claude-sandbox claude, then /login there, then ghost setup --claude --sandbox-account ~/.claude-sandbox)")
+      return null
+    }
+    const why = sandboxFolderWhy(own.sandbox, user)
+    if (why) throw new Error(why)
+    const status = await claudeStatus({ command: own.command, accounts: [own.sandbox] }, { box: checkBox({ conf, ghost }) })
+    const signed = status.accounts?.find((one) => one.folder && accountFolder(one.folder) === accountFolder(own.sandbox))
+    if (!status.file || !status.chain) throw new Error(status.why ?? "Claude Code could not be checked")
+    if (!signed?.ready) throw new Error(signed?.why ?? status.why ?? "the sandbox's sign-in does not work now")
+    return { file: status.file, identity: status.identity, chain: status.chain, folders: [signed.path] }
+  }
+  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary, claude })
 }
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).

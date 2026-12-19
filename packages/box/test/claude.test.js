@@ -348,9 +348,18 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
   const quick = { before: 1 << 20, line: 1 << 20, waiting: 64, waitingBytes: 4096, startMs: 5000, turnMs: 300, lifeMs: 60_000 }
   const socket = pc.at("relay")
   let slow = null
+  let answering = false
+  const heard = []
   const relay = await startClaudeRelay({ file: socket, claude: pc.claude, conf: pc.at("conf"), ghost: ROOT, hosts: [], limits: quick, makeChild: async ({ on }) => {
     setTimeout(() => on({ type: "message", message: { type: "system", subtype: "init", model: "claude-haiku-4-5" } }), 10)
-    return { say: () => (slow ? slow : Promise.resolve()), answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
+    // When `answering`, it answers its first message at once, and nothing after.
+    return { say: (content) => {
+      if (answering) {
+        heard.push(content)
+        if (heard.length === 1) setTimeout(() => on({ type: "message", message: { type: "result", subtype: "success", result: "one" } }), 20)
+      }
+      return slow ? slow : Promise.resolve()
+    }, answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
   } })
   t.after(() => relay.close())
   const raw = (lines, ms = 3000) => new Promise((resolve) => {
@@ -364,12 +373,15 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
   })
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
   assert.match(await raw([start, JSON.stringify({ op: "say", content: "hi" })]), /stopped answering/)
-  // More messages while the turn is under way don't give it more time.
-  const says = Array.from({ length: 5 }, () => JSON.stringify({ op: "say", content: "again" }))
+  // A second message while a turn is under way waits for its result and starts the next turn, which has its own
+  // deadline: a program that answers the first and then says nothing more is ended all the same.
+  answering = true
   const started = Date.now()
-  const many = await raw([start, says[0]])
-  assert.match(many, /stopped answering/)
-  assert.ok(Date.now() - started < 2000)
+  const two = await raw([start, JSON.stringify({ op: "say", content: "first" }), JSON.stringify({ op: "say", content: "second" })], 5000)
+  assert.match(two, /"result".*stopped answering/s)
+  assert.deepEqual(heard, ["first", "second"], "the second went to Claude Code only after the first's result")
+  assert.ok(Date.now() - started < 3000)
+  answering = false
   // Claude Code takes nothing more: the messages wait, and past the bytes allowed the session ends.
   slow = new Promise(() => {})
   const said = JSON.stringify({ op: "say", content: "x".repeat(1000) })

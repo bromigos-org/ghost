@@ -59,6 +59,8 @@ export function copyPlain(from, to, { limit = STORE_LIMIT, within = null } = {})
     if (handle !== null) fs.closeSync(handle)
   }
 }
+// Where the box's ghost finds the relay to its Claude boxes (packages/box claude.js): beside its way out.
+export const CLAUDE_RELAY = "/run/ghost-out/c"
 export const BOX = { home: "/home/ghost", ghost: "/opt/ghost", node: "/opt/node", host: "/opt/opencode", conf: "/run/ghost", way: "/run/ghost-out/s" }
 
 // `--read <folder>`: a folder let into the box read-only, at its own path. Never one that holds keys or sign-ins
@@ -205,7 +207,9 @@ export function plainer() {
 
 // Your ghost.json for the inside: the same models, chains and limits, with each server's address leading to the
 // sender and no key. What could carry a secret or lead outside (accounts, tickets, MCP servers, plugins) stays out.
-export function innerConfig(user, routes) {
+// claude: whether the CC: rungs run here, on a Claude box of their own (packages/box claude.js): the box's ghost.json
+// then keeps "claude" with its lead only (no program, folder or sign-in), and says the relay is there.
+export function innerConfig(user, routes, { claude = false } = {}) {
   const at = (name) => ({ url: `http://127.0.0.1:${PORT}/m/${name}`, key: "none" })
   const kept = Object.fromEntries(["models", "fallover", "delegation", "tasks", "guard", "jobs"].filter((name) => name in user).map((name) => [name, user[name]]))
   const servers = Object.keys(routes).filter((name) => name !== "gateway" && !name.startsWith("acct-"))
@@ -217,7 +221,9 @@ export function innerConfig(user, routes) {
     ...kept,
     ...(routes.gateway ? { gateway: at("gateway") } : {}),
     ...(servers.length ? { servers: Object.fromEntries(servers.map((name) => [name, at(name)])) } : {}),
-    ...(Object.keys(own).length ? { accounts: own, sandbox: { accounts: Object.fromEntries(Object.keys(own).map((id) => [id, at(`acct-${id}`).url])) } } : {}),
+    ...(Object.keys(own).length ? { accounts: own } : {}),
+    ...(claude ? { claude: user.claude?.lead === true ? { lead: true } : true } : {}),
+    ...(Object.keys(own).length || claude ? { sandbox: { ...(Object.keys(own).length ? { accounts: Object.fromEntries(Object.keys(own).map((id) => [id, at(`acct-${id}`).url])) } : {}), ...(claude ? { claude: CLAUDE_RELAY } : {}) } } : {}),
     mirror: false,
   }
 }
@@ -242,12 +248,14 @@ export function writeConf(conf, { name = "ghost", email = "ghost@localhost" } = 
 }
 
 // One session. `routes`: { <server>: { url, key, ca } }. -> its exit code.
-export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap" }) {
+// claude: for the CC: rungs, async ({ conf, ghost }) -> null or what startClaudeRelay takes (packages/box claude.js),
+// asked once the box's settings folder is made, so that the check of Claude Code runs in a Claude box like a session's.
+export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap", claude = null }) {
   const command = argv.find((arg) => !arg.startsWith("-"))
   const serving = command === "serve"
   const terminal = command !== "run" && !serving
   if (terminal && argv.some((arg) => !arg.startsWith("-") && !/^ses_/.test(arg))) throw new Error("--sandbox opens the folder you are in, or takes `run` or `serve`: ghost --sandbox, ghost --sandbox run \"...\", ghost --sandbox serve")
-  if (!Object.keys(routes).length) throw new Error("--sandbox reaches your models through a gateway or a server of yours (ghost setup), and none is connected. Plans and API keys signed in with `ghost setup accounts` don't work in the sandbox yet")
+  if (!Object.keys(routes).length) throw new Error("--sandbox reaches your models through a gateway or a server of yours (ghost setup), and none is connected. Plans and API keys connected with `ghost setup accounts` work in the sandbox too")
   const repository = repositoryOf(cwd)
   const name = path.basename(repository.root).replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "") || "work"
   const id = `${new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}-${crypto.randomBytes(2).toString("hex")}`
@@ -262,11 +270,13 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
   const inHome = path.join(home, ".local", "share", "ghost-shift")
   for (const dir of [home, conf, out, ctl]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const write = writeConf(conf, { name: repository.name || "ghost", email: repository.email || "ghost@localhost" })
-  write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes), null, 2)}\n`)
+  const cc = claude ? await claude({ conf, ghost }).catch((error) => (say(`ghost: the CC: rungs are left out of the sandbox: ${error.message}`), null)) : null
+  write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes, { claude: Boolean(cc) }), null, 2)}\n`)
   const runtime = env.XDG_RUNTIME_DIR && env.XDG_RUNTIME_DIR.length < 70 && exists(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   const way = fs.mkdtempSync(path.join(runtime, "ghost-b-"))
   const inner = `/work/${name}`
   let outside = null
+  let relay = null
   let keep = false
   try {
     const no = whyNot({ terminal, conf, bwrap })
@@ -288,6 +298,8 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
     if (repository.dirty) say("ghost: what you have not committed is not in the sandbox")
 
     outside = await startOutside({ file: path.join(way, "s"), routes, hosts, maxRequests })
+    // claude.js needs this file's box: it is loaded here, after both are.
+    if (cc) relay = await (await import("./claude.js")).startClaudeRelay({ file: path.join(way, "c"), claude: cc, conf, ghost, bwrap, note: (line) => say(`ghost: ${line}`) })
     const node = fs.realpathSync(process.execPath)
     const binds = [
       ["--bind", home, BOX.home],
@@ -397,6 +409,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
     return code
   } finally {
     outside?.close()
+    relay?.close()
     fs.rmSync(way, { recursive: true, force: true })
     if (keep) {
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 2 })
