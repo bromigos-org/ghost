@@ -364,6 +364,24 @@ test("the sandbox's Claude sign-in: a folder of its own, signed in, with nothing
   assert.match(sandboxFolderWhy("~/odd", config, e), /not a plain file of that folder alone/)
   fs.rmSync(at("second-name"))
   assert.equal(sandboxFolderWhy("~/odd", config, e), null)
+  // Something appearing later under names the box gives it empty is a sign of use: refused, as is a folder that
+  // can't be looked into. Claude Code's runtime folders may hold its own.
+  for (const [name, make] of [["projects", () => fs.writeFileSync(at("odd", "projects", "p.jsonl"), "x")], ["history.jsonl", () => fs.writeFileSync(at("odd", "history.jsonl"), "x")], ["sessions", () => fs.writeFileSync(at("odd", "sessions", "s"), "x")]]) {
+    fs.mkdirSync(at("odd", "projects"), { recursive: true })
+    fs.mkdirSync(at("odd", "sessions"), { recursive: true })
+    make()
+    assert.match(sandboxFolderWhy("~/odd", config, e), new RegExp(`not the sandbox's \\(${name.replace(".", "\\.")}\\)`), name)
+    fs.rmSync(at("odd", name), { recursive: true, force: true })
+  }
+  fs.mkdirSync(at("odd", "debug"))
+  fs.writeFileSync(at("odd", "debug", "log.txt"), "Claude Code's own")
+  assert.equal(sandboxFolderWhy("~/odd", config, e), null)
+  if (process.getuid?.() !== 0) {
+    fs.mkdirSync(at("odd", "todos"))
+    fs.chmodSync(at("odd", "todos"), 0)
+    assert.match(sandboxFolderWhy("~/odd", config, e), /not the sandbox's \(todos\)/)
+    fs.chmodSync(at("odd", "todos"), 0o700)
+  }
   assert.match(sandboxFolderWhy("~/empty", config, e), /nothing is signed in/)
   assert.match(sandboxFolderWhy("~/nowhere", config, e), /there is no folder/)
   assert.equal(sandboxFolderWhy("~/.claude-sandbox", config, e), null)

@@ -50,6 +50,9 @@ export function claudeConfig(config = {}) {
   return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [], sandbox: typeof own.sandbox === "string" ? own.sandbox : null }
 }
 
+// Claude Code's runtime folders: logs, caches, its own backups and plugin cache. The only ones of a sandbox folder that
+// may hold anything; the rest (sessions, projects, history, todos, your settings and tools) must be empty.
+const RUNTIME = ["debug", "telemetry", "statsig", "cache", "backups", "ide", "plugins"]
 // What a Claude Code folder made for the sandbox must not hold: things of yours, a sign that it is one you use.
 const YOURS = ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings.json", "agents", "commands", "skills", "hooks", "output-styles", "projects", "history.jsonl"]
 
@@ -81,9 +84,7 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
   const { signIn, locks, scratch, hidden } = SANDBOX_FOLDER
   const allowed = (name) => name === signIn || locks.includes(name) || scratch.includes(name) || hidden.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)
   // Each by what it must be: the sign-in's locks and Claude Code's settings file plain files of this folder alone; the
-  // box's hiding places for your files empty plain files (history.jsonl may have what signing in wrote); its other
-  // places folders (projects and Claude Code's runtime folders may have what it wrote as it ran; your settings,
-  // instructions and tools must be empty).
+  // box's hiding places for your files (history, settings, instructions) empty plain files; its other places folders.
   const plainAlone = (entry) => entry.isFile() && entry.nlink === 1
   const strange = []
   for (const name of names) {
@@ -97,13 +98,16 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
     let fine
     if (name === signIn) fine = true
     else if (locks.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)) fine = plainAlone(entry)
-    else if (hidden.includes(name)) fine = plainAlone(entry) && (entry.size === 0 || name === "history.jsonl")
+    else if (hidden.includes(name)) fine = plainAlone(entry) && entry.size === 0
     else if (scratch.includes(name)) {
-      let empty = false
+      // Claude Code's own runtime folders (logs, caches) may hold what it wrote; your settings, instructions, tools
+      // and sessions (YOURS, projects among them) only as the box leaves them, empty. A folder that can't be looked
+      // into is not accepted.
+      let inside = null
       try {
-        empty = entry.isDirectory() && fs.readdirSync(path.join(at, name)).length === 0
+        inside = entry.isDirectory() ? fs.readdirSync(path.join(at, name)) : null
       } catch {}
-      fine = entry.isDirectory() && (!YOURS.includes(name) || name === "projects" || empty)
+      fine = Array.isArray(inside) && (RUNTIME.includes(name) || inside.length === 0)
     } else fine = false
     if (!fine) strange.push(name)
   }

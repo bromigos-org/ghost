@@ -22,6 +22,17 @@ const log = (entry) => process.env.FAKE_CLAUDE_LOG && fs.appendFileSync(process.
 const say = (message) => process.stdout.write(`${JSON.stringify({ ...message, session_id: "fake", uuid: crypto.randomUUID() })}\n`)
 const flag = (name) => argv[argv.indexOf(name) + 1]
 
+// FAKE_CLAUDE_IN_BOX=1: it answers only as in a Claude box: home, work folder and sign-in folder where the box has
+// them, and for `auth status` a sign-in there; anywhere else it says nothing.
+const BOX_HOME = ["", "home", "ghost"].join("/")
+const inBox = () => process.env.HOME === BOX_HOME && process.cwd() === `${BOX_HOME}/work` && process.env.CLAUDE_CONFIG_DIR === "/run/claude-sign-in"
+if (process.env.FAKE_CLAUDE_IN_BOX === "1" && (argv[0] === "--version" || argv.includes("auth"))) {
+  if (!inBox()) process.exit(3)
+  if (argv.includes("auth") && !fs.existsSync("/run/claude-sign-in/.credentials.json")) {
+    console.log(JSON.stringify({ loggedIn: false, authMethod: "none", apiProvider: "firstParty" }))
+    process.exit(1)
+  }
+}
 if (argv[0] === "--version") {
   console.log(`${process.env.FAKE_CLAUDE_VERSION ?? "2.1.350"} (Claude Code)`)
   process.exit(0)

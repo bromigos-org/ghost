@@ -1035,7 +1035,7 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
       return `${stat.dev}:${stat.ino}`
     })()
     // Your other Claude folders (your usual one is kept out always): never part of the program's files in a box.
-    const kept = [["your Claude Code sign-ins", own.accounts.map((one) => accountFolder(one))]]
+    const kept = [["your Claude Code sign-ins", [...own.accounts.map((one) => accountFolder(one)), folder]]]
     const status = await claudeStatus({ command: own.command, accounts: [folder] }, { box: checkBox({ conf, ghost, extra: kept }), only: true })
     const signed = status.accounts?.find((one) => one.path === folder)
     if (!status.file || !status.chain) throw new Error(status.why ?? "Claude Code could not be checked")

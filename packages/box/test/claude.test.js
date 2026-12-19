@@ -109,8 +109,11 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${linkOut}' "$@"\n`, { mode: 0o755 })
   assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), linkOut])
   // A name that is not plain (with ".." or ".") is not bound; nor a program in one of your Claude plan folders.
-  fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${path.join(outside, ".", "claude")}' "$@"\n`, { mode: 0o755 })
-  assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at.includes("/./")))
+  // The spelling as the script has it, not tidied up: with "." and with "..".
+  for (const spelled of [`${outside}/./claude`, `${outside}/../${path.basename(outside)}/claude`, `${outside}//claude`]) {
+    fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${spelled}' "$@"\n`, { mode: 0o755 })
+    assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at === spelled), spelled)
+  }
   assert.throws(() => claudeProgram(path.join(install, "claude"), { home: path.join(dir, "home"), extra: [["your Claude Code sign-ins", [path.join(dir, "lib")]]] }), /keeps out/)
   // Never a folder that is your home, holds it, or holds keys: then the file alone.
   const inHome = path.join(dir, "home", "claude", "bin")
@@ -444,8 +447,9 @@ test("in the sandbox, Claude Code is asked its version and its sign-in in a Clau
   const { claudeStatus } = await import("../../claude/src/index.js")
   const { checkBox } = await import("../src/claude.js")
   const pc = computer(t, fakeProgram())
-  // The fake says it is signed out in any folder but the sandbox's own, which is /run/claude-sign-in in the box.
-  fs.writeFileSync(pc.claude.file, fakeProgram({ FAKE_CLAUDE_SIGNED_OUT: "default" }), { mode: 0o755 })
+  // The fake answers its version and its sign-in only as in a Claude box (its home, work and sign-in folders there,
+  // the sign-in in that folder): asked on the computer, it would say nothing, and the status would not be ready.
+  fs.writeFileSync(pc.claude.file, fakeProgram({ FAKE_CLAUDE_IN_BOX: "1" }), { mode: 0o755 })
   const status = await claudeStatus({ command: pc.claude.file, accounts: [pc.at("sign-in")] }, { env: { PATH: process.env.PATH, HOME: pc.at("home") }, box: checkBox({ conf: pc.at("conf"), ghost: ROOT }), only: true })
   assert.equal(status.ready, true, status.why)
   assert.equal(status.accounts.length, 1, "the sandbox's sign-in alone, not your usual one")

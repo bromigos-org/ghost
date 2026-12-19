@@ -57,8 +57,9 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
     if (why) return error(`ghost: not set: ${why}.`), 1
   }
   const status = await claudeStatus({ ...now, accounts }, { env })
-  // Dropping one, or the sandbox's, needs no sign-in to be working; anything else does.
-  if (!status.ready && !(drop && !add) && !(sandbox === null && !add)) return error(`ghost: not connected: ${status.why}.`), 1
+  // Dropping one needs no sign-in to be working, and setting or dropping the sandbox's needs only its own (below);
+  // anything else does.
+  if (!status.ready && !(drop && !add) && !(sandbox !== undefined && !add)) return error(`ghost: not connected: ${status.why}.`), 1
   // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
   const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
   if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
