@@ -114,7 +114,7 @@ check(!dropped.ready && /opens what a message names/.test(dropped.why ?? ""), "a
 // As ghost runs it.
 async function asGhost(content) {
   const events = []
-  const child = await createClaudeChild({ file: CLAUDE, model: "haiku-4.5", system: "You help.", tools: [{ name: "write", description: "Write a file.", inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } }], cwd: at("work"), env, on: (event) => {
+  const child = await createClaudeChild({ file: program, identity: own.identity, model: "haiku-4.5", system: "You help.", tools: [{ name: "write", description: "Write a file.", inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } }], cwd: at("work"), env, on: (event) => {
     events.push(event)
     if (event.type === "call") child.answer(event.id, [{ type: "text", text: "written" }])
   } })

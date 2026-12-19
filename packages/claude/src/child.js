@@ -164,12 +164,13 @@ export function programIdentity(file) {
   }
 }
 
-// identity: the program as claudeStatus checked it (programIdentity); when given, a program that is no longer that
-// file (updated, replaced, relinked) is not started.
+// identity: the program as claudeStatus checked it (programIdentity), required: a program that was not checked, or
+// is no longer that file (updated, replaced, relinked), is not started.
 export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
-  if (identity !== null && programIdentity(file) !== identity) throw Object.assign(new Error("Claude Code changed since ghost checked it: start the session again, and ghost checks it again"), { code: "program_changed" })
   const model = claudeModel(asked)
   if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
+  if (typeof identity !== "string") throw Object.assign(new Error("ghost starts only a Claude Code it has checked (ghost doctor --models checks it)"), { code: "program_unchecked" })
+  if (programIdentity(file) !== identity) throw Object.assign(new Error("Claude Code changed since ghost checked it: start the session again, and ghost checks it again"), { code: "program_changed" })
   const base = env.XDG_RUNTIME_DIR && fs.existsSync(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   sweep(base)
   const dir = fs.mkdtempSync(path.join(base, `ghost-cc-${process.pid}-`))

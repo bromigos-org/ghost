@@ -58,6 +58,7 @@ import { codexFixture, GH_TOKEN, OPENAI_KEY, sessionHome } from "../packages/tra
 import { mirrorSessionId } from "../packages/transfer/src/index.js"
 import { readEvents } from "../packages/session/src/index.js"
 import { claudeProvider } from "../packages/claude/src/opencode.js"
+import { programIdentity } from "../packages/claude/src/child.js"
 import { CACHE, HARNESS, installHost } from "./host.mjs"
 
 // The fake gateway serves Ollama-style ids ("chatgpt-main:latest"), and the plugin's `models` map says
@@ -180,7 +181,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
           company: "contract",
           mirror: { intervalMs: 2000 },
           engines: ["claude-code"],
-          claude: { file: FAKE_CLAUDE, node: process.execPath },
+          claude: { file: FAKE_CLAUDE, identity: programIdentity(FAKE_CLAUDE), node: process.execPath },
           servers: { gateway: { provider: "lab", url: model.url, keyEnv: "GHOST_GATEWAY_KEY" }, desk: { provider: "ghost-desk", url: desk.server.url, keyEnv: "GHOST_SERVER_DESK_KEY" } },
         },
       },

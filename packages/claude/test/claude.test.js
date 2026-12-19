@@ -124,8 +124,8 @@ test("ghost ending before the program has takes the program's folder with it", (
   // stop() only asks: this process is gone before the program's end could be seen.
   const ends = `
     import fs from "node:fs"
-    import { createClaudeChild } from ${JSON.stringify(child)}
-    const program = await createClaudeChild({ file: ${JSON.stringify(FAKE)}, model: "opus-5.5", system: "s", tools: [], env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: ${JSON.stringify(base)} }, on: () => {} })
+    import { createClaudeChild, programIdentity } from ${JSON.stringify(child)}
+    const program = await createClaudeChild({ file: ${JSON.stringify(FAKE)}, identity: programIdentity(${JSON.stringify(FAKE)}), model: "opus-5.5", system: "s", tools: [], env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: ${JSON.stringify(base)} }, on: () => {} })
     console.log(fs.readdirSync(${JSON.stringify(base)}).length)
     program.stop()
     process.exit(0)`
@@ -287,6 +287,7 @@ test("Claude Code is used only when it keeps a message to text: checked once per
   const status = await claudeStatus({ command: ready }, { env: env() })
   assert.equal(status.ready, true, status.why)
   assert.equal(typeof status.identity, "string")
+  await assert.rejects(createClaudeChild({ file: status.file, model: "haiku-4.5", system: "s", tools: [], env: env(), on: () => {} }), /only a Claude Code it has checked/, "not without the check's identity")
   fs.appendFileSync(ready, "# updated\n")
   await assert.rejects(createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env: env(), on: () => {} }), /changed since ghost checked it/)
   // A check that doesn't end in time is not known: not used, and tried again.
