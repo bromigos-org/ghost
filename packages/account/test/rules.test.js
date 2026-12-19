@@ -263,3 +263,26 @@ test("a version listed twice, a table of blank cells, and a read that another re
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a heading broken over lines is still only a heading; an answer for another page is refused; a writer's lock is respected", async () => {
+  const heading = { page_id: id(15), name: "company-rules-heading", declaration: { title: "H", widgets: [{ kind: "html", options: { html: "<h2>Security<br/>Policy</h2>" } }] } }
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([PAGES[1], heading]).fetchImpl }), /company-rules-heading has no words/)
+  const other = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(99), made_by: { kind: "person" } }, version: 1, declaration: PAGES[1].declaration, versions: [{ version: 1, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: other }), /another page than company-rules-security/)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-rules-"))
+  try {
+    const file = rulesFile(dir, "acme", STORE)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(`${file}.lock`, "")
+    assert.equal((await refreshRules({ store: STORE, token: "tok", company: "acme", file, fetchImpl: fakeStore(PAGES).fetchImpl })).why, "another read is writing it")
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(`${file}.lock`, old, old)
+    assert.equal((await refreshRules({ store: STORE, token: "tok", company: "acme", file, fetchImpl: fakeStore(PAGES).fetchImpl })).state, "fresh", "a crashed writer's lock is taken over")
+    assert.equal(fs.existsSync(`${file}.lock`), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

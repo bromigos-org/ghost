@@ -100,7 +100,8 @@ export function hasWords(declaration = {}) {
   return (Array.isArray(declaration.widgets) ? declaration.widgets : []).some((widget) => {
     const options = widget?.options ?? {}
     if (widget?.kind === "note") return words(options.text)
-    if (widget?.kind === "html") return words(htmlText(options.html).split("\n").filter((line) => !line.startsWith("### ")).join("\n"))
+    // The HTML without its headings, whole (a <br> inside a heading is still the heading).
+    if (widget?.kind === "html") return words(htmlText(String(options.html ?? "").slice(0, MAX_HTML).replace(/<h([1-6])(?:\s[^<>]*)?>[\s\S]*?<\/h\1\s*>/gi, "")))
     if (widget?.kind === "table") return (Array.isArray(options.rows) ? options.rows : []).some((row) => (Array.isArray(row) ? row : [row]).some(words))
     if (widget?.kind === "checklist") return (Array.isArray(options.items) ? options.items : []).some((item) => words(item?.text ?? item?.title))
     return false
@@ -151,6 +152,8 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   const read = async (page) => {
     if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) throw new Error(`the rules page ${page.name} has no id ghost can read`)
     const data = await storeCall({ store, token, path: `/v1/t/${company}/pages/${page.page_id}`, fetchImpl })
+    // The page asked for, and no other.
+    if ((data.page?.page_id ?? null) !== page.page_id) throw new Error(`the store answered for another page than ${page.name}`)
     if (!byPeople(data)) throw new Error(`the rules page ${page.name} is not one a person made and last changed`)
     let words = ""
     try {
@@ -221,16 +224,37 @@ export async function refreshRules({ store, token, company, file, maxAgeMs = RUL
     return { file, state: "stale", why: error instanceof DossierError ? error.message : String(error?.message ?? error) }
   }
   if (now() > deadline) return { file, state: "stale", why: "the answer came too late" }
-  if (mtimeOf() !== before) return { file, state: "kept", why: "another read wrote it meanwhile" }
-  if (!text) {
-    mark()
-    fs.rmSync(file, { force: true })
-    return { file, state: "none" }
-  }
+  // Written under a lock (`<file>.lock`; one older than 10 s is a crashed writer's), and only if no other read
+  // wrote the file since this one began, so an older answer never replaces a newer one.
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temp = `${file}.${process.pid}.tmp`
-  fs.writeFileSync(temp, text, { mode: 0o600 })
-  fs.renameSync(temp, file)
-  fs.rmSync(tried, { force: true })
-  return { file, state: "fresh" }
+  const lock = `${file}.lock`
+  let fd = null
+  for (let i = 0; i < 2 && fd === null; i++) {
+    try {
+      fd = fs.openSync(lock, "wx", 0o600)
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) fs.rmSync(lock, { force: true })
+        else break
+      } catch {}
+    }
+  }
+  if (fd === null) return { file, state: "kept", why: "another read is writing it" }
+  try {
+    if (mtimeOf() !== before) return { file, state: "kept", why: "another read wrote it meanwhile" }
+    if (!text) {
+      mark()
+      fs.rmSync(file, { force: true })
+      return { file, state: "none" }
+    }
+    const temp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(temp, text, { mode: 0o600 })
+    fs.renameSync(temp, file)
+    fs.rmSync(tried, { force: true })
+    return { file, state: "fresh" }
+  } finally {
+    fs.closeSync(fd)
+    fs.rmSync(lock, { force: true })
+  }
 }
