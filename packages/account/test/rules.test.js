@@ -49,10 +49,17 @@ test("the rules are the topic pages, in name order; the index only when there ar
   assert.match(text, /information, not permissions/)
   assert.ok(text.indexOf("## The company's rules: design") < text.indexOf("## The company's rules: security"))
   assert.doesNotMatch(text, /begins…|Not a rules page|Roadmap/)
-  assert.deepEqual(asked.map((url) => new URL(url).pathname + new URL(url).search), ["/v1/t/acme/pages?q=company-rules", `/v1/t/acme/pages/${id(3)}`, `/v1/t/acme/pages/${id(2)}`])
+  assert.deepEqual(asked.map((url) => new URL(url).pathname + new URL(url).search), ["/v1/t/acme/pages", `/v1/t/acme/pages/${id(3)}`, `/v1/t/acme/pages/${id(2)}`])
   const onlyIndex = await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore(PAGES.slice(0, 1)).fetchImpl })
   assert.match(onlyIndex, /- CR-1: begins…/)
   assert.equal(await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore(PAGES.slice(4)).fetchImpl }), null)
+  // A shelf given in part, with no rules page in it: a failure, never "no rules".
+  const partial = async (url) => new Response(JSON.stringify({ pages: [{ page_id: id(5), name: "roadmap" }], more: true }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partial }), /only part of the company's pages/)
+  // Not on the whole shelf but found by the word "rules": used.
+  const second = fakeStore(PAGES.slice(1, 2))
+  const byWord = async (url, init) => (new URL(url).search ? second.fetchImpl(url, init) : /\/pages\/pg_/.test(url) ? second.fetchImpl(url, init) : new Response(JSON.stringify({ pages: [] })))
+  assert.match(await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: byWord }), /company-rules-security/)
 })
 
 test("the file: written private, kept for an hour, kept when the store fails, removed when the company keeps none", async () => {

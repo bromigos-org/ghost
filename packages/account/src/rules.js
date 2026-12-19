@@ -99,10 +99,20 @@ export function pageText(declaration = {}) {
 }
 
 // The company's rules as one Markdown text, or null when it keeps none: its topic pages, by name, else its index.
+// The shelf is searched by words, not by name: the whole shelf is asked for, and then the word "rules". Only a
+// complete answer that has no rules page means the company keeps none; a partial one is a failure.
 export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
-  const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages?q=${RULES_PAGE}`, fetchImpl })
-  if (!Array.isArray(listed?.pages)) throw new Error("the store's list of pages was not one ghost can read")
-  const pages = listed.pages.filter((page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`))
+  const isRules = (page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`)
+  let pages = []
+  let complete = true
+  for (const q of ["", "?q=rules"]) {
+    const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
+    if (!Array.isArray(listed?.pages)) throw new Error("the store's list of pages was not one ghost can read")
+    if (listed.more || listed.next || listed.cursor || listed.next_cursor) complete = false
+    pages = listed.pages.filter(isRules)
+    if (pages.length) break
+  }
+  if (!pages.length && !complete) throw new Error("the store listed only part of the company's pages, with no rules page in it")
   if (!pages.length) return null
   // One page's words, when a person made and last changed it; null otherwise.
   const read = async (page) => {

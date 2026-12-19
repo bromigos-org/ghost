@@ -980,8 +980,9 @@ async function runHost(all, { session = true } = {}) {
   const sessionFolder = project.folder ?? process.cwd()
   if (session) {
     await companyRulesNow(sessionFolder)
-    // A ghost that keeps running (the TUI, `ghost serve`) reads them again each hour; its sessions read the file.
-    setInterval(() => void companyRulesNow(sessionFolder), 60 * 60_000).unref()
+    // A ghost that keeps running (the TUI, `ghost serve`) looks every 15 minutes and reads them again once the copy
+    // is an hour old; its sessions read the file. A ghost.json that can't be read meanwhile changes nothing.
+    setInterval(() => void companyRulesNow(sessionFolder).catch(() => null), 15 * 60_000).unref()
   }
   const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
