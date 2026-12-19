@@ -279,9 +279,21 @@ runs commands:
   once more. For one notice, a command that ends when the condition holds:
   `until gh pr checks 47 --required | grep -qv pending; do sleep 120; done; gh pr checks 47`. For an event
   stream, one that prints a filtered line per event and ends when done. `list` and `stop` manage them. A
-  monitor runs for 30 minutes unless `timeoutMinutes` says otherwise (at most a day), and one that wakes its
-  session more than 20 times a minute is stopped. It lives as long as the ghost that started it (the TUI or
-  `ghost serve`); `ghost run` does not wait for a monitor, so use a background shell there.
+  monitor runs for 30 minutes unless `timeoutMinutes` says otherwise (at most a week, 10080), and one that wakes
+  its session more than 20 times a minute is stopped. `ghost run` does not wait for a monitor, so use a
+  background shell there.
+- **Monitors outlast a restart.** Each running monitor is written down in
+  `$XDG_STATE_HOME/ghost-shift/monitors.json` (readable by you only). When ghost closes (the TUI, `ghost serve`,
+  an update or a crash), its monitors stop but stay written down, and the next ghost that holds the control
+  socket starts each again, with the same id, for the time it had left: a `monitor.resumed` event, no message to
+  the session. It checks within a minute, also when it takes the socket over from another ghost later. Only a
+  monitor whose command its session's rules allowed outright, and still do, is started again; one you said yes to
+  (ASK mode) never is. Not started again, with the session told once instead: one whose time ran out while no
+  ghost ran, and one that would need a yes. One whose session is gone is dropped. A monitor another running ghost
+  holds is left to it. A command still running from a ghost that crashed is ended first, so it never runs twice:
+  every process whose environment names the monitor (Linux; a command that clears its own environment, such as
+  `env -i ...`, can't be found). The session's row on the control socket lists its monitors (`monitors`:
+  running, or waiting for the next ghost).
 
 Either is a shell command of the session: its rules decide it. A job whose shell only searches (the Lead,
 by default) has neither; a hard deny (`git push`, `gh pr merge`, …) is refused; in ASK mode the person is

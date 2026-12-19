@@ -67,9 +67,10 @@ export const EVENT_TYPES = [
   // that moved to the background at its time-out), and ghost's monitors (adapters/opencode/lib/monitor.js).
   "shell.started", // { shell, command, background }
   "shell.ended", // { shell, command, status, exit_code }
-  "monitor.started", // { monitor, command, description, timeout_minutes }
+  "monitor.started", // { monitor, command, description, timeout_minutes, until }
   "monitor.event", // { monitor, lines }: what it printed; the session was woken with it
-  "monitor.ended", // { monitor, reason: exited | failed | stopped | timed_out | too_many_events | closed, exit_code, events }
+  "monitor.ended", // { monitor, reason: exited | failed | stopped | timed_out | too_many_events | closed, exit_code, events, resumes? }
+  "monitor.resumed", // { monitor, description, until, remaining_minutes }: a monitor a closed ghost left, started again by the next
   // A Claude Code or Codex session ghost mirrors (packages/transfer/src/mirror.js) has a stream of its own:
   // session.started carries `mirror: { from, ref, company, updated, turns, subagents }`, then these.
   "mirror.updated", // { from, updated, turns, subagents, added, rewritten?, company?, behind?: { session, added, note } }: more work happened there

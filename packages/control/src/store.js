@@ -10,10 +10,12 @@ import { foldTasks } from "../../tasks/src/index.js"
 // Fold a session's events into its row for `sessions.list`. A Claude Code or Codex session ghost mirrors has
 // `mirror`: { from, ref, company, updated, turns, subagents, forks: [{ session, turns }], behind }. A session
 // whose goal has a shared task list has `tasks`: [{ id, title, state, holder: { session, job } | null, until }].
+// A session with monitors running or waiting to start again has `monitors`: [{ monitor, description, state, until }].
 export function foldSession(events) {
   const row = { session: events[0]?.session ?? null, state: "idle", last_seq: 0, updated: null, pending: { permissions: [], questions: [] } }
   const permissions = new Map()
   const questions = new Map()
+  const monitors = new Map()
   for (const event of events) {
     row.last_seq = event.seq
     row.updated = event.at
@@ -30,6 +32,12 @@ export function foldSession(events) {
     else if (event.type === "permission.answered") permissions.delete(data.request_id)
     else if (event.type === "question.asked") questions.set(data.request_id, { request_id: data.request_id, title: data.title })
     else if (event.type === "question.answered") questions.delete(data.request_id)
+    else if (event.type === "monitor.started" || event.type === "monitor.resumed") monitors.set(data.monitor, { monitor: data.monitor, description: data.description ?? null, state: "running", until: data.until ?? null })
+    else if (event.type === "monitor.ended") {
+      // Closed with its ghost but written down, it waits for the next ghost to start it again.
+      if (data.resumes && monitors.has(data.monitor)) monitors.set(data.monitor, { ...monitors.get(data.monitor), state: "waiting" })
+      else monitors.delete(data.monitor)
+    }
     else if (event.type === "handoff.made") {
       row.handed_off = data.to ?? true
       if (data.handoff) row.handoff = { id: data.handoff, to: data.to ?? null, company: data.company ?? null, bundle: data.bundle ?? null, ref: null, url: null }
@@ -39,6 +47,8 @@ export function foldSession(events) {
   if (row.mirror?.updated) row.updated = row.mirror.updated
   // The goal's shared task list: who holds what (packages/tasks). Only on a session that has one.
   if (events.some((event) => String(event.type).startsWith("task."))) row.tasks = foldTasks(events)
+  // Its monitors still running, or waiting for the next ghost to start them again (adapters/opencode/lib/monitor.js).
+  if (monitors.size) row.monitors = [...monitors.values()]
   row.pending.permissions = [...permissions.values()]
   row.pending.questions = [...questions.values()]
   return row
