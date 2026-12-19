@@ -69,9 +69,9 @@ export function htmlText(html) {
     .slice(0, MAX_HTML)
     .replace(/<script[\s\S]*?(<\/script>|$)/gi, "")
     .replace(/<style[\s\S]*?(<\/style>|$)/gi, "")
-    .replace(/<\s*h[1-6][^<>]*>/gi, "\n\n### ")
-    .replace(/<\s*li[^<>]*>/gi, "\n- ")
-    .replace(/<\s*(br|\/p|\/div|\/h[1-6]|\/ul|\/ol|\/tr)[^<>]*>/gi, "\n")
+    .replace(/<h[1-6](?:\s[^<>]*)?>/gi, "\n\n### ")
+    .replace(/<li(?:\s[^<>]*)?>/gi, "\n- ")
+    .replace(/<(?:br|\/p|\/div|\/h[1-6]|\/ul|\/ol|\/tr)(?:\s[^<>]*)?\/?>/gi, "\n")
     // A tag starts with its name ("x < 5 and y > 2" is words, not a tag); [^<>] stops at the next "<", so a page
     // of unclosed tags is read once, not once per "<".
     .replace(/<\/?[a-zA-Z!][^<>]*>/g, "")
@@ -109,7 +109,7 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   let pages = null
   for (const q of ["", "?q=rules"]) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
-    if (!Array.isArray(listed?.pages) || listed.pages.some((page) => !page || typeof page !== "object")) throw new Error("the store's list of pages was not one ghost can read")
+    if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
     if (listed.more || listed.next || listed.cursor || listed.next_cursor) continue
     pages = listed.pages.filter(isRules)
     if (pages.length) break
@@ -121,8 +121,10 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
     if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) return null
     const data = await storeCall({ store, token, path: `/v1/t/${company}/pages/${page.page_id}`, fetchImpl })
     if (!byPeople(data)) return null
-    const declaration = data.declaration ?? {}
-    return { name: page.name, text: `## ${declaration.title ?? page.title ?? page.name}\n\n${pageText(declaration)}` }
+    // A page with no words ghost can read is not a page of rules.
+    const words = data.declaration && typeof data.declaration === "object" ? pageText(data.declaration) : ""
+    if (!words.trim()) return null
+    return { name: page.name, text: `## ${data.declaration.title ?? page.title ?? page.name}\n\n${words}` }
   }
   const topics = pages.filter((page) => page.name !== RULES_PAGE).sort((a, b) => a.name.localeCompare(b.name))
   let found = []

@@ -172,3 +172,13 @@ test("a served version not given, a list with a broken entry, and words that loo
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: broken }), /not one ghost can read/)
   assert.equal(htmlText("<p>keep x < 5 and y > 2</p>"), "keep x < 5 and y > 2")
 })
+
+test("an entry with no name or id, a page with no words, and words like x < limit and y > 2", async () => {
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: async () => new Response(JSON.stringify({ pages: [{}] })) }), /not one ghost can read/)
+  const empty = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, version: 1, versions: [{ version: 1, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: empty }), /not ones a person made/, "a page with no declaration keeps the copy")
+  assert.equal(htmlText("<p>x < limit and y > 2; a < li and b > c; <li class=\"r\">one</li><br/>two</p>"), "x < limit and y > 2; a < li and b > c;\n- one\ntwo")
+})
