@@ -222,26 +222,48 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
   assert.match(lines.join("\n"), /None of your Claude sign-ins works now/)
 })
 
-test("text ghost sends to Claude Code names no file and runs no command, and what comes back is as the model wrote it", async () => {
-  const { plainMentions, plainMention, plainBack, plainBackDeep } = await import("../src/child.js")
+test("a message to Claude Code: text and pictures only, and a leading / reaches the model as text", async () => {
+  const { userContent, asText } = await import("../src/child.js")
   const Z = "\u200b"
-  assert.equal(plainMention("see @~/.ssh/id_ed25519 and x@/etc/passwd, (@a) @\"b c\""), `see @${Z}~/.ssh/id_ed25519 and x@${Z}/etc/passwd, (@${Z}a) @${Z}"b c"`)
-  assert.equal(plainMention("@start\n@next line"), `@${Z}start\n@${Z}next line`)
-  assert.equal(plainMention("an @ alone, and @"), "an @ alone, and @", "an @ before a space or the end names nothing")
-  assert.equal(plainMention(`@${Z}already`), `@${Z}already`, "not twice")
-  assert.equal(plainMention("/config set model x"), `${Z}/config set model x`)
-  assert.equal(plainMention("  /add-dir /"), `  ${Z}/add-dir /`)
-  assert.equal(plainMention("a/b and /c"), "a/b and /c", "only a / that starts the message")
-  assert.deepEqual(plainMentions([{ type: "text", text: "@x" }, { type: "image", source: { data: "@x" } }, { type: "tool_result", content: "@x" }]), [{ type: "text", text: `@${Z}x` }, { type: "image", source: { data: "@x" } }, { type: "tool_result", content: "@x" }])
-  for (const text of ["@property\ndef x(): pass", "/usr/bin @ten @@twice", "@Override public void run()", "  /x @y"]) assert.equal(plainBack(plainMention(text)), text, text)
-  assert.deepEqual(plainBackDeep({ path: "a.py", edits: [{ new: `@${Z}property` }], n: 1 }), { path: "a.py", edits: [{ new: "@property" }], n: 1 })
+  assert.equal(asText("/config set model x"), `${Z}/config set model x`)
+  assert.equal(asText("  /add-dir /"), `  ${Z}/add-dir /`)
+  assert.equal(asText("a/b and /c, @property and me@here"), "a/b and /c, @property and me@here", "everything else as it is")
+  const picture = { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }
+  assert.deepEqual(userContent([{ type: "text", text: "/x" }, picture, { type: "text", text: "/y" }]), [{ type: "text", text: `${Z}/x` }, picture, { type: "text", text: "/y" }])
+  for (const block of [{ type: "image", source: { type: "url", url: "file:///etc/passwd" } }, { type: "document", source: {} }, { type: "tool_result", content: "x" }, "text", null]) assert.throws(() => userContent([block]), /text and pictures only/)
+  assert.throws(() => userContent({ type: "text" }), /text or a list/)
 })
 
-test("every message to Claude Code goes through the one gate", () => {
+test("every message to Claude Code goes through the one gate, and the program is told to open nothing a message names", () => {
   const source = fs.readFileSync(new URL("../src/child.js", import.meta.url), "utf8")
-  const writes = source.match(/stdin\.write\(/g) ?? []
-  assert.equal(writes.length, 1, "one place writes to Claude Code's input")
-  assert.match(source, /say: \(content\) => child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: plainMentions\(content\) \}/)
+  assert.equal((source.match(/stdin\.write\(/g) ?? []).length, 1, "one place writes to Claude Code's input")
+  assert.match(source, /say: \(content\) => child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
   assert.match(source, /CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"/)
-  for (const other of ["../src/bridge.mjs", "../src/index.js", "../src/cli.js", "../src/opencode.js", "../../../adapters/opencode/lib/claude.js"]) assert.doesNotMatch(fs.readFileSync(new URL(other, import.meta.url), "utf8"), /stdin\.write\(|stdin\.end\(\S/, other)
+  assert.match(source, /env: \{ \.\.\.env, \.\.\.CHILD_ENV \}/, "and nothing the caller passes can turn that off")
+  for (const other of ["../src/bridge.mjs", "../src/index.js", "../src/cli.js", "../src/opencode.js", "../../../adapters/opencode/lib/claude.js"]) assert.doesNotMatch(fs.readFileSync(new URL(other, import.meta.url), "utf8").replace(/child\.stdin\.end\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: `\$\{asked\}/, ""), /stdin\.write\(|stdin\.end\(\S/, other)
+})
+
+test("Claude Code is used only when it keeps a message to text: checked once per program and version, with no sign-in", async (t) => {
+  const { textOnly } = await import("../src/index.js")
+  // The check gives the program a home and settings of its own, so each variant of the stand-in is its own program.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-variants-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const variant = (name, vars) => {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${vars} exec "${process.execPath}" "${FAKE}" "$@"\n`, { mode: 0o755 })
+    return file
+  }
+  const ok = await claudeStatus({ command: FAKE }, { env: env() })
+  assert.equal(ok.ready, true, ok.why)
+  const opens = await claudeStatus({ command: variant("opens", "FAKE_CLAUDE_EXPANDS=1") }, { env: env() })
+  assert.equal(opens.ready, false)
+  assert.match(opens.why, /opens files a message names with @/)
+  const silent = await claudeStatus({ command: variant("silent", "FAKE_CLAUDE_ASKS_NOTHING=1") }, { env: env() })
+  assert.equal(silent.ready, false)
+  assert.match(silent.why, /could not check/)
+  const later = variant("later", "")
+  fs.writeFileSync(later, `#!/bin/sh\n[ -e "${path.join(dir, "fixed")}" ] || export FAKE_CLAUDE_ASKS_NOTHING=1\nexec "${process.execPath}" "${FAKE}" "$@"\n`)
+  assert.equal((await textOnly(later, "2.1.350", { env: env() })).ok, false)
+  fs.writeFileSync(path.join(dir, "fixed"), "")
+  assert.equal((await textOnly(later, "2.1.350", { env: env() })).ok, true, "a check that could not tell is tried again")
 })

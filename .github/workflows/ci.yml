@@ -137,7 +137,7 @@ jobs:
         run: |
           npm install -g --ignore-scripts=false @anthropic-ai/claude-code >/dev/null
           claude --version
-          node contract/claude-text.mjs
+          node contract/claude-text.mjs --require
       - name: ghost --sandbox, inside and outside
         id: sandbox
         continue-on-error: ${{ matrix.channel == 'dev' }}

@@ -35,7 +35,7 @@ const STDERR_MAX = 4000
 // or hooks. Its own `auth status` is asked the same way, so it answers for the sign-in the child will use.
 export const NO_SETTINGS = ["--setting-sources", ""]
 
-const CHILD_ENV = {
+export const CHILD_ENV = {
   // The host runs long work in the background itself (its shell tool, ghost's monitor).
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
   CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
@@ -48,29 +48,25 @@ const CHILD_ENV = {
   // Memory and instructions are the host's.
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   // No attachments: a user message that names a file or folder with "@" is sent as it is, and Claude Code reads
-  // nothing for it (plainMentions below is the fallback, for a version where this has no effect).
+  // nothing for it. claudeStatus checks that the program honours this (textOnly in index.js).
   CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
 }
 
-// Claude Code reads the file or folder a user message names with "@" (`@~/notes.md`) and adds it to the message
-// itself, past every permission rule of the host's, and takes a message that starts with "/" for a command. Text
-// ghost sends comes from the session (and from files its tools read), so in each user message every "@" before a
-// character gets a zero-width space after it, wherever it stands, and a "/" at the start gets one before it: the
-// model reads the same words, and Claude Code opens and runs nothing. What comes back (its text, its tool calls) has
-// those spaces taken out again (plainBack), so code the model writes keeps its "@".
+// What a user message to Claude Code may carry: text, and pictures as data. Its text reaches the model as it is: with
+// CLAUDE_CODE_DISABLE_ATTACHMENTS Claude Code opens nothing a message names with "@", and claudeStatus (index.js)
+// checks that the installed program honours it before ghost uses it (textOnly). A message that starts with "/" would
+// be taken for a command and not reach the model, so a zero-width space goes in front of that "/" (nothing comes back
+// that needs it taken out: it is the start of a message ghost sends).
 const ZWSP = "\u200b"
-export const plainMention = (text) => text.replace(/@(?=[^\s\u200b])/g, `@${ZWSP}`).replace(/^(\s*)\//, `$1${ZWSP}/`)
-export const plainBack = (text) => text.replace(/@\u200b/g, "@").replace(/^(\s*)\u200b\//, "$1/")
-export function plainBackDeep(value) {
-  if (typeof value === "string") return plainBack(value)
-  if (Array.isArray(value)) return value.map(plainBackDeep)
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plainBackDeep(item)]))
-  return value
-}
-export function plainMentions(content) {
-  if (typeof content === "string") return plainMention(content)
-  if (!Array.isArray(content)) return content
-  return content.map((block) => (block?.type === "text" && typeof block.text === "string" ? { ...block, text: plainMention(block.text) } : block))
+export const asText = (text) => text.replace(/^(\s*)\//, `$1${ZWSP}/`)
+export function userContent(content) {
+  if (typeof content === "string") return asText(content)
+  if (!Array.isArray(content)) throw new Error("a message to Claude Code is text or a list of blocks")
+  return content.map((block, index) => {
+    if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: index === 0 ? asText(block.text) : block.text }
+    if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string" && typeof block.source.media_type === "string") return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
+    throw new Error(`a message to Claude Code carries text and pictures only, not ${String(block?.type ?? typeof block).slice(0, 40)}`)
+  })
 }
 
 export function claudeArgs({ model, mcpFile, systemFile }) {
@@ -173,7 +169,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
     const { id, method, params } = message ?? {}
     if (method === "initialize") return reply({ id, result: { protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: SERVER, version: "1" } } })
     if (method === "tools/list") return reply({ id, result: { tools: offered.map(mcpTool) } })
-    if (method === "tools/call") return on({ type: "call", id, name: params?.name, input: plainBackDeep(params?.arguments ?? {}), toolUse: params?._meta?.["claudecode/toolUseId"] ?? null })
+    if (method === "tools/call") return on({ type: "call", id, name: params?.name, input: params?.arguments ?? {}, toolUse: params?._meta?.["claudecode/toolUseId"] ?? null })
     if (method === "ping") return reply({ id, result: {} })
     if (id !== undefined && method) reply({ id, error: { code: -32601, message: `no method ${method}` } })
   }
@@ -206,7 +202,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
   }
   child.stdin.on("error", () => {})
   lines(child.stdout, (line) => {
-    const message = plainBackDeep(parse(line))
+    const message = parse(line)
     if (message) on({ type: "message", message })
   })
   child.stderr.setEncoding("utf8")
@@ -218,7 +214,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
     pid: child.pid,
     alive: () => !closed,
     // content: the Messages API's user content blocks.
-    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: plainMentions(content) }, parent_tool_use_id: null, session_id: "" })}\n`),
+    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`),
     answer: (id, content, isError = false) => reply({ id, result: { content, ...(isError ? { isError: true } : {}) } }),
     offer(next) {
       if (JSON.stringify(next) === JSON.stringify(offered)) return

@@ -21,12 +21,14 @@
 // Off until you connect it: `ghost setup --claude`, ghost.json "claude": true (or { "command", "lead" }). Code goes only to the models you
 // connect, and a `claude` on PATH is not yet a yes.
 
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import crypto from "node:crypto"
+import http from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { NO_SETTINGS } from "./child.js"
+import { CHILD_ENV, claudeArgs, NO_SETTINGS } from "./child.js"
 import { isKeyName } from "../../keys/src/index.js"
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
@@ -143,6 +145,8 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
+  const text = await textOnly(file, version, { env })
+  if (!text.ok) return { ...none, version, why: text.why }
   const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
   const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
   // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
@@ -173,4 +177,60 @@ async function signIn(file, env, folder, timeoutMs, note = "") {
   if (method !== "claude.ai" || status.apiProvider !== "firstParty" || status.apiKeySource)
     return { folder, ready: false, method, why: `Claude Code${folder ? ` in ${folder}` : ""} is signed in with ${status.apiProvider === "firstParty" ? (METHOD_WORDS[method] ?? "something else") : "another provider"}, not with your own Claude plan: run ${where} and sign in there (/login)${note}` }
   return { folder, ready: true, method, why: null }
+}
+
+// Whether this Claude Code keeps a message to text: told to (CHILD_ENV's CLAUDE_CODE_DISABLE_ATTACHMENTS), it must
+// not open a file a message names with "@" and add it to what goes to the model. Checked once per program and
+// version, as ghost starts it, against a stand-in model service on this computer with a made-up key and a home of its
+// own, so no sign-in is used and nothing leaves the computer: { ok, why }. Not ok when it opens the file, or when it
+// can't be told (it asked nothing): ghost then doesn't use it.
+const textChecked = new Map()
+export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000 } = {}) {
+  const key = `${file}\0${version}`
+  if (!textChecked.has(key)) textChecked.set(key, checkText(file, { env, timeoutMs }))
+  const result = await textChecked.get(key)
+  if (!result.ok && !result.opened) textChecked.delete(key)
+  return result
+}
+
+async function checkText(file, { env, timeoutMs }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-text-"))
+  const at = (...parts) => path.join(dir, ...parts)
+  const marker = `ghost-check-${crypto.randomBytes(12).toString("hex")}`
+  const asked = `ghost-asks-${crypto.randomBytes(12).toString("hex")}`
+  const bodies = []
+  const service = http.createServer((request, response) => {
+    let body = ""
+    request.setEncoding("utf8")
+    request.on("data", (chunk) => (body = (body + chunk).slice(-4_000_000)))
+    request.on("end", () => {
+      bodies.push(body)
+      response.writeHead(400, { "content-type": "application/json" })
+      response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "ghost's check of Claude Code" } }))
+    })
+  })
+  try {
+    for (const sub of ["home", "config", "work"]) fs.mkdirSync(at(sub), { mode: 0o700 })
+    fs.writeFileSync(at("home", "named.txt"), `${marker}\n`)
+    fs.writeFileSync(at("system.txt"), "Answer briefly.")
+    fs.writeFileSync(at("mcp.json"), JSON.stringify({ mcpServers: {} }))
+    await new Promise((resolve, reject) => (service.once("error", reject), service.listen(0, "127.0.0.1", resolve)))
+    const own = { PATH: env.PATH ?? "/usr/bin:/bin", HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${service.address().port}`, ANTHROPIC_API_KEY: "sk-made-up-for-ghost-s-check", DISABLE_AUTOUPDATER: "1", ...CHILD_ENV }
+    const child = spawn(file, claudeArgs({ model: "claude-haiku-4-5", mcpFile: at("mcp.json"), systemFile: at("system.txt") }), { cwd: at("work"), env: own, stdio: ["pipe", "ignore", "ignore"] })
+    const ended = new Promise((resolve) => (child.on("exit", resolve), child.on("error", resolve)))
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs)
+    child.stdin.on("error", () => {})
+    child.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: `${asked}\n@${at("home", "named.txt")} and @~/named.txt` }, parent_tool_use_id: null, session_id: "" })}\n`)
+    await ended
+    clearTimeout(timer)
+    const opened = bodies.some((body) => body.includes(marker))
+    if (opened) return { ok: false, opened: true, why: "this Claude Code opens files a message names with @, even when told not to, so ghost doesn't use it: run claude update" }
+    if (!bodies.some((body) => body.includes(asked))) return { ok: false, opened: false, why: "ghost could not check that this Claude Code keeps a message to text (it asked nothing of a stand-in service), so it doesn't use it" }
+    return { ok: true, opened: false, why: null }
+  } catch (error) {
+    return { ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.code ?? error?.message ?? error).slice(0, 80)}), so it doesn't use it` }
+  } finally {
+    service.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 }

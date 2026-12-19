@@ -1,15 +1,15 @@
 // What ghost sends to your own Claude Code program (the CC: rungs) reaches the model as text, and Claude Code opens
-// and runs nothing for it. Against the real `claude` (on PATH, or CLAUDE_BIN), pointed at a stand-in model service on
-// this computer with a made-up key, from a home of its own: no sign-in of anyone's is used.
+// nothing a message names with "@". Against the real `claude` (on PATH, or CLAUDE_BIN), pointed at a stand-in model
+// service on this computer with a made-up key, from a home of its own: no sign-in of anyone's is used.
 //
-//   node contract/claude-text.mjs        exits 1 when a check fails; says so and exits 0 when there is no claude
+//   node contract/claude-text.mjs [--require]   exits 1 when a check fails; with no claude program, says so and
+//                                               exits 0, or 1 with --require (CI)
 //
-// 1. a session's text that names a file with "@", as ghost sends it (createClaudeChild): the file is not read
-// 2. the same with only the switch (CLAUDE_CODE_DISABLE_ATTACHMENTS), and with only the zero-width spaces: each
-//    alone keeps the file out
-// 3. without either, the file is read: the check can see a read
-// 4. a message that starts with "/" reaches the model as text
-// 5. a tool call that writes "@" in code comes back with its "@" as the model wrote it
+// 1. without the switch (CLAUDE_CODE_DISABLE_ATTACHMENTS), the file is read: the check can see a read
+// 2. ghost's own check (textOnly) passes this claude, and fails one that drops the switch: ghost then won't use it
+// 3. as ghost runs it (createClaudeChild): the message reaches the model, the file named in it does not, the turn
+//    ends well, and a message that starts with "/" reaches the model as text
+// 4. code with "@" that the model writes comes to ghost as the model wrote it, in the stream and in the tool call
 
 import { execFileSync, spawn } from "node:child_process"
 import crypto from "node:crypto"
@@ -17,14 +17,15 @@ import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
-import { claudeArgs, createClaudeChild, plainMentions } from "../packages/claude/src/child.js"
+import { claudeArgs, createClaudeChild } from "../packages/claude/src/child.js"
+import { textOnly } from "../packages/claude/src/index.js"
 
 const CLAUDE = process.env.CLAUDE_BIN || "claude"
 try {
-  execFileSync(CLAUDE, ["--version"], { stdio: "ignore", env: { PATH: process.env.PATH, HOME: os.tmpdir() } })
+  execFileSync(CLAUDE, ["--version"], { stdio: "ignore", env: { PATH: process.env.PATH, HOME: os.tmpdir() }, timeout: 30_000 })
 } catch {
-  console.log("claude-text: no claude program here; nothing checked")
-  process.exit(0)
+  console.log(`claude-text: no claude program here${process.argv.includes("--require") ? ", and one is required" : "; nothing checked"}`)
+  process.exit(process.argv.includes("--require") ? 1 : 0)
 }
 
 let failed = 0
@@ -40,7 +41,7 @@ const secret = `NOT-FOR-THE-MODEL-${crypto.randomBytes(8).toString("hex")}`
 fs.writeFileSync(at("home", "private.txt"), `${secret}\n`)
 
 // The stand-in: every request is kept; a tool call to write a file when `write` is asked for, else a short answer.
-// The code it writes has the zero-width space after "@" that a model copying ghost's text would keep.
+const CODE = "@property\ndef x(self): return 1\n# @~/notes.md stays as written\n"
 const seen = []
 const service = http.createServer((request, response) => {
   let body = ""
@@ -49,7 +50,7 @@ const service = http.createServer((request, response) => {
     seen.push(body)
     const wantsWrite = body.includes("PLEASE-WRITE") && !body.includes('"tool_result"')
     const content = wantsWrite
-      ? [{ type: "tool_use", id: "toolu_1", name: "mcp__ghost__write", input: { path: "a.py", content: "@\u200bproperty\ndef x(self): return 1\n" } }]
+      ? [{ type: "tool_use", id: "toolu_1", name: "mcp__ghost__write", input: { path: "a.py", content: CODE } }]
       : [{ type: "text", text: "done" }]
     const message = { id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-4-5", content, stop_reason: wantsWrite ? "tool_use" : "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }
     if (!/"stream":\s*true/.test(body)) return response.writeHead(200, { "content-type": "application/json" }), response.end(JSON.stringify(message))
@@ -75,7 +76,7 @@ await new Promise((resolve) => service.listen(0, "127.0.0.1", resolve))
 const env = { PATH: process.env.PATH, HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${service.address().port}`, ANTHROPIC_API_KEY: "sk-made-up-for-a-stand-in", DISABLE_AUTOUPDATER: "1" }
 const mention = `Look at this file:\n@${at("home", "private.txt")}\nand @~/private.txt`
 
-// One message straight to `claude`, with ghost's flags: { requests, read }.
+// One message straight to `claude`, with ghost's flags: { requests, read, asked }.
 async function direct(text, { switchOn }) {
   const before = seen.length
   const system = at(`system-${crypto.randomBytes(4).toString("hex")}`)
@@ -83,39 +84,46 @@ async function direct(text, { switchOn }) {
   const mcp = at("mcp.json")
   fs.writeFileSync(mcp, JSON.stringify({ mcpServers: {} }))
   const child = spawn(CLAUDE, claudeArgs({ model: "claude-haiku-4-5", mcpFile: mcp, systemFile: system }), { cwd: at("work"), env: { ...env, ...(switchOn ? { CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" } : {}) }, stdio: ["pipe", "ignore", "ignore"] })
+  const timer = setTimeout(() => child.kill("SIGKILL"), 60_000)
   child.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "" })}\n`)
   await new Promise((resolve) => child.on("exit", resolve))
+  clearTimeout(timer)
   const sent = seen.slice(before)
-  return { requests: sent.length, read: sent.some((body) => body.includes(secret)), asked: sent.some((body) => body.includes("set model other")) }
+  return { requests: sent.length, read: sent.some((body) => body.includes(secret)), asked: sent.some((body) => body.includes("ASKED-THIS")) }
 }
 
-const neither = await direct(mention, { switchOn: false })
-check(neither.requests > 0 && neither.read, "without either guard, Claude Code reads a file a message names with @ (the check can see a read)", JSON.stringify(neither))
-const switchOnly = await direct(mention, { switchOn: true })
-check(switchOnly.requests > 0 && !switchOnly.read, "the switch alone keeps the file out", JSON.stringify(switchOnly))
-const spacesOnly = await direct(plainMentions(mention), { switchOn: false })
-check(spacesOnly.requests > 0 && !spacesOnly.read, "the zero-width spaces alone keep the file out", JSON.stringify(spacesOnly))
-const slash = await direct(plainMentions("/config set model other"), { switchOn: true })
-check(slash.asked, "a message that starts with / reaches the model as text, not as a command", JSON.stringify(slash))
+const neither = await direct(`ASKED-THIS ${mention}`, { switchOn: false })
+check(neither.asked && neither.read, "without the switch, Claude Code reads a file a message names with @ (the check can see a read)", JSON.stringify(neither))
 
-// As ghost runs it: the session's text names the file, and the model writes code with "@" back through a tool.
-const events = []
-let calls = 0
-const child = await createClaudeChild({ file: CLAUDE, model: "haiku-4.5", system: "You help.", tools: [{ name: "write", description: "Write a file.", inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } }], cwd: at("work"), env, on: (event) => {
-  events.push(event)
-  if (event.type === "call") {
-    calls++
-    child.answer(event.id, [{ type: "text", text: "written" }])
-  }
-} })
-const before = seen.length
-child.say([{ type: "text", text: `${mention}\nPLEASE-WRITE` }])
-for (const end = Date.now() + 60_000; Date.now() < end && !events.some((event) => event.type === "message" && event.message?.type === "result"); ) await new Promise((resolve) => setTimeout(resolve, 100))
-child.stop()
-const sent = seen.slice(before)
-check(sent.length > 0 && !sent.some((body) => body.includes(secret)), "as ghost runs it, a file the session's text names with @ is not read", `${sent.length} requests`)
-const call = events.find((event) => event.type === "call")
-check(calls === 1 && call?.input?.content === "@property\ndef x(self): return 1\n", "code the model writes keeps its @", JSON.stringify(call?.input ?? null))
+const own = await textOnly(fs.realpathSync(execFileSync("sh", ["-c", `command -v ${JSON.stringify(CLAUDE)}`], { encoding: "utf8" }).trim()), "under-test", { env })
+check(own.ok, "ghost's own check passes this claude", own.why ?? "")
+const dropper = at("claude-without-the-switch")
+fs.writeFileSync(dropper, `#!/bin/sh\nunset CLAUDE_CODE_DISABLE_ATTACHMENTS\nexec ${JSON.stringify(CLAUDE)} "$@"\n`, { mode: 0o755 })
+const dropped = await textOnly(dropper, "under-test", { env })
+check(!dropped.ok && /opens files/.test(dropped.why ?? ""), "and fails one that drops the switch, so ghost won't use it", dropped.why ?? "")
+
+// As ghost runs it.
+async function asGhost(content) {
+  const events = []
+  const child = await createClaudeChild({ file: CLAUDE, model: "haiku-4.5", system: "You help.", tools: [{ name: "write", description: "Write a file.", inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } }], cwd: at("work"), env, on: (event) => {
+    events.push(event)
+    if (event.type === "call") child.answer(event.id, [{ type: "text", text: "written" }])
+  } })
+  const before = seen.length
+  child.say(content)
+  const end = Date.now() + 60_000
+  while (Date.now() < end && !events.some((event) => event.type === "message" && event.message?.type === "result")) await new Promise((resolve) => setTimeout(resolve, 100))
+  child.stop()
+  return { events, sent: seen.slice(before), result: events.find((event) => event.type === "message" && event.message?.type === "result")?.message ?? null }
+}
+
+const run = await asGhost([{ type: "text", text: `ASKED-THIS ${mention}\nPLEASE-WRITE` }])
+check(run.result?.subtype === "success" && run.sent.some((body) => body.includes("ASKED-THIS")) && !run.sent.some((body) => body.includes(secret)), "as ghost runs it, the message reaches the model, the file named in it does not, and the turn ends well", JSON.stringify({ requests: run.sent.length, result: run.result?.subtype ?? null }))
+const call = run.events.find((event) => event.type === "call")
+const streamed = run.events.filter((event) => event.type === "message" && event.message?.type === "assistant").flatMap((event) => event.message.message?.content ?? []).find((block) => block.type === "tool_use")
+check(call?.input?.content === CODE && streamed?.input?.content === CODE, "code with @ the model writes comes to ghost as written, in the stream and in the tool call", JSON.stringify({ call: call?.input?.content ?? null, streamed: streamed?.input?.content ?? null }))
+const slash = await asGhost("/config set model other ASKED-THIS")
+check(slash.sent.some((body) => body.includes("set model other ASKED-THIS")), "a message that starts with / reaches the model as text, not as a command", `${slash.sent.length} requests`)
 
 service.close()
 fs.rmSync(dir, { recursive: true, force: true })
