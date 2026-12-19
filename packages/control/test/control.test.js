@@ -225,3 +225,21 @@ test("mirrored Claude Code and Codex sessions are in sessions.list; sessions.con
   assert.equal((await call("sessions.continue", { session: "mirror_codex_nope" })).error.code, "not_found")
   assert.equal((await createControl({ engine, eventsDir }).handle({ id: 1, method: "sessions.continue", params: { session: id } })).error.code, "unavailable")
 })
+
+test("a session's row lists its monitors: running, waiting for the next ghost, and gone when they end", async () => {
+  const { foldSession } = await import("../src/store.js")
+  const at = "2026-12-18T00:00:00.000Z"
+  const ev = (seq, type, data) => ({ session: "ses_1", seq, at, type, actor: "ghost", data })
+  const base = [ev(1, "session.started", { job: "lead" })]
+  assert.equal(foldSession(base).monitors, undefined, "no monitors, no field")
+  const started = [...base, ev(2, "monitor.started", { monitor: "mon_a", command: "x", description: "queue", timeout_minutes: 240, until: "2026-12-18T04:00:00.000Z" }), ev(3, "monitor.started", { monitor: "mon_b", command: "y", description: "ci", timeout_minutes: 30 })]
+  assert.deepEqual(foldSession(started).monitors, [
+    { monitor: "mon_a", description: "queue", state: "running", until: "2026-12-18T04:00:00.000Z" },
+    { monitor: "mon_b", description: "ci", state: "running", until: null },
+  ])
+  const closed = [...started, ev(4, "monitor.ended", { monitor: "mon_a", reason: "closed", exit_code: null, events: 0, resumes: true }), ev(5, "monitor.ended", { monitor: "mon_b", reason: "exited", exit_code: 0, events: 1 })]
+  assert.deepEqual(foldSession(closed).monitors, [{ monitor: "mon_a", description: "queue", state: "waiting", until: "2026-12-18T04:00:00.000Z" }])
+  const resumed = [...closed, ev(6, "monitor.resumed", { monitor: "mon_a", description: "queue", until: "2026-12-18T04:00:00.000Z", remaining_minutes: 200 })]
+  assert.equal(foldSession(resumed).monitors[0].state, "running")
+  assert.equal(foldSession([...resumed, ev(7, "monitor.ended", { monitor: "mon_a", reason: "timed_out", exit_code: null, events: 0 })]).monitors, undefined)
+})

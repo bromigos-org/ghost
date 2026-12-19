@@ -118,8 +118,39 @@ function createHub(options, { applySteer, tool, forget }) {
       if (!job) return own
       return [...permissionRules(policyOf(job, options.jobs), { delegateTool: tool, mcp: options.mcpReadOnly ?? {} }), ...own]
     },
-    options: options.monitor ?? {},
+    // Written down beside the sessions folder, so the next ghost starts them again after this one closes.
+    options: { ...(options.events ? { store: path.join(path.dirname(options.events), "monitors.json") } : {}), ...(options.monitor ?? {}) },
+    // The session's mode as its record says: a session in ASK mode never has a monitor started again silently.
+    modeOf: (session) => {
+      try {
+        return options.events ? (sessionInfo(options.events, session)?.mode ?? null) : null
+      } catch {
+        return "ask"
+      }
+    },
+    // A monitor is started again only for a session OpenCode still has; null while that can't be asked.
+    sessionExists: async (sessionID) => {
+      const ctx = hub.ctx()
+      if (!ctx) return null
+      try {
+        const info = await ctx.session.get({ sessionID })
+        if (info?.error) return info.response?.status === 404 || /not ?found/i.test(JSON.stringify(info.error)) ? false : null
+        return Boolean(info && ("data" in info ? info.data : info))
+      } catch (error) {
+        return error?.status === 404 || /not ?found/i.test(String(error?.message ?? "")) ? false : null
+      }
+    },
   })
+  // The ghost holding the control socket starts again the monitors a closed or crashed ghost left: when it
+  // starts, and each minute after (it may take the socket over from another ghost later).
+  let monitorResume = null
+  const primary = () => Boolean(control?.isPrimary())
+  const resumeMonitors = () =>
+    void (primary() ? hub.monitors.resume({ may: () => primary() && monitorResume !== null }) : Promise.resolve(null))
+      .then((done) => {
+        if (done?.resumed.length) console.error(`ghost: ${done.resumed.length} monitor${done.resumed.length === 1 ? "" : "s"} started again where ${done.resumed.length === 1 ? "it" : "they"} left off`)
+      })
+      .catch((error) => console.error(`ghost: monitors could not be started again: ${error.message}`))
 
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
@@ -211,6 +242,11 @@ function createHub(options, { applySteer, tool, forget }) {
       }
       controlStarted ??= startControl()
       await controlStarted
+      if (!monitorResume && options.events) {
+        monitorResume = setInterval(resumeMonitors, 60_000)
+        monitorResume.unref?.()
+        resumeMonitors()
+      }
       // Watched once the control socket is settled: only the process holding it keeps the mirror.
       if (hub.mirror && !mirrorWatch) {
         const active = () => !control || control.isPrimary()
@@ -245,6 +281,8 @@ function createHub(options, { applySteer, tool, forget }) {
       if (index === 0) subscribe()
       if (instances.length === 0) {
         subscription?.abort()
+        clearInterval(monitorResume)
+        monitorResume = null
         hub.monitors.stopAll()
         hub.claude?.close()
         offTasks()
