@@ -119,31 +119,15 @@ export function pageText(declaration = {}) {
 }
 
 // The company's rules as one Markdown text, or null when it keeps none: its topic pages, by name, else its index.
-// The shelf is searched by words, not by name: the whole shelf is asked for, and then the word "rules". Only a
-// complete answer that has no rules page means the company keeps none; a partial one is a failure.
+// The company's whole shelf of pages, and in it the ones named for its rules. Only the whole shelf is used: a list
+// given in part, or one searched by words (which match titles, not names), could leave a rules page out, and then
+// a good copy would be replaced by part of the rules. A shelf given in part is a failure, and the copy stays.
 export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   const isRules = (page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`)
-  // Only a whole list is used: one given in part could leave a rules page out. The shelf first, then the word.
-  let pages = null
-  const seenInPart = new Set()
-  let shelfWhole = false
-  for (const q of ["", "?q=rules"]) {
-    const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
-    if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
-    if (listed.more || listed.next || listed.cursor || listed.next_cursor) {
-      for (const page of listed.pages.filter(isRules)) seenInPart.add(page.page_id)
-      continue
-    }
-    if (q === "") shelfWhole = true
-    pages = listed.pages.filter(isRules)
-    if (pages.length) break
-  }
-  if (pages === null) throw new Error("the store listed only part of the company's pages")
-  // A rules page seen in a partial list and missing from the whole one is a failure, never "fewer rules".
-  const missing = [...seenInPart].filter((pageId) => !pages.some((page) => page.page_id === pageId))
-  if (missing.length) throw new Error("a rules page the store listed in part was not found again")
-  // "No rules" only from the whole shelf: a search by a word can miss a page whose words don't have it.
-  if (!pages.length && !shelfWhole) throw new Error("the store listed only part of the company's pages")
+  const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages`, fetchImpl })
+  if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
+  if (listed.more || listed.next || listed.cursor || listed.next_cursor) throw new Error("the store listed only part of the company's pages")
+  const pages = listed.pages.filter(isRules)
   if (!pages.length) return null
   // One page's words. Every page read must be a person's, readable and whole, or the whole read fails and the
   // copy ghost has stays: a good copy is never replaced by part of the rules.
@@ -158,7 +142,9 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
       if (error instanceof TooLong) throw new Error(`the rules page ${page.name} is longer than ghost reads`)
       throw error
     }
-    if (!/[\p{L}\p{N}]/u.test(words)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
+    // Words beyond its headings: a table or list with a title and nothing in it has none.
+    const body = words.split("\n").filter((line) => !line.startsWith("### ")).join("\n")
+    if (!/[\p{L}\p{N}]/u.test(body)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
     // The page's own title, as people wrote it; else its name, never the shelf's copy of the title.
     const title = typeof data.declaration.title === "string" && data.declaration.title.trim() ? data.declaration.title : page.name
     return { name: page.name, text: `## ${title}\n\n${words}` }

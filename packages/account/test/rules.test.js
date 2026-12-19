@@ -56,10 +56,6 @@ test("the rules are the topic pages, in name order; the index only when there ar
   // A shelf given in part, with no rules page in it: a failure, never "no rules".
   const partial = async (url) => new Response(JSON.stringify({ pages: [{ page_id: id(5), name: "roadmap" }], more: true }))
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partial }), /only part of the company's pages/)
-  // Not on the whole shelf but found by the word "rules": used.
-  const second = fakeStore(PAGES.slice(1, 2))
-  const byWord = async (url, init) => (new URL(url).search ? second.fetchImpl(url, init) : /\/pages\/pg_/.test(url) ? second.fetchImpl(url, init) : new Response(JSON.stringify({ pages: [] })))
-  assert.match(await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: byWord }), /company-rules-security/)
 })
 
 test("the file: written private, kept for an hour, kept when the store fails, removed when the company keeps none", async () => {
@@ -136,7 +132,7 @@ test("a rules page in a partial list must be in the whole one too", async () => 
       : /\/pages\/pg_/.test(url)
         ? fakeStore(PAGES).fetchImpl(url, { headers: { authorization: "Bearer tok" } })
         : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }, { page_id: id(3), name: "company-rules-design" }], more: true }))
-  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partial }), /listed in part was not found again/)
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partial }), /only part of the company's pages/)
 })
 
 test("a huge or broken page can't hold ghost up: its HTML is cut, and an unclosed script takes the rest with it", () => {
@@ -193,7 +189,7 @@ test("an entry with no name or id, a page with no words, and words like x < limi
 
 test("never a good copy replaced by part: a rules page seen in a partial list, one topic without words, a list item of punctuation", async () => {
   const seenThenGone = async (url) => (new URL(url).search ? new Response(JSON.stringify({ pages: [] })) : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }], more: true })))
-  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: seenThenGone }), /not found again/)
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: seenThenGone }), /only part of the company's pages/)
   const oneBlank = [PAGES[1], { page_id: id(9), name: "company-rules-blank", declaration: { title: "Blank", widgets: [{ kind: "html", options: { html: "<ul><li></li></ul>" } }] } }]
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore(oneBlank).fetchImpl }), /company-rules-blank has no words/)
 })
@@ -212,7 +208,7 @@ test("size is counted in bytes over the whole page, as it is made: wide text and
       : /\/pages\/pg_/.test(url)
         ? fakeStore(PAGES).fetchImpl(url, { headers: { authorization: "Bearer tok" } })
         : new Response(JSON.stringify({ pages: [{ page_id: id(12), name: "company-rules-design" }], more: true }))
-  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: swapped }), /listed in part was not found again/)
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: swapped }), /only part of the company's pages/)
 })
 
 test("every version by a person, a whole shelf before 'no rules', and the page's own title", async () => {
@@ -233,4 +229,11 @@ test("every version by a person, a whole shelf before 'no rules', and the page's
   const text = await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: untitled })
   assert.match(text, /## company-rules-security\n\nRule one\./)
   assert.doesNotMatch(text, /Shelf title/)
+})
+
+test("a table or list with a title and nothing in it has no words: the copy stays", async () => {
+  for (const widget of [{ kind: "table", title: "Rules", options: { columns: ["Rule"], rows: [] } }, { kind: "checklist", title: "Rules", options: { items: [] } }]) {
+    const page = { page_id: id(13), name: "company-rules-empty", declaration: { title: "Empty", widgets: [widget] } }
+    await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([PAGES[1], page]).fetchImpl }), /company-rules-empty has no words/)
+  }
 })
