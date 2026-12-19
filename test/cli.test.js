@@ -442,7 +442,10 @@ describe("your own Claude Code (ghost.json \"claude\")", () => {
     const on = await config(home({ command: FAKE }))
     assert.ok("opus-5.5" in on.providers["claude-code"].models)
     assert.equal(on.providers["claude-code"].settings, undefined)
-    assert.deepEqual([on.plugins[0].options.engines, on.plugins[0].options.claude], [["claude-code"], { file: FAKE, node: process.execPath }])
+    // The program checked, and as it was then: the engine starts nothing else (packages/claude createClaudeChild).
+    const { identity, ...claude } = on.plugins[0].options.claude
+    assert.deepEqual([on.plugins[0].options.engines, claude], [["claude-code"], { file: FAKE, node: process.execPath }])
+    assert.equal(identity.split("\0")[0], FAKE)
   })
 
   it("stays off while it is signed out, and the doctor says why", async () => {
