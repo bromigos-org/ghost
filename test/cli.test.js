@@ -66,8 +66,8 @@ describe("ghost setup", () => {
     assert.match(result.stdout, /^gateway: .* answers with 3 models$/m)
     assert.match(result.stdout, /in ~\/xdg_config_home\/ghost-shift\/ghost\.json; the key in ~\/xdg_config_home\/ghost-shift\/gateway\.key \(only you can read it\)/)
     assert.match(result.stdout, /^gateway: 3 models answer$/m, "then the doctor, checked live")
-    assert.match(result.stdout, /^@lead +chatgpt-main +gateway/m)
-    assert.match(result.stdout, /^@scout +local +gateway/m)
+    assert.match(result.stdout, /^@lead +. Lead · VECTOR +chatgpt-main +gateway/m)
+    assert.match(result.stdout, /^@scout +. Scout · Skye +local +gateway/m)
     assert.ok(!result.stdout.includes(KEY) && !result.stderr.includes(KEY), "the key is never printed")
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(config, "ghost.json"), "utf8")), { gateway: { url, key: "file" } })
     assert.equal(fs.statSync(path.join(config, "gateway.key")).mode & 0o777, 0o600)
@@ -451,7 +451,7 @@ describe("your own Claude Code (ghost.json \"claude\")", () => {
     assert.match((await run(["doctor", "--models", "--check"], c.env)).stdout, /Claude Code: off \(Claude Code is not signed in: run claude and sign in there/)
     const ready = (await run(["doctor", "--models", "--check"], home({ command: FAKE }).env)).stdout
     assert.match(ready, /Claude Code: 2\.1\.350, signed in/)
-    assert.match(ready, /@planner +opus-5\.5 /)
+    assert.match(ready, /@planner +. Planner · Owen +opus-5\.5 /)
     assert.match((await run(["config", "--check"], home("yes").env)).stderr, /"claude" is true, false or/)
   })
   it("ghost setup --claude connects it, --lead puts the Lead on it, --no-claude lets go; signed out, nothing is saved", async () => {
@@ -475,7 +475,7 @@ describe("your own Claude Code (ghost.json \"claude\")", () => {
     const settings = await config(c)
     assert.equal(settings.model, "claude-code/opus-5.5")
     assert.equal(settings.plugins[0].options.fallover.chains.lead[0], "CC:opus-5.5")
-    assert.match((await run(["doctor", "--models", "--check"], c.env)).stdout, /@lead +opus-5\.5 +claude-code/)
+    assert.match((await run(["doctor", "--models", "--check"], c.env)).stdout, /@lead +. Lead · VECTOR +opus-5\.5 +claude-code/)
     await run(["setup", "--claude", "--no-lead"], c.env)
     assert.equal(saved().claude, true)
     assert.equal((await run(["setup", "--no-claude"], c.env)).status, 0)

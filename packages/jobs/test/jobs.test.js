@@ -88,8 +88,8 @@ test("doctor lists every job and lane with its live model", () => {
   assert.equal(report.rows.length, 23)
   const text = formatDoctor(report)
   for (const row of resolveAll({})) assert.ok(text.includes(row.address), row.address)
-  assert.match(text, /@scout\s+local/)
-  assert.match(text, /@planner\s+unavailable/)
+  assert.match(text, /@scout\s+. Scout · Skye\s+local/)
+  assert.match(text, /@planner\s+. Planner · Owen\s+unavailable/)
 })
 
 test("the core packages never import a host program", () => {
@@ -154,4 +154,11 @@ test("the Gemini API roles come after the plans, and Gemini never writes", () =>
   assert.deepEqual(chainFor("reviewer", { writerFamily: "gpt" }).at(-1), "gemini-main")
   assert.ok(chainFor("researcher").includes("gemini-long"))
   assert.ok(chainFor("scout").at(-1) === "gemini-small")
+})
+
+test("the doctor names each job by its call and by who it is, with its mark or its ASCII stand-in", () => {
+  const report = doctorModels({ gateway: { checked: true, models: ["chatgpt-main", "local"] } })
+  assert.match(formatDoctor(report), /^JOB +CREW +LIVE MODEL/m)
+  assert.match(formatDoctor(report), /^@builder +▣ Builder · Max +/m)
+  assert.match(formatDoctor(report, { unicode: false }), /^@builder +# Builder · Max +/m)
 })

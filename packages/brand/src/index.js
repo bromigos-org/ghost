@@ -159,7 +159,12 @@ const ROLES = {
   error: { token: "red", 256: ["38;5;203", "38;5;124"], 16: ["91", "31"] },
   code: { token: "ink2", 256: ["38;5;157", "38;5;22"], 16: ["97", "30"] },
   ink: { token: "ink", 256: ["38;5;194", "38;5;22"], 16: ["97", "30"] },
+  // The Lead's mark alone (VECTOR): the accent.
+  lead: { token: "accent", 256: ["38;5;82", "38;5;28"], 16: ["92", "32"] },
 }
+
+// A job mark's colour token as a command-line role.
+export const TONE_ROLES = { accent: "lead", accentText: "brand", info: "accent", ink2: "code" }
 
 const rgb = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(";")
 

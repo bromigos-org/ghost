@@ -141,7 +141,7 @@ describe("two computers, no gateway", () => {
     assert.match(result.stdout, /^local +attic +qwen3:8b +no$/m)
     assert.match(result.stdout, /^local-coder +desk +qwen3-coder:30b +yes$/m)
     assert.match(result.stdout, /^chatgpt-main +gateway +chatgpt-main +no gateway set$/m)
-    assert.match(result.stdout, /^@triage +desk\/qwen3-coder:30b +desk /m, "Triage's first rung is on the attic, which is off")
+    assert.match(result.stdout, /^@triage +. Triage · Tom +desk\/qwen3-coder:30b +desk /m, "Triage's first rung is on the attic, which is off")
     const json = JSON.parse((await run(["doctor", "--models", "--check", "--json"], env)).stdout)
     assert.deepEqual(json.servers.map((s) => [s.name, s.up]), [["gateway", null], ["desk", true], ["attic", false]])
 

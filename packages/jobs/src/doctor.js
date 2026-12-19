@@ -1,7 +1,8 @@
 // `doctor --models`: every role with its server and model and whether that server answers now, then every
 // job (and Builder lane) with the model it would run on right now.
 
-import { ROLES } from "./registry.js"
+import { MARKS } from "../../brand/src/index.js"
+import { displayName, ROLES } from "./registry.js"
 import { DEFAULT_SERVER, parseRung, qualify, resolveAll, served } from "./routing.js"
 
 // gateway: { checked: boolean, models: string[] | null, error?: string, url? }
@@ -52,7 +53,8 @@ function table(header, body) {
   return [header, ...body].map((cells) => cells.map((cell, i) => (i === cells.length - 1 ? cell : cell.padEnd(widths[i]))).join("  "))
 }
 
-export function formatDoctor(report) {
+// `unicode`: the marks themselves, else their ASCII stand-ins.
+export function formatDoctor(report, { unicode = true } = {}) {
   const out = []
   const g = report.gateway
   const named = (report.servers ?? []).filter((server) => server.name !== DEFAULT_SERVER)
@@ -97,14 +99,17 @@ export function formatDoctor(report) {
     out.push(...table(["ROLE", "SERVER", "MODEL", "UP NOW"], roles.map((role) => [role.role, role.server, role.model, up(role)])))
     out.push("")
   }
+  // Each job by its call (@builder:quick) and by who it is: its mark and "Builder · Max · quick".
+  const mark = (job) => (unicode ? MARKS[job]?.glyph : MARKS[job]?.ascii) ?? "."
   const body = report.rows.map((row) => [
     row.address,
+    `${mark(row.job)} ${displayName(row.job, row.lane)}`,
     row.unavailable ? "unavailable" : qualify(row.server, row.model),
     row.unavailable ? "-" : row.engine === "gateway" ? (row.server ?? DEFAULT_SERVER) : row.engine,
     row.strict ? "yes" : "",
     row.chain.map((rung) => (report.models?.[rung] ? `${rung} (${report.models[rung]})` : rung)).join(" > ") + (row.firstPass ? `  (first pass: ${row.firstPass.model}, ${row.firstPass.may} only)` : ""),
   ])
-  out.push(...table(["JOB", "LIVE MODEL", "VIA", "STRICT", "CHAIN"], body))
+  out.push(...table(["JOB", "CREW", "LIVE MODEL", "VIA", "STRICT", "CHAIN"], body))
   if (report.unavailable.length) out.push("", `unavailable now: ${report.unavailable.join(", ")}`)
   return out.join("\n")
 }

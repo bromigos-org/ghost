@@ -82,6 +82,6 @@ test("doctor: each role's server and model and whether it is up; jobs on a down 
   assert.match(text, /^local +desk +qwen3:8b +no$/m)
   assert.match(text, /^local-coder +laptop +qwen3:4b +yes$/m)
   assert.match(text, /^chatgpt-deep +gateway +chatgpt-deep +yes, but it does not list this model$/m)
-  assert.match(text, /^@builder:quick +laptop\/qwen3:4b +laptop /m)
-  assert.match(text, /^@scout +chatgpt-small +gateway /m)
+  assert.match(text, /^@builder:quick +. Builder · Max · quick +laptop\/qwen3:4b +laptop /m)
+  assert.match(text, /^@scout +. Scout · Skye +chatgpt-small +gateway /m)
 })

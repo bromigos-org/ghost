@@ -169,6 +169,7 @@ import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
+import { runView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
@@ -603,7 +604,7 @@ async function main(argv) {
     const servers = named || own.length ? { ...(found ?? {}), ...Object.fromEntries(own) } : null
     if (!check && !rest.includes("--json")) console.log("Not checked: what each server serves and whether Claude Code is signed in. ghost doctor --models --check asks them.\n")
     const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
-    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report))
+    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report, { unicode: terminal().unicode }))
     return 0
   }
   if (command === "config") {
@@ -986,7 +987,13 @@ async function runHost(all, { session = true } = {}) {
   if (held) env[OFFER] = held.offer
   prepareLook(env.XDG_CONFIG_HOME)
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())
-  const child = spawn(host.binary, hostArgs(argv), { stdio: "inherit", env })
+  // `ghost run` is shown as ghost shows it (bin/run-view.mjs), unless OpenCode's own JSON was asked for.
+  const viewed = argv[0] === "run" && !argv.some((arg, at) => arg === "--format=json" || (arg === "--format" && argv[at + 1] === "json"))
+  const child = spawn(host.binary, hostArgs(argv), { stdio: viewed ? ["inherit", "pipe", "pipe"] : "inherit", env })
+  // OpenCode prints its steps and tools on stderr and the answers on stdout; each keeps its own stream.
+  if (viewed)
+    for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]])
+      from.pipe(runView({ term: terminal({ stream: to }), models: userConfig().models ?? {}, info: lists.info ?? null })).pipe(to, { end: false })
   // Ctrl-C belongs to OpenCode while it runs (it asks before it quits); the terminal sends it to ghost too.
   const keep = () => {}
   process.on("SIGINT", keep)
