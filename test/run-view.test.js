@@ -32,10 +32,26 @@ test("ghost run shows who works and hands off by crew name, and leaves every oth
 
 test("the step line in full once, then the mark alone until the job, its model or its plan changes", async () => {
   const lines = (await view(["> lead · chatgpt-main", "one", "> lead · chatgpt-main", "two", "> lead · local", "> builder · local", "> lead · local"].join("\n"))).split("\n")
-  assert.equal(lines[2], "◆")
-  assert.match(lines[4], /^◆ Lead · VECTOR · local/)
-  assert.match(lines[5], /^▣ Builder · Max · local/)
-  assert.match(lines[6], /^◆ Lead · VECTOR · local/)
+  assert.deepEqual(lines.slice(1, 3), ["one", "◆ two"], "the mark goes in front of the step's first line")
+  assert.match(lines[3], /^◆ Lead · VECTOR · local/)
+  assert.match(lines[4], /^▣ Builder · Max · local/)
+  assert.match(lines[5], /^◆ Lead · VECTOR · local/)
+})
+
+test("a mark held on one stream goes in front of the next line on the other", async () => {
+  const { runView, sharedView } = await import("../bin/run-view.mjs")
+  const term = { depth: "none", mode: "dark", unicode: true, columns: 80 }
+  const shared = sharedView()
+  const [steps, answers] = [runView({ term, shared }), runView({ term, shared })]
+  let [a, b] = ["", ""]
+  steps.on("data", (chunk) => (a += chunk))
+  answers.on("data", (chunk) => (b += chunk))
+  steps.write("> lead · local\n> lead · local\n")
+  await new Promise((resolve) => setImmediate(resolve))
+  answers.write("Waiting for the Builder.\n")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.match(a, /^◆ Lead · VECTOR · local[^\n]*\n$/)
+  assert.equal(b, "◆ Waiting for the Builder.\n")
 })
 
 test("without Unicode the marks are their ASCII stand-ins, and colour comes only with a terminal for it", async () => {

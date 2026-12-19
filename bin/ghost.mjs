@@ -169,7 +169,7 @@ import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
-import { runView } from "./run-view.mjs"
+import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
@@ -991,9 +991,11 @@ async function runHost(all, { session = true } = {}) {
   const viewed = argv[0] === "run" && !argv.some((arg, at) => arg === "--format=json" || (arg === "--format" && argv[at + 1] === "json"))
   const child = spawn(host.binary, hostArgs(argv), { stdio: viewed ? ["inherit", "pipe", "pipe"] : "inherit", env })
   // OpenCode prints its steps and tools on stderr and the answers on stdout; each keeps its own stream.
-  if (viewed)
+  if (viewed) {
+    const shared = sharedView()
     for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]])
-      from.pipe(runView({ term: terminal({ stream: to }), models: userConfig().models ?? {}, info: lists.info ?? null })).pipe(to, { end: false })
+      from.pipe(runView({ term: terminal({ stream: to }), models: userConfig().models ?? {}, info: lists.info ?? null, shared })).pipe(to, { end: false })
+  }
   // Ctrl-C belongs to OpenCode while it runs (it asks before it quits); the terminal sends it to ghost too.
   const keep = () => {}
   process.on("SIGINT", keep)

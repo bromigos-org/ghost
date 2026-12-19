@@ -267,10 +267,8 @@ ghost run "@scout which environment variable sets the port in config.py?"
 ```
 ◆ Lead · VECTOR · qwen3:4b-instruct · own model
   → ⌖ Scout · Skye: Identify the environment variable that sets the port in config.py
-◆
-I have delegated the task to the scout job to identify the environment variable that sets the port in config.py. [...]
-◆
-The environment variable that sets the port in `config.py` is `DEMO_PORT`. It is defined on line 2 of the file, and if not set, it defaults to `8000`. [...]
+◆ I have delegated the task to the scout job to identify the environment variable that sets the port in config.py. [...]
+◆ The environment variable that sets the port in `config.py` is `DEMO_PORT`. It is defined on line 2 of the file, and if not set, it defaults to `8000`. [...]
 ```
 
 That took 4 minutes 17 seconds on a laptop CPU with the 4B model.

@@ -12,14 +12,17 @@ import { displayName, fromAgentId, getJob, modelLabel } from "../packages/jobs/s
 const STEP = /^> ([a-z][a-z0-9-]*) · (\S.*)$/
 const HAND = /^⚙ delegate (\{.*\})\s*$/
 
-export function runView({ term = terminal(), models = {}, info = null } = {}) {
+// `shared`: one per run, shared by the views of its two streams (OpenCode prints steps on stderr, answers on stdout),
+// so a mark held back by one goes in front of the next line of either.
+export const sharedView = () => ({ last: null, pending: "" })
+
+export function runView({ term = terminal(), models = {}, info = null, shared = sharedView() } = {}) {
   const paint = painter(term)
   const mark = (job) => {
     const found = MARKS[job]
     if (!found) return paint("muted", term.unicode ? "·" : ".")
     return paint(TONE_ROLES[found.tone] ?? "code", term.unicode ? found.glyph : found.ascii)
   }
-  let last = null
   const line = (raw) => {
     // OpenCode colours its own lines on a terminal; they are matched without that colour.
     const text = raw.replace(/\x1b\[[0-9;]*m/g, "")
@@ -28,9 +31,11 @@ export function runView({ term = terminal(), models = {}, info = null } = {}) {
     if (who && getJob(who.job)) {
       // The whole line once; after it, the mark alone while the same job works on the same model and plan.
       const label = modelLabel(step[2], models, info)
-      const same = last === `${step[1]} ${label}`
-      last = `${step[1]} ${label}`
-      return same ? mark(who.job) : `${mark(who.job)} ${paint("ink", displayName(who.job, who.lane))} ${paint("muted", `· ${label}`)}`
+      const same = shared.last === `${step[1]} ${label}`
+      shared.last = `${step[1]} ${label}`
+      // The same as before: its mark goes in front of the step's first line, not on a line of its own.
+      if (same) return (shared.pending = `${mark(who.job)} `), null
+      return `${mark(who.job)} ${paint("ink", displayName(who.job, who.lane))} ${paint("muted", `· ${label}`)}`
     }
     const hand = HAND.exec(text)
     if (hand) {
@@ -42,17 +47,28 @@ export function runView({ term = terminal(), models = {}, info = null } = {}) {
     }
     return raw
   }
+  // A line as shown, with a held mark in front of it; nothing for a step that only holds its mark.
+  const shown = (text) => {
+    const out = line(text)
+    if (out === null) return ""
+    if (!shared.pending || !out.replace(/\x1b\[[0-9;]*m/g, "").trim()) return `${out}\n`
+    const mark = shared.pending
+    shared.pending = ""
+    return `${mark}${out}\n`
+  }
   const decoder = new StringDecoder("utf8")
   let held = ""
   return new Transform({
     transform(chunk, _encoding, done) {
       const lines = (held + decoder.write(chunk)).split("\n")
       held = lines.pop()
-      done(null, lines.map((text) => `${line(text)}\n`).join(""))
+      done(null, lines.map(shown).join(""))
     },
     flush(done) {
       const rest = held + decoder.end()
-      done(null, rest ? line(rest) : "")
+      const last = rest ? shown(rest).replace(/\n$/, "") : ""
+      // A mark still held at the end has no line to go with; it is left out.
+      done(null, last)
     },
   })
 }
