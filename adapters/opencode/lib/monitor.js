@@ -132,8 +132,10 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
   function stop(id, reason = "stopped") {
     const monitor = running.get(id)
     if (!monitor || monitor.ended) return false
-    // The first reason holds: a monitor stopped on purpose and then closed with ghost is still stopped.
+    // The first reason holds: a monitor stopped on purpose and then closed with ghost is still stopped. Stopped
+    // for good, it is taken off at once, so a crash before its command ends can't bring it back.
     monitor.stopReason ??= reason
+    if (monitor.stopReason !== "closed" && store && !store.remove(id)) unremoved.add(id)
     monitor.kill()
     return true
   }
@@ -149,6 +151,8 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
     if (resumedFrom ? !store?.replace(record) : store && !store.put(record)) {
       if (resumedFrom) return null
     }
+    // Waiting for the store may have taken it past its time: left for the next sweep to end and say so.
+    if (resumedFrom && Date.parse(until) <= now()) return null
     const child = spawnCommand(command, { cwd: folder ?? undefined, env: { ...process.env, GHOST_SESSION_ID: session, GHOST_MONITOR_ID: id } })
     monitor.pid = child.pid
     monitor.kill = () => {
@@ -220,7 +224,9 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
       let stuck = false
       const groups = orphansOf(record.id)
       // Where the processes can't be looked at, a group still alive under its old id is waited out, never doubled.
-      if (groups === null && record.pid && groupAlive(record.pid)) stuck = true
+      // And an old group still alive that the search didn't find (another user's view, or `env -i`) is waited out,
+      // never ended (its id may be another program's now) and never doubled.
+      if (record.pid && groupAlive(record.pid) && !(groups ?? []).includes(record.pid)) stuck = true
       for (const group of groups ?? []) {
         if (!go()) break
         if (!(await endGroup(group))) stuck = true
