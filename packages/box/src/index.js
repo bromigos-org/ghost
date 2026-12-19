@@ -78,20 +78,22 @@ const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a
 // extra: more [what, folders] to keep out (your Claude Code plan folders and the sandbox's own, from ghost.json).
 // raw: the folders as written, for a caller that places them itself (packages/claude plannedFolder).
 export function keptOut({ home = os.homedir(), env = process.env, extra = [], raw = false } = {}) {
-  const config = env.XDG_CONFIG_HOME || path.join(home, ".config")
-  const data = env.XDG_DATA_HOME || path.join(home, ".local", "share")
-  const state = env.XDG_STATE_HOME || path.join(home, ".local", "state")
-  const cache = env.XDG_CACHE_HOME || path.join(home, ".cache")
+  // raw: names put together as written ("/" between them), with nothing taken out: a ".." stays for the caller.
+  const join = raw ? (...parts) => parts.join("/").replace(/\/{2,}/g, "/") : path.join
+  const config = env.XDG_CONFIG_HOME || join(home, ".config")
+  const data = env.XDG_DATA_HOME || join(home, ".local", "share")
+  const state = env.XDG_STATE_HOME || join(home, ".local", "state")
+  const cache = env.XDG_CACHE_HOME || join(home, ".cache")
   return [
-    ["ghost's own folders, with your keys and sessions", [path.join(data, "ghost-shift"), path.join(state, "ghost-shift"), path.join(cache, "ghost-shift")]],
-    ["your settings, where sign-ins and tokens are kept", [config, path.join(home, ".config")]],
-    ["your SSH keys", [path.join(home, ".ssh")]],
-    ["your GnuPG keys", [path.join(home, ".gnupg")]],
-    ["your login keyring", [path.join(data, "keyrings"), path.join(home, ".local", "share", "keyrings")]],
-    ["your browsers' and mail's profiles", [".mozilla", ".thunderbird", ".var", ".pki", "snap"].map((name) => path.join(home, name)).concat(["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera"].map((name) => path.join(config, name)))],
-    ["your cloud and cluster sign-ins", [".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".terraform.d"].map((name) => path.join(home, name))],
-    ["your password store", [path.join(home, ".password-store")]],
-    ["your Claude Code sign-in", [path.join(home, ".claude"), path.join(home, ".claude.json")]],
+    ["ghost's own folders, with your keys and sessions", [join(data, "ghost-shift"), join(state, "ghost-shift"), join(cache, "ghost-shift")]],
+    ["your settings, where sign-ins and tokens are kept", [config, join(home, ".config")]],
+    ["your SSH keys", [join(home, ".ssh")]],
+    ["your GnuPG keys", [join(home, ".gnupg")]],
+    ["your login keyring", [join(data, "keyrings"), join(home, ".local", "share", "keyrings")]],
+    ["your browsers' and mail's profiles", [".mozilla", ".thunderbird", ".var", ".pki", "snap"].map((name) => join(home, name)).concat(["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera"].map((name) => join(config, name)))],
+    ["your cloud and cluster sign-ins", [".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".terraform.d"].map((name) => join(home, name))],
+    ["your password store", [join(home, ".password-store")]],
+    ["your Claude Code sign-in", [join(home, ".claude"), join(home, ".claude.json")]],
     ...extra,
     ...(env.XDG_RUNTIME_DIR ? [["your runtime folder, with your keyring's and other programs' sockets", [env.XDG_RUNTIME_DIR]]] : []),
   ].map(([what, folders]) => [what, [...new Set(raw ? folders : folders.map(real))]])

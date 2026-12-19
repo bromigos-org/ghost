@@ -540,6 +540,12 @@ test("folders are placed one way on both sides of each check: links first, then 
   t.after(() => fs.rmSync(path.join(path.dirname(home), `${path.basename(home)}-link`), { force: true }))
   const linkedHome = { HOME: path.join(path.dirname(home), `${path.basename(home)}-link`), PATH: process.env.PATH }
   assert.match(sandboxFolderWhy(path.join(home, ".aws", "x"), {}, linkedHome, { allowMissing: true, allowUnsigned: true }), /would let in your cloud and cluster sign-ins/)
+  // A folder kept out named with ".." through a link (here XDG_DATA_HOME): placed as the system would, not by its
+  // name; one that can't be placed counts against every sandbox folder.
+  fs.mkdirSync(path.join(home, "data-real", "inner"), { recursive: true })
+  fs.symlinkSync(path.join(home, "data-real", "inner"), path.join(home, "data-link"))
+  const dataHome = { ...e, XDG_DATA_HOME: `${home}/data-link/..` }
+  assert.match(sandboxFolderWhy(path.join(home, "data-real", "keyrings"), {}, dataHome, { allowMissing: true, allowUnsigned: true }), /would let in/)
   // A plan folder that isn't there yet, named through a link, still covers the sandbox's folder it would be.
   fs.symlinkSync(path.join(home, "real-plans"), path.join(home, "plans-link"))
   assert.match(sandboxFolderWhy("~/real-plans/work", { claude: { accounts: ["~/plans-link/work"] } }, e, { allowMissing: true, allowUnsigned: true }), /one of your Claude plan folders/)
