@@ -10,6 +10,12 @@
 // address, cloud provider or configuration folder in the environment (every ANTHROPIC_* and CLAUDE* variable),
 // and an API key helper or address in a settings file, yours or a repository's, never reach it.
 //
+// More than one plan: ghost.json "claude": { "accounts": ["~/.claude-work"] } names more Claude Code folders, each one
+// you signed in to yourself with /login (`CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login). They come after
+// your usual sign-in, in that order: when one plan runs out, the next one takes the session, and the CC: rungs fall
+// to the rest of the chain only when every one is out. Each is checked like the first (`claude auth status`
+// with that folder): a token or key there is refused the same way. The folder is the only variable ghost sets.
+//
 // Which model: Opus 5.5 and smaller (packages/jobs registry.js claudeModel); anything else is refused here too.
 //
 // Off until you connect it: `ghost setup --claude`, ghost.json "claude": true (or { "command", "lead" }). Code goes only to the models you
@@ -17,6 +23,7 @@
 
 import { execFile } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 import { NO_SETTINGS } from "./child.js"
@@ -31,12 +38,22 @@ export const MIN_VERSION = "2.1.0"
 // The sign-ins `claude auth status` names (cli-reference, authMethod). Only a claude.ai login is your own plan's.
 const METHOD_WORDS = { api_key: "an API key", api_key_helper: "an API key helper", oauth_token: "a token", third_party: "a cloud provider" }
 
-// ghost.json "claude" -> null (off) or { command, lead }.
+// ghost.json "claude" -> null (off) or { command, lead, accounts } (accounts: your other Claude Code folders).
 export function claudeConfig(config = {}) {
   const own = config.claude
   if (own === undefined || own === null || own === false) return null
-  if (own === true) return { command: "claude", lead: false }
-  return { command: own.command ?? "claude", lead: own.lead === true }
+  if (own === true) return { command: "claude", lead: false, accounts: [] }
+  return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [] }
+}
+
+// An account's folder on disk, always absolute: "~/" is your home folder (HOME, else the system's idea of it).
+export function accountFolder(folder, env = process.env) {
+  return path.resolve(folder.startsWith("~/") ? path.join(env.HOME || os.homedir(), folder.slice(2)) : folder)
+}
+
+// The environment for one of your sign-ins: childEnv's, plus the account's own folder (null: your usual one).
+export function accountEnv(env = process.env, folder = null) {
+  return folder ? { ...childEnv(env), CLAUDE_CONFIG_DIR: accountFolder(folder, env) } : childEnv(env)
 }
 
 // The Lead's chain with "lead": true: your Claude plan, then ChatGPT's, then Copilot's, then your own model.
@@ -52,10 +69,12 @@ export function withLead(config = {}) {
 
 // Problems with ghost.json's "claude" ([] when sound).
 export function validateClaude(own) {
-  const shape = '"claude" is true, false or { "command": "claude", "lead": false }'
+  const shape = '"claude" is true, false or { "command": "claude", "lead": false, "accounts": ["~/.claude-work"] }'
   if (own === undefined || own === null || typeof own === "boolean") return []
   if (typeof own !== "object" || Array.isArray(own)) return [shape]
-  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean" }
+  const folder = (v) => typeof v === "string" && (v.startsWith("/") || v.startsWith("~/")) && v.length > 2
+  const accounts = (v) => Array.isArray(v) && v.every(folder) && new Set(v).size === v.length
+  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean", accounts }
   return Object.entries(own).some(([key, value]) => !known[key]?.(value)) ? [shape] : []
 }
 
@@ -99,27 +118,38 @@ const older = (a, b) => {
 }
 
 // Whether the engine can run now, from the program's own answers:
-// { ready, file, version, method, why } (why: plain words when it is not ready).
-export async function claudeStatus({ command = "claude" } = {}, { env = process.env, timeoutMs = 10_000 } = {}) {
+// { ready, file, version, method, why } (why: plain words when it is not ready). With accounts in ghost.json, also
+// `accounts`: [{ folder, ready, method, why }], your usual sign-in first (folder null); ready when any one is.
+export async function claudeStatus({ command = "claude", accounts = [] } = {}, { env = process.env, timeoutMs = 10_000 } = {}) {
   const file = findClaude(command, env)
   const none = { ready: false, file, version: null, method: null }
   if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in (/login)` }
   const own = childEnv(env)
-  const [versionRun, statusRun] = await Promise.all([run(file, ["--version"], own, timeoutMs), run(file, [...NO_SETTINGS, "auth", "status"], own, timeoutMs)])
+  const versionRun = await run(file, ["--version"], own, timeoutMs)
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
+  const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
+  const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
+  const signIns = await Promise.all([null, ...accounts].map((folder) => signIn(file, accountEnv(env, folder), folder, timeoutMs, folder ? "" : note)))
+  const [usual] = signIns
+  const ready = signIns.some((one) => one.ready)
+  return { ready, file, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
+}
+
+// One sign-in, from `claude auth status` with its environment: { folder, ready, method, why }.
+async function signIn(file, env, folder, timeoutMs, note = "") {
+  const statusRun = await run(file, [...NO_SETTINGS, "auth", "status"], env, timeoutMs)
+  const where = folder ? `CLAUDE_CONFIG_DIR=${folder} claude` : "claude"
   let status
   try {
     status = JSON.parse(statusRun.stdout)
   } catch {
-    return { ...none, version, why: "claude auth status gave no answer ghost can read" }
+    return { folder, ready: false, method: null, why: `${where} auth status gave no answer ghost can read` }
   }
   const method = typeof status.authMethod === "string" ? status.authMethod : null
-  const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
-  const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
-  if (!status.loggedIn) return { ...none, version, method, why: `Claude Code is not signed in: run claude and sign in there (/login)${note}` }
+  if (!status.loggedIn) return { folder, ready: false, method, why: `Claude Code is not signed in${folder ? ` in ${folder}` : ""}: run ${where} and sign in there (/login)${note}` }
   if (method !== "claude.ai" || status.apiProvider !== "firstParty" || status.apiKeySource)
-    return { ...none, version, method, why: `Claude Code is signed in with ${status.apiProvider === "firstParty" ? (METHOD_WORDS[method] ?? "something else") : "another provider"}, not with your own Claude plan: run claude and sign in there (/login)${note}` }
-  return { ready: true, file, version, method, why: null }
+    return { folder, ready: false, method, why: `Claude Code${folder ? ` in ${folder}` : ""} is signed in with ${status.apiProvider === "firstParty" ? (METHOD_WORDS[method] ?? "something else") : "another provider"}, not with your own Claude plan: run ${where} and sign in there (/login)${note}` }
+  return { folder, ready: true, method, why: null }
 }

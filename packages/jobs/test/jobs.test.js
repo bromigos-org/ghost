@@ -170,3 +170,14 @@ test("the doctor names each job by its call and by who it is, with its mark or i
   assert.match(formatDoctor(report, { columns: 80 }), /^  first pass: local, reject only$/m)
   assert.match(formatDoctor(report, { columns: 100 }), / \+\d+ /)
 })
+
+test("the doctor lists each Claude sign-in in the order the CC: rungs take them, and why one is left out", () => {
+  const claude = { ready: true, version: "2.1.350", why: null, accounts: [{ folder: null, ready: true }, { folder: "~/.claude-work", ready: true }, { folder: "/srv/c3", ready: false, why: "Claude Code is not signed in in /srv/c3" }] }
+  const text = formatDoctor(doctorModels({ claude, engines: new Set(["claude-code"]) }))
+  assert.match(text, /^Claude Code: 2\.1\.350, signed in; the CC: rungs run on it$/m)
+  assert.match(text, /^ {2}Claude sign-ins: 2 of 3, used in this order: your usual one, ~\/\.claude-work$/m)
+  assert.match(text, /^ {2}left out: \/srv\/c3 \(Claude Code is not signed in in \/srv\/c3\)$/m)
+  assert.doesNotMatch(formatDoctor(doctorModels({ claude: { ready: true, version: "2.1.350", why: null } })), /sign-ins/)
+  assert.match(formatDoctor(doctorModels({})), /^child engines: none on this host/m, "with no Claude Code connected, as before")
+  assert.doesNotMatch(text, /^child engines/m)
+})

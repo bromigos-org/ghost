@@ -107,6 +107,12 @@ export function formatDoctor(report, { unicode = true, paint = (_role, text) => 
   if (claude?.checked === false) out.push("Claude Code: not checked; the CC: rungs are taken to run on it")
   else if (claude) out.push(claude.ready ? `Claude Code: ${claude.version}, signed in; the CC: rungs run on it` : `Claude Code: off (${claude.why}); the CC: rungs are skipped`)
   else out.push(`child engines: ${report.engines.length ? report.engines.join(", ") : "none on this host (CC: rungs are skipped)"}`)
+  // With more than one sign-in: each in the order the CC: rungs take them, and why one is left out.
+  if (claude?.accounts) {
+    const signed = claude.accounts.filter((one) => one.ready)
+    out.push(`  Claude sign-ins: ${signed.length} of ${claude.accounts.length}, used in this order: ${signed.map((one) => one.folder ?? "your usual one").join(", ") || "none"}`)
+    for (const one of claude.accounts.filter((one) => !one.ready)) out.push(`  left out: ${one.folder ?? "your usual one"} (${one.why})`)
+  }
   out.push("")
   const noGateway = named.length && !g.checked && !g.url
   const up = (role) =>

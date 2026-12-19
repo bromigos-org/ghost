@@ -13,7 +13,7 @@ It shows each kind, whether it is connected, and what it needs. Pick a number; p
 | ChatGPT | your ChatGPT plan | approve it in the browser, or with a code from another device |
 | GitHub Copilot | your Copilot plan | approve a code on github.com |
 | An API key | OpenAI, Anthropic, Gemini or OpenRouter, billed for what you use | paste the key; it is not shown |
-| Claude Code | the Claude Code program you installed, on your own Claude plan | sign in there once, with `/login` ([claude-code.md](claude-code.md)) |
+| Claude Code | the Claude Code program you installed, on your own Claude plan; more plans take turns | sign in there once, with `/login`; another plan: `ghost setup --claude --account FOLDER` ([claude-code.md](claude-code.md#more-than-one-claude-plan)) |
 | Local models | Ollama, LM Studio or vLLM on your own computers | name the ones ghost found |
 | A gateway | one address of your own that serves several models | give its address and key |
 

@@ -21,7 +21,29 @@ plan.
 
 It is off until you do this, even with `claude` installed: ghost sends your code only to models you connect.
 `ghost setup --no-claude` turns it off again. It writes ghost.json's `claude`: `true`, or
-`{ "command": "/path/to/claude", "lead": true }`.
+`{ "command": "/path/to/claude", "lead": true, "accounts": [] }`.
+
+## More than one Claude plan
+
+If you have more than one Claude plan, ghost can take turns on them. Sign in to each one yourself, each in a
+Claude Code folder of its own, then add the folder:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-work claude      # then /login there, with the other account
+ghost setup --claude --account ~/.claude-work
+ghost setup --claude --no-account ~/.claude-work   # stop using it
+```
+
+ghost.json then says `"claude": { "accounts": ["~/.claude-work"] }`. Your usual sign-in comes first, then each folder
+in the order you added it. When one plan runs out, the session goes on with the next sign-in: a new Claude Code
+program starts there from the session's history, and OpenCode tries the step again. The sign-in that ran out is
+passed over until its reset (or for an hour, when Claude Code gave no reset time). Only when every sign-in is out
+does the session move down its chain to ChatGPT, Copilot and your own models, and it comes back at the earliest reset.
+
+Each folder is checked like your usual sign-in (`claude auth status` with `CLAUDE_CONFIG_DIR` set to it): it must be
+a claude.ai login, never a token, a key or a cloud provider, and one that is signed out is passed over (`ghost doctor
+--models --check` says which). The folder is the only variable ghost sets; one in your own environment is still
+never used. Use plans that are yours: each counts against its own account's limits.
 
 ## Only your own sign-in, and Opus 5.5 at most
 
@@ -29,7 +51,8 @@ It is off until you do this, even with `claude` installed: ghost sends your code
   `CLAUDE*` variable and without any settings file, yours or a repository's. So a token, API key, gateway
   address, cloud provider, API key helper or `CLAUDE_CONFIG_DIR` from there never reaches it. When the only
   sign-in is one of those, the engine stays off and the doctor says why. If Claude Code ever reports that it
-  would use another credential, ghost stops it.
+  would use another credential, ghost stops it. The one exception is a folder you added with `--account`: ghost
+  sets `CLAUDE_CONFIG_DIR` to it, and to nothing else, and checks its sign-in the same way.
 - **Opus 5.5 and smaller:** a `CC:` rung names a version, such as `CC:opus-5.5`, `CC:sonnet-5` or `CC:haiku-4.5`. A
   Fable model, a newer Opus, or a name with no version (`opus`, `best`) is skipped in a chain and refused
   if asked for by name. ghost sets no fallback model, and stops Claude Code if it moves to another one.
