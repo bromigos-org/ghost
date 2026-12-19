@@ -152,7 +152,7 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
       if (resumedFrom) return null
     }
     // Waiting for the store may have taken it past its time: left for the next sweep to end and say so.
-    if (resumedFrom && Date.parse(until) <= now()) return null
+    if (resumedFrom && Date.parse(until) <= now()) return { expired: true }
     const child = spawnCommand(command, { cwd: folder ?? undefined, env: { ...process.env, GHOST_SESSION_ID: session, GHOST_MONITOR_ID: id } })
     monitor.pid = child.pid
     monitor.kill = () => {
@@ -265,6 +265,10 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
         continue
       }
       const monitor = launch({ ...record, resumable: true, resumedFrom: true })
+      if (monitor?.expired) {
+        await drop(`ran out of time (${record.timeoutMinutes} min)`, "timed_out")
+        continue
+      }
       if (!monitor) {
         done.left.push(record.id)
         continue

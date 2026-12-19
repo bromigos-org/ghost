@@ -368,3 +368,21 @@ test("stopped on purpose then closed with ghost stays stopped; a record finished
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a monitor whose time runs out while it is being started again is ended and its session told", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mon-"))
+  try {
+    const store = path.join(dir, "monitors.json")
+    let clock = Date.now()
+    const record = { id: "mon_edge", session: "ses_edge", agent: "lead", folder: dir, command: "sleep 30", description: "edge", timeoutMinutes: 60, started: new Date(clock).toISOString(), until: new Date(clock + 60_000).toISOString(), resumable: true, owner: 999999, pid: null }
+    monitorStore(store).put(record)
+    // Its rules take two minutes to read: by the time it would start, its time is up.
+    const next = setup({ options: { store }, alive: () => false, orphansOf: () => [], now: () => clock, rules: () => ((clock += 120_000), [{ action: "*", resource: "*", effect: "allow" }]) })
+    assert.deepEqual(await next.monitors.resume(), { resumed: [], ended: ["mon_edge"], left: [] })
+    assert.match(next.woken[0].text, /ran out of time \(60 min\)/)
+    assert.deepEqual(monitorStore(store).all(), [])
+    assert.equal(next.monitors.running.size, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
