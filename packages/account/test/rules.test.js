@@ -128,7 +128,7 @@ test("only pages people made and last changed are rules: a ghost's page or a gho
   assert.match(await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([PAGES[0], pages[1]]).fetchImpl }), /pages \(company-rules\)/)
   // Rules pages there, none usable: a failure (the copy stays), never "no rules".
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([pages[1]]).fetchImpl }), /not ones a person made/)
-  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([{ ...PAGES[1], page_id: "bad" }]).fetchImpl }), /not ones a person made/)
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([{ ...PAGES[1], page_id: "bad" }]).fetchImpl }), /has no id ghost can read/)
 })
 
 test("a huge or broken page can't hold ghost up: its HTML is cut, and an unclosed script takes the rest with it", () => {
@@ -179,6 +179,13 @@ test("an entry with no name or id, a page with no words, and words like x < limi
     new URL(url).pathname.includes("/pages/pg_")
       ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, version: 1, versions: [{ version: 1, by: { kind: "person" } }] }))
       : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
-  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: empty }), /not ones a person made/, "a page with no declaration keeps the copy")
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: empty }), /has no words ghost can read/, "a page with no declaration keeps the copy")
   assert.equal(htmlText("<p>x < limit and y > 2; a < li and b > c; <li class=\"r\">one</li><br/>two</p>"), "x < limit and y > 2; a < li and b > c;\n- one\ntwo")
+})
+
+test("never a good copy replaced by part: a rules page seen in a partial list, one topic without words, a list item of punctuation", async () => {
+  const seenThenGone = async (url) => (new URL(url).search ? new Response(JSON.stringify({ pages: [] })) : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }], more: true })))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: seenThenGone }), /not found again/)
+  const oneBlank = [PAGES[1], { page_id: id(9), name: "company-rules-blank", declaration: { title: "Blank", widgets: [{ kind: "html", options: { html: "<ul><li></li></ul>" } }] } }]
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore(oneBlank).fetchImpl }), /company-rules-blank has no words/)
 })

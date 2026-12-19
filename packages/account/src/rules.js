@@ -107,23 +107,29 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   const isRules = (page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`)
   // Only a whole list is used: one given in part could leave a rules page out. The shelf first, then the word.
   let pages = null
+  let seenInPart = false
   for (const q of ["", "?q=rules"]) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
     if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
-    if (listed.more || listed.next || listed.cursor || listed.next_cursor) continue
+    if (listed.more || listed.next || listed.cursor || listed.next_cursor) {
+      seenInPart ||= listed.pages.some(isRules)
+      continue
+    }
     pages = listed.pages.filter(isRules)
     if (pages.length) break
   }
   if (pages === null) throw new Error("the store listed only part of the company's pages")
+  // "None" only when no list showed one: a rules page seen in a partial list and missed by the search is a failure.
+  if (!pages.length && seenInPart) throw new Error("a rules page the store listed in part was not found again")
   if (!pages.length) return null
-  // One page's words, when a person made and last changed it; null otherwise.
+  // One page's words when a person made and last changed it; null for a page that isn't a person's (left out).
+  // A page that can't be read, or has no words, fails the whole read, so a good copy is never replaced by part.
   const read = async (page) => {
-    if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) return null
+    if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) throw new Error(`the rules page ${page.name} has no id ghost can read`)
     const data = await storeCall({ store, token, path: `/v1/t/${company}/pages/${page.page_id}`, fetchImpl })
     if (!byPeople(data)) return null
-    // A page with no words ghost can read is not a page of rules.
     const words = data.declaration && typeof data.declaration === "object" ? pageText(data.declaration) : ""
-    if (!words.trim()) return null
+    if (!/[\p{L}\p{N}]/u.test(words)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
     return { name: page.name, text: `## ${data.declaration.title ?? page.title ?? page.name}\n\n${words}` }
   }
   const topics = pages.filter((page) => page.name !== RULES_PAGE).sort((a, b) => a.name.localeCompare(b.name))
