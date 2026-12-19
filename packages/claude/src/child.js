@@ -166,7 +166,10 @@ export function programIdentity(file) {
 
 // identity: the program as claudeStatus checked it (programIdentity), required: a program that was not checked, or
 // is no longer that file (updated, replaced, relinked), is not started.
-export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
+// box: for `ghost --sandbox`, the box the program runs in (packages/box claude.js claudeBox): paths() says where this
+// child's folder (its MCP socket and settings), node and the bridge are inside it, and command({ file, args, env, dir })
+// gives what to start instead of the program itself.
+export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on, box = null }) {
   const model = claudeModel(asked)
   if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
   if (typeof identity !== "string") throw Object.assign(new Error("ghost starts only a Claude Code it has checked (ghost doctor --models checks it)"), { code: "program_unchecked" })
@@ -208,9 +211,14 @@ export async function createClaudeChild({ file, identity = null, node = process.
     server.listen(at("s"), resolve)
   })
 
-  const mcpFile = write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: node, args: [BRIDGE, at("s")], alwaysLoad: true } } }))
-  const systemFile = write("system.md", systemText(system, tools))
-  const child = spawn(file, claudeArgs({ model, mcpFile, systemFile }), { cwd: cwd ?? undefined, env: { ...env, ...CHILD_ENV }, stdio: ["pipe", "pipe", "pipe"] })
+  const inBox = box ? box.paths({ dir, node, bridge: BRIDGE }) : null
+  const there = inBox ?? { dir, node, bridge: BRIDGE }
+  const thereAt = (name) => path.join(there.dir, name)
+  write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: there.node, args: [there.bridge, thereAt("s")], alwaysLoad: true } } }))
+  write("system.md", systemText(system, tools))
+  const args = claudeArgs({ model, mcpFile: thereAt("mcp.json"), systemFile: thereAt("system.md") })
+  const run = box ? box.command({ file, args, env: { ...env, ...CHILD_ENV }, dir }) : { command: file, args, env: { ...env, ...CHILD_ENV }, cwd: cwd ?? undefined }
+  const child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ["pipe", "pipe", "pipe"] })
   let stderr = ""
   const ended = (code, signal, message = "") => {
     if (closed) return

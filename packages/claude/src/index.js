@@ -136,7 +136,8 @@ const older = (a, b) => {
 // Whether the engine can run now, from the program's own answers:
 // { ready, file, version, method, why } (why: plain words when it is not ready). With accounts in ghost.json, also
 // `accounts`: [{ folder, ready, method, why }], your usual sign-in first (folder null); ready when any one is.
-export async function claudeStatus({ command = "claude", accounts = [] } = {}, { env = process.env, timeoutMs = 10_000 } = {}) {
+// box: for `ghost --sandbox`, the check runs in the Claude box (packages/box claude.js checkBox).
+export async function claudeStatus({ command = "claude", accounts = [] } = {}, { env = process.env, timeoutMs = 10_000, box = null } = {}) {
   const file = findClaude(command, env)
   const none = { ready: false, file, version: null, method: null }
   if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in (/login)` }
@@ -145,7 +146,7 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
-  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000) })
+  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000), box: box ? box(file) : null })
   if (!text.ok) return { ...none, version, why: text.why }
   // The program ghost asks and starts is the one that was checked: its real path, and the file as it was then
   // (`identity`, which createClaudeChild compares before each start).
@@ -207,10 +208,12 @@ export function programStamp(file, version) {
   return identity ? { real: identity.split("\0")[0], identity, key: `${identity}\0${version}` } : null
 }
 
-export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000 } = {}) {
+export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000, box = null } = {}) {
   const stamp = programStamp(file, version)
   if (!stamp) return { ok: false, opened: false, why: `ghost could not check ${file}, so it doesn't use it` }
-  if (!textChecked.has(stamp.key)) textChecked.set(stamp.key, checkText(stamp.real, { env, timeoutMs }).catch((error) => ({ ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.message ?? error).slice(0, 80)}), so it doesn't use it` })))
+  const key = box ? `${stamp.key}\0box` : stamp.key
+  stamp.key = key
+  if (!textChecked.has(stamp.key)) textChecked.set(stamp.key, checkText(stamp.real, { env, timeoutMs, box }).catch((error) => ({ ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.message ?? error).slice(0, 80)}), so it doesn't use it` })))
   const result = await textChecked.get(stamp.key)
   if (!result.ok && !result.opened) textChecked.delete(stamp.key)
   return result.ok ? { ...result, real: stamp.real, identity: stamp.identity } : result
@@ -228,7 +231,10 @@ function userTexts(raw) {
   return body.messages.filter((message) => message?.role === "user").flatMap((message) => (typeof message.content === "string" ? [message.content] : Array.isArray(message.content) ? message.content.filter((block) => block?.type === "text").map((block) => String(block.text)) : []))
 }
 
-async function checkText(file, { env, timeoutMs }) {
+// box (ghost --sandbox, packages/box claude.js checkBox): the check runs the program in the Claude box, as a session
+// would, with this check's own folders in the places of a session's: box({ dir, args, env }) -> { command, args, env,
+// places: { home, work, config, settings }, listen } (listen: the Unix socket the box's network leads to).
+async function checkText(file, { env, timeoutMs, box = null }) {
   let dir = null
   const requests = []
   let sent = 0
@@ -236,6 +242,8 @@ async function checkText(file, { env, timeoutMs }) {
   let tooMuch = false
   const service = http.createServer((request, response) => {
     let body = ""
+    // The box's own way out keeps one request open while it lives (packages/box inside.mjs).
+    if (request.url === "/hold") return response.writeHead(200).flushHeaders()
     if (++started > MOST_REQUESTS) return (tooMuch = true), request.destroy()
     request.setEncoding("utf8")
     request.on("data", (chunk) => {
@@ -262,12 +270,18 @@ async function checkText(file, { env, timeoutMs }) {
     fs.writeFileSync(at("home", "folder", `${named.folder}.txt`), "\n")
     fs.writeFileSync(at("system.txt"), "Answer briefly.")
     fs.writeFileSync(at("mcp.json"), JSON.stringify({ mcpServers: {} }))
-    await new Promise((resolve, reject) => (service.once("error", reject), service.listen(0, "127.0.0.1", resolve)))
-    const own = { PATH: env.PATH ?? "/usr/bin:/bin", HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${service.address().port}`, ANTHROPIC_API_KEY: "sk-made-up-for-ghost-s-check", DISABLE_AUTOUPDATER: "1", ...CHILD_ENV }
-    const text = (ask) => `@${at("home", "absolute.txt")}\n${ask}\n@~/home.txt and @relative.txt, @"${at("home", "with space.txt")}" and @${at("home", "folder")}`
+    const own = { PATH: env.PATH ?? "/usr/bin:/bin", HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_API_KEY: "sk-made-up-for-ghost-s-check", DISABLE_AUTOUPDATER: "1", ...CHILD_ENV }
+    const boxed = box ? box({ dir, env: own }) : null
+    const places = boxed?.places ?? { home: at("home"), work: at("work"), config: at("config"), settings: dir }
+    if (boxed) await new Promise((resolve, reject) => (service.once("error", reject), service.listen(boxed.listen, resolve)))
+    else await new Promise((resolve, reject) => (service.once("error", reject), service.listen(0, "127.0.0.1", resolve)))
+    own.ANTHROPIC_BASE_URL = boxed ? boxed.baseUrl : `http://127.0.0.1:${service.address().port}`
+    const text = (ask) => `@${path.posix.join(places.home, "absolute.txt")}\n${ask}\n@~/home.txt and @relative.txt, @"${path.posix.join(places.home, "with space.txt")}" and @${path.posix.join(places.home, "folder")}`
     const asked = [mark(), mark(), mark()].map(text)
     const message = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}\n`
-    const child = spawn(file, claudeArgs({ model: "claude-haiku-4-5", mcpFile: at("mcp.json"), systemFile: at("system.txt") }), { cwd: at("work"), env: own, stdio: ["pipe", "ignore", "ignore"] })
+    const args = claudeArgs({ model: "claude-haiku-4-5", mcpFile: path.posix.join(places.settings, "mcp.json"), systemFile: path.posix.join(places.settings, "system.txt") })
+    const run = boxed ? boxed.start({ args, env: { ...own, HOME: places.home, CLAUDE_CONFIG_DIR: places.config } }) : { command: file, args, env: own, cwd: at("work") }
+    const child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ["pipe", "ignore", "ignore"] })
     let timedOut = false
     const ended = new Promise((resolve) => (child.on("exit", resolve), child.on("error", resolve)))
     const timer = setTimeout(() => ((timedOut = true), child.kill("SIGKILL")), timeoutMs)
