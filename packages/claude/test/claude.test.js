@@ -193,7 +193,15 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
   assert.equal(await claudeSetup(["--claude", "--account", "~/.a", "--account", "~/.b"], io()), 2)
   assert.equal(await claudeSetup(["--claude", "--account", "/x"], io()), 2, "only a folder ghost.json takes")
   assert.equal(await claudeSetup(["--claude", "--account", "/home/me/.claude"], io()), 1, "your usual folder is not another sign-in")
-  assert.equal(accountFolder("/bin/../share", {}), fs.realpathSync("/bin/../share"), "\"..\" after links, as the file system takes it")
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-dots-"))
+  try {
+    fs.mkdirSync(path.join(tree, "real", "deep"), { recursive: true })
+    fs.symlinkSync(path.join(tree, "real", "deep"), path.join(tree, "link"))
+    // link/.. is real/ on disk; taken before the link it would be the tree itself.
+    assert.equal(accountFolder(path.join(tree, "link") + "/..", {}), fs.realpathSync(path.join(tree, "real")), "\"..\" after links, as the file system takes it")
+  } finally {
+    fs.rmSync(tree, { recursive: true, force: true })
+  }
   saved = { claude: { command: FAKE, accounts: ["~/.claude-work", "~/.out"] } }
   assert.equal(await claudeSetup(["--claude", "--account", "/home/me/.out"], io({ FAKE_CLAUDE_SIGNED_OUT: "/home/me/.out" })), 1, "an alias of a signed-out one is checked too")
   saved = { claude: { command: FAKE, accounts: ["~/.claude-work"] } }
