@@ -512,3 +512,24 @@ test("sandbox setup runs no program it would not take, asks nothing of your othe
   assert.ok(!fs.existsSync(path.join(home, "new")))
   assert.equal(started, null)
 })
+
+test("folders are placed one way on both sides of each check: links first, then \"..\", and a folder not there by its nearest real one", async (t) => {
+  const { plannedFolder, sandboxFolderWhy } = await import("../src/index.js")
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ghost-placed-")))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const e = { HOME: home, PATH: process.env.PATH }
+  for (const sub of [".ssh/inner", "real-plans", "elsewhere"]) fs.mkdirSync(path.join(home, sub), { recursive: true })
+  fs.symlinkSync(path.join(home, ".ssh", "inner"), path.join(home, "link"))
+  // An existing path with a link and "..": as the system takes it (into ~/.ssh), not as written (~).
+  assert.equal(plannedFolder("~/link/..", e), path.join(home, ".ssh"))
+  fs.mkdirSync(path.join(home, ".ssh", ".claude-sandbox"))
+  fs.writeFileSync(path.join(home, ".ssh", ".claude-sandbox", ".credentials.json"), "{}")
+  assert.match(sandboxFolderWhy("~/link/../.claude-sandbox", {}, e), /would let in your SSH keys/)
+  // Not there: plain names only.
+  assert.equal(plannedFolder("~/elsewhere/../x", e), null)
+  assert.equal(plannedFolder("~/elsewhere/./x", e), null)
+  assert.equal(plannedFolder("~/elsewhere/new", e), path.join(home, "elsewhere", "new"))
+  // A plan folder that isn't there yet, named through a link, still covers the sandbox's folder it would be.
+  fs.symlinkSync(path.join(home, "real-plans"), path.join(home, "plans-link"))
+  assert.match(sandboxFolderWhy("~/real-plans/work", { claude: { accounts: ["~/plans-link/work"] } }, e, { allowMissing: true, allowUnsigned: true }), /one of your Claude plan folders/)
+})

@@ -83,10 +83,12 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env, { allow
   const overlaps = (a, b) => above(a, b) || above(b, a)
   const home = accountFolder("~/", env).replace(/\/+$/, "") || "/"
   if (above(at, home)) return `${folder} is your home folder or above it; the sandbox takes a folder made for it alone`
-  if (overlaps(at, accountFolder("~/.claude", env))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
-  if ((own?.accounts ?? []).some((one) => overlaps(at, accountFolder(one, env)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
+  // Both sides of each comparison placed the same way: where each is, or would be.
+  const placed = (one) => plannedFolder(one, env) ?? accountFolder(one, env)
+  if (overlaps(at, placed("~/.claude"))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
+  if ((own?.accounts ?? []).some((one) => overlaps(at, placed(one)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
   // Never a folder that holds keys or sign-ins, nor one in such a folder or above it (packages/box keptOut).
-  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, kept))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
+  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, placed(kept)))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
   let names
   try {
     const stat = fs.lstatSync(at)
@@ -222,19 +224,27 @@ export function trustedClaude(command = "claude", { env = process.env, within = 
 // there, with the rest of its names as written, none of them "", "." or "..". null when a name isn't plain.
 export function plannedFolder(folder, env = process.env) {
   const written = folder.startsWith("~/") ? `${env.HOME || os.homedir()}/${folder.slice(2)}` : folder === "~" ? env.HOME || os.homedir() : folder
-  const whole = path.resolve(written)
+  if (!path.isAbsolute(written)) return null
+  // There: its real path, as the system takes it (links first, then ".."), the same as accountFolder.
   try {
-    return fs.realpathSync.native(whole)
-  } catch {}
+    return fs.realpathSync.native(written)
+  } catch (error) {
+    if (error?.code !== "ENOENT") return null
+  }
+  // Not there: plain names only, then its nearest folder that is there, by real path, and the rest as written.
+  const names = written.split("/").slice(1)
+  if (names.some((name) => name === "." || name === "..") || names.slice(0, -1).some((name) => name === "")) return null
   const rest = []
-  let at = whole
-  while (!fs.existsSync(at)) {
+  let at = written.replace(/\/+$/, "") || "/"
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...rest)
+    } catch (error) {
+      if (error?.code !== "ENOENT" || at === "/") return null
+    }
     rest.unshift(path.basename(at))
-    if (path.dirname(at) === at) return null
     at = path.dirname(at)
   }
-  if (written.split("/").some((name, i) => i > 0 && (name === "." || name === ".."))) return null
-  return path.join(fs.realpathSync.native(at), ...rest)
 }
 
 // The repository a folder is in (the folder with .git, going up), or null.
