@@ -546,6 +546,13 @@ test("folders are placed one way on both sides of each check: links first, then 
   fs.symlinkSync(path.join(home, "data-real", "inner"), path.join(home, "data-link"))
   const dataHome = { ...e, XDG_DATA_HOME: `${home}/data-link/..` }
   assert.match(sandboxFolderWhy(path.join(home, "data-real", "keyrings"), {}, dataHome, { allowMissing: true, allowUnsigned: true }), /would let in/)
+  // Both places such a name can mean, when both are there: the system's (data-real/keyrings) and the one ghost's own
+  // code makes of it by name (<home>/keyrings). Each is refused.
+  fs.mkdirSync(path.join(home, "data-real", "keyrings"))
+  fs.mkdirSync(path.join(home, "keyrings"))
+  // ghost's own folder under that name is there too, so that it places and is not what refuses them.
+  fs.mkdirSync(path.join(home, "data-real", "ghost-shift"))
+  for (const both of [path.join(home, "data-real", "keyrings"), path.join(home, "keyrings")]) assert.match(sandboxFolderWhy(both, {}, dataHome, { allowMissing: true, allowUnsigned: true }), /would let in/, both)
   // A plan folder that isn't there yet, named through a link, still covers the sandbox's folder it would be.
   fs.symlinkSync(path.join(home, "real-plans"), path.join(home, "plans-link"))
   assert.match(sandboxFolderWhy("~/real-plans/work", { claude: { accounts: ["~/plans-link/work"] } }, e, { allowMissing: true, allowUnsigned: true }), /one of your Claude plan folders/)

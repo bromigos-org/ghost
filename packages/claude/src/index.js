@@ -89,7 +89,10 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env, { allow
   if (overlaps(at, placed("~/.claude"))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
   if ((own?.accounts ?? []).some((one) => overlaps(at, placed(one)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
   // Never a folder that holds keys or sign-ins, nor one in such a folder or above it (packages/box keptOut).
-  for (const [what, folders] of keptOut({ home, env, raw: true })) if (folders.some((kept) => overlaps(at, placed(kept)))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
+  // Each folder kept out, both as the system would take its name (raw, placed) and as ghost's own code puts it together
+  // (path.join, which folds ".." by name): the two can differ, and neither may be overlapped.
+  const keptBoth = [...keptOut({ home, env, raw: true }), ...keptOut({ home, env })]
+  for (const [what, folders] of keptBoth) if (folders.some((kept) => overlaps(at, placed(kept)))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
   let names
   try {
     const stat = fs.lstatSync(at)
