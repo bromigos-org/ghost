@@ -28,7 +28,9 @@ test("off until ghost.json connects it; a bad setting is refused", () => {
 test("only a claude.ai login made on this computer counts: no API key, helper, token or cloud provider", async () => {
   assert.match((await claudeStatus({ command: "no-such-claude" }, { env: env() })).why, /there is no no-such-claude program/)
   const status = (more) => claudeStatus({ command: FAKE }, { env: env(more) })
-  assert.deepEqual(await status({}), { ready: true, file: FAKE, version: "2.1.350", method: "claude.ai", why: null })
+  const { identity, ...rest } = await status({})
+  assert.deepEqual(rest, { ready: true, file: FAKE, version: "2.1.350", method: "claude.ai", why: null })
+  assert.equal(identity.split("\0")[0], FAKE)
   for (const [method, words] of [["api_key", /an API key/], ["api_key_helper", /an API key helper/], ["oauth_token", /a token/], ["third_party", /a cloud provider/]]) {
     const found = await status({ FAKE_CLAUDE_AUTH: method })
     assert.equal(found.ready, false, method)
@@ -280,6 +282,13 @@ test("Claude Code is used only when it keeps a message to text: checked once per
   assert.equal((await textOnly(swapped, "2.1.350", { env: env() })).ok, true)
   fs.writeFileSync(swapped, `#!/bin/sh\nFAKE_CLAUDE_EXPANDS=1 exec "${process.execPath}" "${FAKE}" "$@"\n# replaced\n`)
   assert.equal((await textOnly(swapped, "2.1.350", { env: env() })).opened, true, "a program replaced in place is checked again")
+  // Ready, then replaced before a session starts it: not started.
+  const ready = variant("ready", "")
+  const status = await claudeStatus({ command: ready }, { env: env() })
+  assert.equal(status.ready, true, status.why)
+  assert.equal(typeof status.identity, "string")
+  fs.appendFileSync(ready, "# updated\n")
+  await assert.rejects(createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env: env(), on: () => {} }), /changed since ghost checked it/)
   // A check that doesn't end in time is not known: not used, and tried again.
   const slow = variant("slow", "sleep 5;")
   const timed = await textOnly(slow, "2.1.350", { env: env(), timeoutMs: 300 })

@@ -28,7 +28,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { CHILD_ENV, claudeArgs, NO_SETTINGS } from "./child.js"
+import { CHILD_ENV, claudeArgs, NO_SETTINGS, programIdentity } from "./child.js"
 import { isKeyName } from "../../keys/src/index.js"
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
@@ -145,10 +145,11 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
-  const text = await textOnly(file, version, { env })
+  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000) })
   if (!text.ok) return { ...none, version, why: text.why }
-  // The program ghost starts is the one that was checked: its real path.
-  const checked = programStamp(file, version)?.real ?? file
+  // The program ghost asks and starts is the one that was checked: its real path, and the file as it was then
+  // (`identity`, which createClaudeChild compares before each start).
+  const checked = text.real
   const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
   const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
   // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
@@ -157,11 +158,12 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   // Each folder is resolved once: the program is checked, and later started, in that same folder (`path`).
   const signIns = await Promise.all([null, ...accounts].map(async (folder) => {
     const dir = folder ? accountFolder(folder, env) : null
-    return { ...(await signIn(file, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
+    return { ...(await signIn(checked, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
   }))
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
-  return { ready, file: checked, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
+  if (programIdentity(checked) !== text.identity) return { ...none, version, why: "Claude Code changed while ghost checked it: ask again" }
+  return { ready, file: checked, identity: text.identity, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
 }
 
 // One sign-in, from `claude auth status` with its environment: { folder, ready, method, why }.
@@ -184,8 +186,8 @@ async function signIn(file, env, folder, timeoutMs, note = "") {
 // Whether this Claude Code keeps a message to text: told to (CHILD_ENV's CLAUDE_CODE_DISABLE_ATTACHMENTS), it must
 // not add a file or folder a message names with "@" to what goes to the model. A compatibility check of the program
 // you installed (it runs as you, like every use of it), not a guard against a program that means harm: it is run as
-// ghost starts it, against a stand-in model service on this computer, with a made-up key and a home and settings
-// folder of its own, so this check uses no sign-in and sends nothing off the computer. It tries every form of "@"
+// ghost starts it, pointed at a stand-in model service on this computer (127.0.0.1), with a made-up key and a home and
+// settings folder of its own: it is given no sign-in, and no address but that one. It tries every form of "@"
 // seen to add something: at the start, after a space or a new line, by absolute, "~/", relative and quoted path, and
 // a folder, each with a marker of its own, in three messages: text, a text block, and a picture then a text block.
 // { ok, why }: ok only when each message reached the service whole, as a model request, and no marker did. Anything
@@ -197,15 +199,12 @@ async function signIn(file, env, folder, timeoutMs, note = "") {
 const textChecked = new Map()
 const PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
 const MOST_SENT = 16 << 20
+const MOST_REQUESTS = 50
 
+export { programIdentity } from "./child.js"
 export function programStamp(file, version) {
-  try {
-    const real = fs.realpathSync(file)
-    const stat = fs.statSync(real)
-    return { real, key: [real, version, stat.dev, stat.ino, stat.size, stat.mtimeMs].join("\0") }
-  } catch {
-    return null
-  }
+  const identity = programIdentity(file)
+  return identity ? { real: identity.split("\0")[0], identity, key: `${identity}\0${version}` } : null
 }
 
 export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000 } = {}) {
@@ -214,7 +213,7 @@ export async function textOnly(file, version, { env = process.env, timeoutMs = 3
   if (!textChecked.has(stamp.key)) textChecked.set(stamp.key, checkText(stamp.real, { env, timeoutMs }).catch((error) => ({ ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.message ?? error).slice(0, 80)}), so it doesn't use it` })))
   const result = await textChecked.get(stamp.key)
   if (!result.ok && !result.opened) textChecked.delete(stamp.key)
-  return result
+  return result.ok ? { ...result, real: stamp.real, identity: stamp.identity } : result
 }
 
 // The user text of a model request, or null when it is not one ghost can read whole.
@@ -233,12 +232,14 @@ async function checkText(file, { env, timeoutMs }) {
   let dir = null
   const requests = []
   let sent = 0
+  let started = 0
   let tooMuch = false
   const service = http.createServer((request, response) => {
     let body = ""
+    if (++started > MOST_REQUESTS) return (tooMuch = true), request.destroy()
     request.setEncoding("utf8")
     request.on("data", (chunk) => {
-      sent += chunk.length
+      sent += Buffer.byteLength(chunk)
       if (sent > MOST_SENT) return (tooMuch = true), request.destroy()
       body += chunk
     })
@@ -280,6 +281,7 @@ async function checkText(file, { env, timeoutMs }) {
     const unknown = (what) => ({ ok: false, opened: false, why: `ghost could not check that this Claude Code keeps a message to text (${what}), so it doesn't use it` })
     if (tooMuch) return unknown("it sent more than a check needs")
     if (timedOut) return unknown("it did not end in time")
+    if (requests.length !== started) return unknown("a request it did not finish")
     const delivered = requests.filter((one) => one.method === "POST" && one.path === "/v1/messages").map((one) => userTexts(one.body))
     if (delivered.some((texts) => texts === null)) return unknown("a request ghost could not read")
     if (!asked.every((whole) => delivered.some((texts) => texts.includes(whole)))) return unknown("its messages did not reach a stand-in service whole")

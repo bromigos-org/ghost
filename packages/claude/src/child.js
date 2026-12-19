@@ -153,7 +153,21 @@ function removeAll() {
 
 // tools: [{ name, description, inputSchema }]. node: the Node that runs bridge.mjs.
 // Throws for a model ghost never runs on Claude Code, whoever asked for it.
-export async function createClaudeChild({ file, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
+// The program file as it is on disk: its real path, device, inode, size and modification time; null when it isn't there.
+export function programIdentity(file) {
+  try {
+    const real = fs.realpathSync(file)
+    const stat = fs.statSync(real)
+    return [real, stat.dev, stat.ino, stat.size, stat.mtimeMs].join("\0")
+  } catch {
+    return null
+  }
+}
+
+// identity: the program as claudeStatus checked it (programIdentity); when given, a program that is no longer that
+// file (updated, replaced, relinked) is not started.
+export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
+  if (identity !== null && programIdentity(file) !== identity) throw Object.assign(new Error("Claude Code changed since ghost checked it: start the session again, and ghost checks it again"), { code: "program_changed" })
   const model = claudeModel(asked)
   if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
   const base = env.XDG_RUNTIME_DIR && fs.existsSync(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()

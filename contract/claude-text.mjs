@@ -9,7 +9,8 @@
 // 2. ghost's own check (textOnly) passes this claude, and fails one that drops the switch: ghost then won't use it
 // 3. as ghost runs it (createClaudeChild): the message reaches the model, the file named in it does not, the turn
 //    ends well, and a message that starts with "/" reaches the model as text
-// 4. code with "@" that the model writes comes to ghost as the model wrote it, in the stream and in the tool call
+// 4. code with "@" that the model writes comes to ghost as the model wrote it, in the finished message and in the tool
+//    call (the adapter's own assembly of streamed pieces is not checked here)
 
 import { execFileSync, spawn } from "node:child_process"
 import crypto from "node:crypto"
@@ -91,13 +92,16 @@ async function direct(text, { switchOn }) {
   await new Promise((resolve) => child.on("exit", resolve))
   clearTimeout(timer)
   const sent = seen.slice(before)
-  return { requests: sent.length, read: sent.some((body) => body.includes(secret) && body.includes(other)), asked: sent.some((body) => body.includes("ASKED-THIS")) }
+  return { requests: sent.length, read: sent.some((body) => body.includes(secret) || body.includes(other)), asked: sent.some((body) => body.includes("ASKED-THIS")), both: sent.some((body) => body.includes(secret)) && sent.some((body) => body.includes(other)) }
 }
 
 const neither = await direct(`ASKED-THIS ${mention}`, { switchOn: false })
-check(neither.asked && neither.read, "without the switch, Claude Code reads a file a message names with @ (the check can see a read)", JSON.stringify(neither))
+check(neither.asked && neither.read && neither.both, "without the switch, Claude Code reads a file a message names with @ (the check can see a read)", JSON.stringify(neither))
 
 const program = findClaude(CLAUDE, process.env)
+const switched = await direct(`ASKED-THIS ${mention}`, { switchOn: true })
+check(switched.asked && !switched.read, "with the switch, the same message reaches the model and the files named in it do not", JSON.stringify(switched))
+
 const own = await textOnly(program, "under-test", { env })
 check(own.ok, "ghost's own check passes this claude", own.why ?? "")
 // A program that drops the switch: claudeStatus, as ghost asks before it uses Claude Code, says it is not ready.
