@@ -151,6 +151,9 @@ test("more Claude sign-ins: each checked on its own folder, your usual one first
     const keyed = await claudeStatus({ command: FAKE, accounts: ["/srv/k"] }, { env: env({ FAKE_CLAUDE_AUTH: "api_key" }) })
     assert.deepEqual(keyed.accounts.map((one) => one.ready), [false, false])
     assert.match(keyed.accounts[1].why, /in \/srv\/k is signed in with an API key, not with your own Claude plan/)
+    // The same folder twice, or your usual folder, counts once.
+    const twice = await claudeStatus({ command: FAKE, accounts: ["~/.w", "/home/me/.w", "~/.claude"] }, { env: env({ HOME: "/home/me" }) })
+    assert.deepEqual(twice.accounts.map((one) => one.folder), [null, "~/.w"])
     // Without accounts in ghost.json, the answer is as it always was.
     assert.equal("accounts" in (await claudeStatus({ command: FAKE }, { env: env() })), false)
   } finally {

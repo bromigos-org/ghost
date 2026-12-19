@@ -288,3 +288,19 @@ test("a reset already past, or Claude's own words for a limit, never loop or rea
   assert.doesNotMatch(error.message + error.responseBody, /usage limit|rate limit|claude_code_usage_limit|signed_out/i)
   assert.equal((await step([])).text, "on work")
 })
+
+test("a program kept for a session is not used again once its sign-in is passed over; a later guess never shortens a known reset", async (t) => {
+  let clock = Date.now()
+  const { step, log, models } = rig(t, { accounts: [null, "/accounts/work"], now: () => clock })
+  assert.equal((await step([user("one")], { session: "ses_a" })).text, "HEARD one")
+  const reset = Math.floor(clock / 1000) + 3 * 3600
+  // Another session finds the usual sign-in's plan out, with its reset.
+  await step([fake({ limit: reset, account: "default" })], { session: "ses_b" }).catch(() => null)
+  // ses_a's kept program is on that sign-in: its next turn starts a new one, on the next sign-in.
+  await step([user("two")], { session: "ses_a" })
+  assert.equal(log().filter((entry) => entry.argv).at(-1).account, "/accounts/work")
+  assert.equal(models.accounts()[0].heldUntil, reset * 1000)
+  // A third run on that sign-in with no reset given would hold it an hour; the known three hours stay.
+  await step([fake({ limit: reset - 7200, account: "/accounts/work" })], { session: "ses_c" }).catch(() => null)
+  assert.equal(models.accounts()[0].heldUntil, reset * 1000)
+})

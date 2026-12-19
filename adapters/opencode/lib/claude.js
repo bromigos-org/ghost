@@ -130,7 +130,14 @@ export function createClaudeModels({ file, node, accounts = [null], folderOf = a
   // first one not held.
   const held = new Map()
   const freeAccount = () => accounts.findIndex((_, i) => !(held.get(i)?.until > now()))
-  const earliestReset = () => Math.min(...[...held.values()].filter((hold) => hold.why === "limit").map((hold) => hold.until))
+  // When the first sign-in may work again, whichever kind of hold it is under.
+  const earliestReset = () => Math.min(...[...held.values()].map((hold) => hold.until))
+  const isHeld = (account) => held.get(account)?.until > now()
+  // A later hold of the same sign-in never shortens the one it has (one run's known reset against another's guess).
+  const hold = (account, until, why) => {
+    const was = held.get(account)
+    if (!(was?.until > until)) held.set(account, { until, why })
+  }
   // Every sign-in is held: the plan limit when any one ran out (with the earliest reset), else the sign-in's error.
   const allOut = (message) =>
     [...held.values()].some((hold) => hold.why === "limit")
@@ -150,7 +157,7 @@ export function createClaudeModels({ file, node, accounts = [null], folderOf = a
     // Claude's reset is seconds since the epoch; one already past (or none) holds it for holdMs instead.
     const resetsAt = limit ? error.data?.error?.resets_at : null
     const until = Number.isFinite(resetsAt) && resetsAt * 1000 > now() ? resetsAt * 1000 : now() + settings.holdMs
-    held.set(run.account, { until, why: limit ? "limit" : "signed_out" })
+    hold(run.account, until, limit ? "limit" : "signed_out")
     // Worded so it reads as neither a plan limit nor a sign-in to plan fallover: OpenCode only tries the step again.
     const why = limit ? `its plan is out until ${new Date(until).toISOString()}` : "it is not signed in now"
     if (freeAccount() !== -1) return claudeError({ status: 503, code: "claude_code_next_account", message: `A Claude sign-in was passed over (${why}); going on with your next one`, retry: true })
@@ -401,7 +408,8 @@ export function createClaudeModels({ file, node, accounts = [null], folderOf = a
     const key = sha([model, systemText(system, tools)])
     const cwd = await folderOf(session)
     let run = sessions.get(session)
-    const more = run && run.key === key && run.cwd === cwd ? next(run, messages) : null
+    // A program kept from before goes on only while its sign-in is not passed over.
+    const more = run && run.key === key && run.cwd === cwd && !isHeld(run.account) ? next(run, messages) : null
     if (!more) {
       if (run) drop(run)
       run = await start({ session, model, system, tools, key, cwd })

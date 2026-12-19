@@ -137,6 +137,9 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
   const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
   const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
+  // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
+  const seen = new Set([accountFolder("~/.claude", env)])
+  accounts = accounts.filter((folder) => !seen.has(accountFolder(folder, env)) && seen.add(accountFolder(folder, env)))
   const signIns = await Promise.all([null, ...accounts].map((folder) => signIn(file, accountEnv(env, folder), folder, timeoutMs, folder ? "" : note)))
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
