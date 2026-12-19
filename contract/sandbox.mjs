@@ -241,12 +241,32 @@ if (REFUSES) {
         return false
       }
     })
-    const up = await until(() => inBox().length > 1, 90_000)
+    // Killed while the job's own command runs in the box: not while ghost is still making the box (a helper box
+    // that ends by itself would count as left over).
+    const jobRuns = () => inBox().some((pid) => {
+      try {
+        return fs.readFileSync(`/proc/${pid}/cmdline`, "latin1").includes(mark)
+      } catch {
+        return false
+      }
+    })
+    const up = await until(jobRuns, 90_000)
     run.child.kill("SIGKILL")
-    const ended = await until(() => inBox().length === 0, 5000)
+    // The kernel ends the box's processes when bubblewrap goes; on a busy computer that can take a few seconds.
+    // What this proves is that they all end, with nothing left running: given time, never kept alive.
+    const killed = Date.now()
+    const ended = await until(() => inBox().length === 0, 30_000)
+    const took = Date.now() - killed
     if (process.env.SANDBOX_DEBUG) for (const pid of inBox()) console.log(pid, fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^(PPid|NSpid|NSsid).*$/gm).join(" "), fs.readFileSync(`/proc/${pid}/cmdline`, "latin1"))
-    const left = inBox().map((pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, "latin1").replace(/\0/g, " ").slice(0, 160) } catch { return pid } })
-    check(up && ended, "when the part outside is killed, everything in the sandbox ends", `${up ? "" : "the job did not start;"} ${left.length} left: ${left.join(" | ")}`)
+    const left = inBox().map((pid) => {
+      try {
+        const state = /^State:\s*(.*)$/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]
+        return `${pid} (${state}) ${fs.readFileSync(`/proc/${pid}/cmdline`, "latin1").replace(/\0/g, " ").slice(0, 120)}`
+      } catch {
+        return pid
+      }
+    })
+    check(up && ended, "when the part outside is killed, everything in the sandbox ends", `${up ? "" : "the job did not start;"} ${ended ? `all ended in ${took} ms` : `${left.length} left after ${took} ms: ${left.join(" | ")}`}`)
     await pc.close()
   }
 }
