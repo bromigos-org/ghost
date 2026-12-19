@@ -4,7 +4,7 @@
 //
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
 //   ghost run "<message>"               send one message, print its answer, and wait for the jobs the Lead hands work to
-//   ghost --sandbox [run "<message>"]  the whole session in a box (Linux, bubblewrap): no home, no keys, no network
+//   ghost --sandbox [run "<message>" | serve]  the whole session in a box (Linux, bubblewrap): no home, no keys, no network
 //               [--allow-host <name>]... [--max-requests <n>]   but your models and the web; its work comes back as
 //               [--read <folder>]...     a branch; --read lets a folder in, read-only (docs/sandbox.md)
 //   ghost serve [--port <n>]            no screen: a host that keeps running, holds the control socket, and

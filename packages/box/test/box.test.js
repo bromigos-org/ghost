@@ -400,3 +400,14 @@ test("no sequence rides inside a colour's or a string's body, and the window is 
   assert.equal(window.out, "\x1b[22;0t\x1b[23;0t\x1b[2J")
   assert.deepEqual(window.left, ["CSI t", "CSI t", "CSI t", "CSI t"])
 })
+
+test("--sandbox serve does not take the control socket from a ghost that holds it", { skip: process.platform !== "linux" && "Linux only" }, async (t) => {
+  const { forwardControl } = await import("../src/control.js")
+  const runtime = fs.mkdtempSync("/tmp/gb-")
+  t.after(() => fs.rmSync(runtime, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(runtime, "ghost-shift"), { mode: 0o700 })
+  const holder = net.createServer((socket) => socket.end())
+  await new Promise((resolve) => holder.listen(path.join(runtime, "ghost-shift", "control.sock"), resolve))
+  t.after(() => holder.close())
+  await assert.rejects(forwardControl({ inner: path.join(runtime, "none"), root: "/r", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 100 }), /another ghost holds the control socket/)
+})
