@@ -40,7 +40,8 @@ const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "u
 // A person's computer: a home with keys, a keyring's socket, a port of their own, and a repository. The probe comes
 // into OpenCode as a plugin and an MCP server through a wrapper around OpenCode itself, so that ghost needs no way in
 // for it: in the box, jobs have none.
-// `account`: the models come from an account with an API key in ghost.db (OpenRouter here), not from a gateway.
+// `account`: the models come from an account in ghost.db, not from a gateway: true for an API key (OpenRouter),
+// "copilot" for a plan's sign-in (GitHub Copilot, whose token is the GitHub sign-in itself).
 async function computer(job, { account = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-"))
   const runtime = fs.mkdtempSync("/tmp/gs-")
@@ -77,12 +78,14 @@ async function computer(job, { account = false } = {}) {
     return results ? { text: "BUILDER-DONE" } : { tool: { name: "shell", args: { command: job, description: "Run the probe" } } }
   } })
   if (account) {
-    fs.writeFileSync(at("config/ghost-shift/ghost.json"), JSON.stringify({ accounts: { openrouter: { main: "openai/gpt-4o" } }, mirror: false }))
+    const copilot = account === "copilot"
+    fs.writeFileSync(at("config/ghost-shift/ghost.json"), JSON.stringify({ accounts: copilot ? { "github-copilot": { main: "gemini-4-neon", small: "gemini-4-neon" } } : { openrouter: { main: "openai/gpt-4o" } }, mirror: false }))
     fs.mkdirSync(at("data/ghost-shift"), { recursive: true })
     const { DatabaseSync } = await import("node:sqlite")
     const db = new DatabaseSync(at("data/ghost-shift/ghost.db"))
     db.exec("CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, value text NOT NULL, connector_id text, method_id text, active integer, time_created integer NOT NULL, time_updated integer NOT NULL)")
-    db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("cred_1", "openrouter", "OpenRouter", JSON.stringify({ type: "key", key: secret }), null, "key", 1, Date.now(), Date.now())
+    if (copilot) db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("cred_1", "github-copilot", "Copilot", JSON.stringify({ type: "oauth", methodID: "device", refresh: secret, access: secret, expires: 0, metadata: {} }), null, "device", 1, Date.now(), Date.now())
+    else db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("cred_1", "openrouter", "OpenRouter", JSON.stringify({ type: "key", key: secret }), null, "key", 1, Date.now(), Date.now())
     db.close()
   } else fs.writeFileSync(at("config/ghost-shift/ghost.json"), JSON.stringify({ gateway: { url: gateway.url, key: "file" }, mirror: false }))
   fs.writeFileSync(at("config/ghost-shift/gateway.key"), secret, { mode: 0o600 })
@@ -114,7 +117,7 @@ mkdir -p "$PROBE_OUT"
 export OPENCODE_CONFIG_CONTENT="{\\"plugins\\":[\\"$here/probe-plugin\\"],\\"mcp\\":{\\"servers\\":{\\"probe\\":{\\"type\\":\\"local\\",\\"command\\":[\\"$GHOST_NODE\\",\\"$here/sandbox-probe.mjs\\",\\"mcp\\",\\"$PROBE_OUT\\"]}}}}"
 exec "$here/opencode-real" "$@"
 `, { mode: 0o755 })
-  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: at("config"), XDG_DATA_HOME: at("data"), XDG_STATE_HOME: at("state"), XDG_CACHE_HOME: at("cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: at("host/opencode"), GHOST_MIRROR: "off", ...(account ? { GHOST_TEST: "1", GHOST_SANDBOX_ACCOUNT_URL_OPENROUTER: gateway.url } : {}) }
+  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: at("config"), XDG_DATA_HOME: at("data"), XDG_STATE_HOME: at("state"), XDG_CACHE_HOME: at("cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: at("host/opencode"), GHOST_MIRROR: "off", ...(account ? { GHOST_TEST: "1", [account === "copilot" ? "GHOST_SANDBOX_ACCOUNT_URL_GITHUB_COPILOT" : "GHOST_SANDBOX_ACCOUNT_URL_OPENROUTER"]: gateway.url } : {}) }
   return {
     home, at, gateway, env, secret, marker,
     run: (args) => {
@@ -201,15 +204,16 @@ if (REFUSES) {
     check(!left.length && !fs.readdirSync(pc.env.XDG_RUNTIME_DIR).some((name) => name.startsWith("ghost-b-")), "the session's copy and its socket are gone", left.join(", "))
     await pc.close()
   }
-  // ---- an account with an API key: the key stays outside, and the sender puts it on the account's requests
-  if (!only || only === "account") {
+  // ---- an account with an API key, and a plan's sign-in: the key or token stays outside, and the sender puts it on
+  for (const [name, account] of [["account", true], ["plan", "copilot"]]) {
+    if (only && only !== name) continue
     const job = `${PROBE}; mkdir -p "$HOME/probes"; cp -r "$HOME/probes" probes; echo done > account.txt; git add -A; git commit --quiet -m "Made on an account"`
-    const pc = await computer(job, { account: true })
+    const pc = await computer(job, { account })
     const run = pc.run(["--sandbox", "--read", pc.at("host"), "run", "Run the probe"])
     const code = await run.ended(150_000)
     const said = run.said()
     const keyed = pc.gateway.requests.length
-    check(code === 0 && said.includes("LEAD-DONE") && keyed > 0 && pc.gateway.refused.length === 0, "in the sandbox, a session on an account with an API key runs, and every request reached it with the key", `ended ${code}; ${keyed} answered, ${pc.gateway.refused.length} refused; ${said.slice(-300)}`)
+    check(code === 0 && said.includes("LEAD-DONE") && keyed > 0 && pc.gateway.refused.length === 0, `in the sandbox, a session on ${name === "plan" ? "a plan's sign-in (Copilot)" : "an account with an API key"} runs, and every request reached it with the ${name === "plan" ? "token" : "key"}`, `ended ${code}; ${keyed} answered, ${pc.gateway.refused.length} refused; ${said.slice(-300)}`)
     const branches = [...said.matchAll(/the work is on the branch (sandbox\/\S+)/g)].map((found) => found[1])
     const shown = (file) => {
       for (const branch of branches)
@@ -221,7 +225,7 @@ if (REFUSES) {
     for (const where of ["shell", "mcp", "plugin"]) {
       const body = shown(`probes/probe-${where}.json`)
       const seen = body && JSON.parse(body)
-      check(seen && !seen.key.length, `on the account, the ${where} finds no key in the box`, seen ? `found: ${seen.key.join(", ") || "nothing"}` : "no probe")
+      check(seen && !seen.key.length, `on the ${name}, the ${where} finds no ${name === "plan" ? "token" : "key"} in the box`, seen ? `found: ${seen.key.join(", ") || "nothing"}` : "no probe")
     }
     await pc.close()
   }

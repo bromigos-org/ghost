@@ -631,3 +631,66 @@ test("the sender: no query rule from an object's prototype, and no answer in an 
   assert.equal(zipped.status, 502)
   assert.match(zipped.text, /encoding/)
 })
+
+test("a Copilot sign-in's requests go only to Copilot's own hosts, or the Enterprise one it was made for, over https", async () => {
+  const { copilotEndpoint } = await import("../src/plans.js")
+  assert.deepEqual(copilotEndpoint({}), { url: "https://api.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://API.business.githubcopilot.com./" }), { url: "https://api.business.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ enterpriseUrl: "https://company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
+  assert.deepEqual(copilotEndpoint({ enterpriseUrl: "company.ghe.com", apiEndpoint: "https://copilot-api.company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
+  for (const metadata of [{ apiEndpoint: "https://api.github.com" }, { apiEndpoint: "http://api.githubcopilot.com" }, { apiEndpoint: "https://evil.example" }, { apiEndpoint: "https://api.githubcopilot.com.evil.example" }, { apiEndpoint: ["https://u:p", "api.githubcopilot.com"].join(String.fromCharCode(64)) }, { apiEndpoint: "https://api.githubcopilot.com:8443" }, { enterpriseUrl: "company.ghe.com", apiEndpoint: "https://copilot-api.other.ghe.com" }, { apiEndpoint: "not a url" }])
+    assert.ok(copilotEndpoint(metadata).why, JSON.stringify(metadata))
+})
+
+test("a plan's token: read fresh, refreshed outside once when it is about to expire, never an old one when that fails", async () => {
+  const { planToken } = await import("../src/plans.js")
+  let clock = 1_000_000
+  let stored = { type: "oauth", access: "old-access-token", refresh: "the-refresh-token", expires: clock + 60_000 }
+  const refreshes = []
+  const get = planToken({ db: "x", id: "openai", binary: "b", now: () => clock, read: async () => stored, refresh: async ({ provider }) => (refreshes.push(provider), (stored = { ...stored, access: "new-access-token", expires: clock + 3_600_000 }), true) })
+  const [a, b] = await Promise.all([get(), get()])
+  assert.deepEqual([a.token, b.token, refreshes], ["new-access-token", "new-access-token", ["openai"]], "one refresh for two requests that waited on it")
+  assert.deepEqual(a.secrets, ["new-access-token", "the-refresh-token"])
+  stored = { ...stored, expires: clock + 10_000 }
+  const failing = planToken({ db: "x", id: "openai", binary: "b", now: () => clock, read: async () => stored, refresh: async () => false })
+  await assert.rejects(failing(), /could not be refreshed/)
+  await assert.rejects(failing(), /could not be refreshed/, "and not tried again within the minute, nor an old token given")
+  const lasting = planToken({ db: "x", id: "github-copilot", use: (value) => value.refresh, now: () => clock, read: async () => ({ type: "oauth", access: "a-copilot-access", refresh: "gho_githubtoken", expires: 0 }), refresh: async () => assert.fail("a token with no expiry is never refreshed") })
+  assert.equal((await lasting()).token, "gho_githubtoken")
+  await assert.rejects(planToken({ db: "x", id: "openai", read: async () => null, refresh: async () => true })(), /could not be refreshed/)
+})
+
+test("the sender: a plan's token on each request, its fixed headers, only the box's headers that fit, and every token taken out", async (t) => {
+  const seen = []
+  const url = await serve(t, (request, response) => {
+    seen.push({ url: request.url, headers: request.headers })
+    response.end(`echo ${request.headers.authorization} and gho_githubtoken and the-refresh-token`)
+  })
+  const file = path.join(temp(t), "s")
+  let fail = false
+  const routes = {
+    "acct-github-copilot": { url, kind: "copilot", key: async () => ({ token: "gho_githubtoken", secrets: ["a-copilot-access", "gho_githubtoken"] }) },
+    "acct-openai": { url, kind: "chatgpt", key: async () => (fail ? Promise.reject(new Error("the plan's sign-in has expired")) : { token: "an-access-token", secrets: ["an-access-token", "the-refresh-token"] }) },
+  }
+  const outside = await startOutside({ file, routes })
+  t.after(() => outside.close())
+  const copilot = await ask(file, { method: "POST", path: "/m/acct-github-copilot/chat/completions", headers: { "x-initiator": "agent", "x-interaction-type": "conversation-subagent", "x-interaction-id": "ses_1", "x-github-api-version": "1999", "openai-intent": "other", "copilot-session-token": "x", host: "api.github.com", authorization: "Bearer gho_fromthebox" } }, "{}")
+  assert.equal(copilot.status, 200)
+  assert.ok(!copilot.text.includes("gho_githubtoken"), copilot.text)
+  const sent = seen.at(-1).headers
+  assert.equal(sent.authorization, "Bearer gho_githubtoken")
+  assert.deepEqual([sent["x-initiator"], sent["x-interaction-type"], sent["x-interaction-id"], sent["x-github-api-version"], sent["openai-intent"], sent["copilot-session-token"]], ["agent", "conversation-subagent", "ses_1", "2026-08-01", "conversation-edits", undefined])
+  assert.equal(sent.host, new URL(url).host, "the box can't name the host")
+  await ask(file, { method: "POST", path: "/m/acct-github-copilot/responses", headers: { "x-initiator": "someone else", "x-interaction-id": "a b" } }, "{}")
+  assert.deepEqual([seen.at(-1).headers["x-initiator"], seen.at(-1).headers["x-interaction-id"]], [undefined, undefined], "a header that doesn't fit is left out")
+  const chatgpt = await ask(file, { method: "POST", path: "/m/acct-openai/responses", headers: { "session-id": "ses_2", "thread-id": "../x" } }, "{}")
+  assert.ok(!chatgpt.text.includes("an-access-token") && !chatgpt.text.includes("the-refresh-token"), chatgpt.text)
+  assert.deepEqual([seen.at(-1).headers.authorization, seen.at(-1).headers["session-id"], seen.at(-1).headers["thread-id"]], ["Bearer an-access-token", "ses_2", undefined])
+  for (const at of ["/m/acct-github-copilot/user", "/m/acct-github-copilot/copilot_internal/v2/token", "/m/acct-openai/files"]) assert.equal((await ask(file, { method: "POST", path: at }, "{}")).status, 403, at)
+  fail = true
+  const before = seen.length
+  const refused = await ask(file, { method: "POST", path: "/m/acct-openai/responses" }, "{}")
+  assert.equal(refused.status, 503)
+  assert.match(refused.text, /expired/)
+  assert.equal(seen.length, before, "nothing went out without a fresh token")
+})
