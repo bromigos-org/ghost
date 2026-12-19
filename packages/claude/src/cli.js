@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { accountFolder, childEnv, claudeConfig, claudeStatus, LEAD_CHAIN, repositoryAround, sandboxFolderWhy, trustedClaude, validateClaude } from "./index.js"
+import { accountFolder, childEnv, claudeConfig, claudeStatus, foldersOverlap, LEAD_CHAIN, plannedFolder, repositoryAround, sandboxFolderWhy, trustedClaude, validateClaude } from "./index.js"
 
 const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] [--sandbox-sign-in [FOLDER] | --sandbox-account FOLDER | --no-sandbox-account] | --no-claude"
 
@@ -16,17 +16,19 @@ const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDE
 // not hold, history.jsonl and projects/, is taken out again, and nothing else. -> null, or why it didn't work.
 // config: ghost.json, for the folder's rules. The folder is made (empty) and checked against them before Claude Code is
 // started there; the program is one the sandbox would take (trustedClaude).
-export function sandboxSignIn(folder, { env = process.env, command = "claude", config = {}, start = (file, options) => spawnSync(file, [], { ...options, stdio: "inherit" }), log = () => {}, programFiles, repository = repositoryAround(process.cwd()) } = {}) {
-  const at = accountFolder(folder, env)
-  const chosen = trustedClaude(command, { env, within: repository, ...(programFiles ? { files: programFiles } : {}) })
-  if (chosen.why) return chosen.why
-  const file = chosen.file
+// program: the program trustedClaude chose (setup finds it before anything else).
+export function sandboxSignIn(folder, { env = process.env, program, config = {}, start = (file, options) => spawnSync(file, [], { ...options, stdio: "inherit" }), log = () => {} } = {}) {
+  const at = plannedFolder(folder, env)
+  if (!at) return `${folder} is not a plain folder name`
+  const file = program
   // Every rule but the sign-in, before anything is made there or started: on a folder that isn't there, on the
   // empty folder it would be.
   const early = sandboxFolderWhy(folder, config, env, { allowUnsigned: true, allowMissing: true })
   if (early) return early
   if (!fs.existsSync(at)) {
-    fs.mkdirSync(at, { recursive: true, mode: 0o700 })
+    // The folder alone is made, in a folder that is there: nothing above it.
+    if (!fs.existsSync(path.dirname(at))) return `${path.dirname(at)} isn't there; make it first, or name a folder in one that is`
+    fs.mkdirSync(at, { mode: 0o700 })
     const fresh = sandboxFolderWhy(folder, config, env, { allowUnsigned: true })
     if (fresh) {
       fs.rmdirSync(at)
@@ -53,15 +55,14 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   let add = null
   let drop = null
   let sandbox
+  let signIn = false
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--sandbox-sign-in") {
       const given = args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : null
       const folder = given ?? "~/.claude-sandbox"
       if (validateClaude({ sandbox: folder }).length || sandbox !== undefined) return error(`${USAGE}\n(FOLDER is a folder for the sandbox's own Claude sign-in, such as ~/.claude-sandbox)`), 2
-      // Not your usual folder or a plan's, nor one with things of yours in it, before Claude Code is started there.
-      const before = readConfig().claude
-      const failed = sandboxSignIn(folder, { env, command: claudeConfig({ claude: before ?? true })?.command ?? "claude", config: { claude: before ?? true }, log, repository, ...(startClaude ? { start: startClaude } : {}) })
-      if (failed) return error(`ghost: not set: ${failed}.`), 1
+      // Signed in once every argument is read and checked (below).
+      signIn = true
       sandbox = folder
       if (given) i++
     } else if (args[i] === "--sandbox-account") {
@@ -99,27 +100,37 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   if (add && !accounts.some((folder) => same(folder, add))) accounts = [...accounts, add]
   // The sandbox's folder and the plan folders never overlap: checked first, before any sign-in is asked about.
   const keptSandbox = sandbox === undefined && before && typeof before === "object" && typeof before.sandbox === "string" ? before.sandbox : null
-  const overlap = (a, b) => {
-    const [x, y] = [accountFolder(a, env), accountFolder(b, env)]
-    return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)
+  if (keptSandbox && add && foldersOverlap(add, keptSandbox, env)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
+  const proposed = { claude: { ...(before && typeof before === "object" ? before : {}), accounts } }
+  // For the sandbox, the program is one it would take (trustedClaude), found before anything is run, and only that
+  // program is asked anything; a change of the sandbox's sign-in alone asks nothing of your other sign-ins.
+  const sandboxOnly = sandbox !== undefined && !add && !drop
+  let program = now.command
+  if (sandbox !== undefined) {
+    const chosen = trustedClaude(now.command, { env, within: repository })
+    if (chosen.why) return error(`ghost: not set: ${chosen.why}.`), 1
+    program = chosen.file
   }
-  if (keptSandbox && add && overlap(add, keptSandbox)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
   if (sandbox) {
-    const why = sandboxFolderWhy(sandbox, { claude: { ...(before && typeof before === "object" ? before : {}), accounts } }, env)
+    const why = sandboxFolderWhy(sandbox, proposed, env, { allowUnsigned: signIn, allowMissing: signIn })
     if (why) return error(`ghost: not set: ${why}.`), 1
   }
-  const status = await claudeStatus({ ...now, accounts }, { env })
+  if (signIn) {
+    const failed = sandboxSignIn(sandbox, { env, program, config: proposed, log, ...(startClaude ? { start: startClaude } : {}) })
+    if (failed) return error(`ghost: not set: ${failed}.`), 1
+    const why = sandboxFolderWhy(sandbox, proposed, env)
+    if (why) return error(`ghost: not set: ${why}.`), 1
+  }
+  const status = sandboxOnly ? { ready: true, version: null, accounts: null, why: null, quiet: true } : await claudeStatus({ ...now, command: program, accounts }, { env })
   // Dropping one needs no sign-in to be working, and setting or dropping the sandbox's needs only its own (below);
   // anything else does.
-  if (!status.ready && !(drop && !add) && !(sandbox !== undefined && !add)) return error(`ghost: not connected: ${status.why}.`), 1
+  if (!status.ready && !(drop && !add)) return error(`ghost: not connected: ${status.why}.`), 1
   // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
   const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
   if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
   // The sandbox's own sign-in: signed in to there.
   if (sandbox) {
-    const chosen = trustedClaude(now.command, { env, within: repository })
-    if (chosen.why) return error(`ghost: not set: ${chosen.why}.`), 1
-    const checked = await claudeStatus({ ...now, command: chosen.file, accounts: [sandbox] }, { env, only: true })
+    const checked = await claudeStatus({ ...now, command: program, accounts: [sandbox] }, { env, only: true })
     const signedIn = checked.accounts?.find((one) => one.folder && same(one.folder, sandbox))
     if (!signedIn?.ready) return error(`ghost: not set: ${signedIn?.why ?? checked.why}.`), 1
   }
@@ -132,7 +143,9 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   if (sandbox !== undefined) delete own.sandbox
   if (sandbox) own.sandbox = sandbox
   writeConfig({ ...rest, claude: Object.keys(own).length ? own : true })
-  if (status.ready) log(`Claude Code ${status.version} is signed in. The jobs' CC: rungs run on it from the next ghost you start, and count against your plan.`)
+  if (status.quiet) {
+    // A change of the sandbox's sign-in alone says only that.
+  } else if (status.ready) log(`Claude Code ${status.version} is signed in. The jobs' CC: rungs run on it from the next ghost you start, and count against your plan.`)
   else log(`None of your Claude sign-ins works now (${status.why}): the CC: rungs are skipped until one does.`)
   if (accounts.length && status.accounts) {
     const signed = status.accounts.filter((one) => one.ready).map((one) => one.folder ?? "your usual sign-in")

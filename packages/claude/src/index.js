@@ -30,7 +30,7 @@ import path from "node:path"
 
 import { CHILD_ENV, claudeArgs, NO_SETTINGS, programIdentity } from "./child.js"
 import { keptOut } from "../../box/src/index.js"
-import { SANDBOX_FOLDER } from "../../box/src/claude.js"
+import { claudeProgram, SANDBOX_FOLDER } from "../../box/src/claude.js"
 import { isKeyName } from "../../keys/src/index.js"
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
@@ -75,16 +75,21 @@ const YOURS = ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings
 // allowMissing: a folder that isn't there yet passes the rules of where it may be (before it is made).
 export function sandboxFolderWhy(folder, config = {}, env = process.env, { allowUnsigned = false, allowMissing = false } = {}) {
   const own = claudeConfig(config)
-  // A bare "~" is your home too.
-  const at = accountFolder(folder === "~" ? "~/" : folder, env)
+  // A bare "~" is your home too. A folder not there yet is where it would be made: its nearest folder that is there,
+  // by its real path, and the rest as written (plain names only).
+  const at = plannedFolder(folder === "~" ? "~/" : folder, env)
+  if (!at) return `${folder} is not a plain folder name`
   const above = (a, b) => a === "/" || a === b || b.startsWith(`${a}/`)
   const overlaps = (a, b) => above(a, b) || above(b, a)
   const home = accountFolder("~/", env).replace(/\/+$/, "") || "/"
   if (above(at, home)) return `${folder} is your home folder or above it; the sandbox takes a folder made for it alone`
-  if (overlaps(at, accountFolder("~/.claude", env))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
-  if ((own?.accounts ?? []).some((one) => overlaps(at, accountFolder(one, env)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
+  // Both sides of each comparison placed the same way: where each is, or would be. One that can't be placed is taken
+  // to be where this one is (refused), never to be somewhere else.
+  const placed = (one) => plannedFolder(one, env) ?? at
+  if (overlaps(at, placed("~/.claude"))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
+  if ((own?.accounts ?? []).some((one) => overlaps(at, placed(one)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
   // Never a folder that holds keys or sign-ins, nor one in such a folder or above it (packages/box keptOut).
-  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, kept))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
+  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, placed(kept)))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
   let names
   try {
     const stat = fs.lstatSync(at)
@@ -184,7 +189,7 @@ export function validateClaude(own) {
 // The program for anything of the sandbox's (its sign-in, its check, its sessions): named by a whole path or ~/..., or a
 // bare name found on the whole (absolute) folders of PATH; never one in the repository `within` (or the one you are in),
 // nor one that starts a program from there (`files`: every file it starts, if known). -> { file } or { why }.
-export function trustedClaude(command = "claude", { env = process.env, within = repositoryAround(process.cwd()), files = (file) => [file] } = {}) {
+export function trustedClaude(command = "claude", { env = process.env, within = repositoryAround(process.cwd()), files = (file) => claudeProgram(file, { env }).files } = {}) {
   if (command.includes("/") && !command.startsWith("/") && !command.startsWith("~/")) return { why: `Claude Code is named ${command}; for the sandbox, name it by a whole path (/...) or ~/...` }
   const PATH = (env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir)).join(path.delimiter)
   const file = findClaude(command, { ...env, PATH })
@@ -205,9 +210,51 @@ export function trustedClaude(command = "claude", { env = process.env, within = 
         return false
       }
     }
-    if (inside(file) || files(file).some(inside)) return { why: "Claude Code would be a program in this repository; the sandbox doesn't run one from there" }
+    let started
+    try {
+      started = files(file)
+    } catch (error) {
+      return { why: String(error?.message ?? error) }
+    }
+    if (inside(file) || started.some(inside)) return { why: "Claude Code would be a program in this repository; the sandbox doesn't run one from there" }
   }
   return { file: fs.realpathSync(file) }
+}
+
+// Where `folder` is or would be: its real path when it is there; else the real path of its nearest folder that is
+// there, with the rest of its names as written, none of them "", "." or "..". null when a name isn't plain.
+export function plannedFolder(folder, env = process.env) {
+  const written = folder.startsWith("~/") ? `${env.HOME || os.homedir()}/${folder.slice(2)}` : folder === "~" ? env.HOME || os.homedir() : folder
+  if (!path.isAbsolute(written)) return null
+  // There: its real path, as the system takes it (links first, then ".."), the same as accountFolder.
+  try {
+    return fs.realpathSync.native(written)
+  } catch (error) {
+    if (error?.code !== "ENOENT") return null
+  }
+  // Not there: plain names only, then its nearest folder that is there, by real path, and the rest as written.
+  const names = written.split("/").slice(1)
+  if (names.some((name) => name === "." || name === "..") || names.slice(0, -1).some((name) => name === "")) return null
+  const rest = []
+  let at = written.replace(/\/+$/, "") || "/"
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...rest)
+    } catch (error) {
+      if (error?.code !== "ENOENT" || at === "/") return null
+    }
+    rest.unshift(path.basename(at))
+    at = path.dirname(at)
+  }
+}
+
+// Whether two folders are, or would be, one in the other (or the same), each placed by plannedFolder; one that can't
+// be placed counts as overlapping (refused, never let through).
+export function foldersOverlap(a, b, env = process.env) {
+  const [x, y] = [plannedFolder(a, env), plannedFolder(b, env)]
+  if (!x || !y) return true
+  const above = (p, q) => p === "/" || p === q || q.startsWith(`${p}/`)
+  return above(x, y) || above(y, x)
 }
 
 // The repository a folder is in (the folder with .git, going up), or null.

@@ -149,7 +149,7 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
-import { accountFolder, claudeConfig, claudeStatus, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
+import { accountFolder, claudeConfig, claudeStatus, plannedFolder, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
 import { accountsCommand } from "../packages/providers/src/cli.js"
 import { validateAccounts, withAccounts } from "../packages/providers/src/index.js"
 import { openHost } from "../adapters/opencode/lib/private.js"
@@ -1031,7 +1031,9 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
     }
     // The folder as it is now, held to: the same folder (by where it is and what it is on disk) at every start, and
     // still one made for the sandbox alone.
-    const folder = accountFolder(own.sandbox)
+    // Placed as the check places it: the folder checked is the folder used.
+    const folder = plannedFolder(own.sandbox)
+    if (!folder) throw new Error(`${own.sandbox} is not a plain folder name`)
     const why = sandboxFolderWhy(own.sandbox, user)
     if (why) throw new Error(why)
     const stamp = (() => {
@@ -1058,7 +1060,7 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
     if (!status.file || !status.chain) throw new Error(status.why ?? "Claude Code could not be checked")
     if (!signed?.ready) throw new Error(signed?.why ?? status.why ?? "the sandbox's sign-in does not work now")
     const recheck = () => {
-      if (accountFolder(own.sandbox) !== folder) return "the sandbox's sign-in folder moved"
+      if (plannedFolder(own.sandbox) !== folder) return "the sandbox's sign-in folder moved"
       try {
         const stat = fs.statSync(folder)
         if (`${stat.dev}:${stat.ino}` !== stamp) return "the sandbox's sign-in folder changed"
