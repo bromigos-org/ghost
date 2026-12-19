@@ -2,17 +2,56 @@
 // --no-sandbox-account]` and `--no-claude`: connects your own signed-in Claude Code, adds or drops another Claude Code
 // folder you signed in to (one more plan for the CC: rungs to take turns on), names the folder signed in to for
 // `ghost --sandbox` alone, or lets go of it. Nothing is saved unless the program itself says it is signed in.
-import { accountFolder, claudeConfig, claudeStatus, LEAD_CHAIN, sandboxFolderWhy, validateClaude } from "./index.js"
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { accountFolder, childEnv, claudeConfig, claudeStatus, findClaude, LEAD_CHAIN, sandboxFolderWhy, validateClaude } from "./index.js"
 
-const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] [--sandbox-account FOLDER | --no-sandbox-account] | --no-claude"
+const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] [--sandbox-sign-in [FOLDER] | --sandbox-account FOLDER | --no-sandbox-account] | --no-claude"
 
-export async function claudeSetup(args, { readConfig, writeConfig, env = process.env, log = (line) => console.log(line), error = (line) => console.error(line) }) {
+// `--sandbox-sign-in [FOLDER]`: the sign-in for ghost --sandbox, made here. Claude Code is started in FOLDER (by
+// default ~/.claude-sandbox, made if it isn't there) from an empty working folder, with none of your ANTHROPIC_* or
+// CLAUDE* settings; you type /login there, sign in, and quit. What signing in leaves that the sandbox's folder must
+// not hold, history.jsonl and projects/, is taken out again, and nothing else. -> null, or why it didn't work.
+export function sandboxSignIn(folder, { env = process.env, command = "claude", start = (file, options) => spawnSync(file, [], { ...options, stdio: "inherit" }), log = () => {} } = {}) {
+  const at = accountFolder(folder, env)
+  const file = findClaude(command, env)
+  if (!file) return `there is no ${command} program here`
+  if (!fs.existsSync(at)) fs.mkdirSync(at, { recursive: true, mode: 0o700 })
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sign-in-"))
+  try {
+    log(`Claude Code starts now in ${folder}. Type /login, sign in with your Claude account, then quit (/exit).`)
+    start(file, { cwd: empty, env: { ...childEnv(env), CLAUDE_CONFIG_DIR: at } })
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true })
+  }
+  for (const name of ["history.jsonl", "projects"]) {
+    const entry = fs.lstatSync(path.join(at, name), { throwIfNoEntry: false })
+    if (entry && !entry.isSymbolicLink()) fs.rmSync(path.join(at, name), { recursive: entry.isDirectory(), force: true })
+  }
+  return null
+}
+
+export async function claudeSetup(args, { readConfig, writeConfig, env = process.env, log = (line) => console.log(line), error = (line) => console.error(line), startClaude }) {
   const flags = []
   let add = null
   let drop = null
   let sandbox
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--sandbox-account") {
+    if (args[i] === "--sandbox-sign-in") {
+      const given = args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : null
+      const folder = given ?? "~/.claude-sandbox"
+      if (validateClaude({ sandbox: folder }).length || sandbox !== undefined) return error(`${USAGE}\n(FOLDER is a folder for the sandbox's own Claude sign-in, such as ~/.claude-sandbox)`), 2
+      // Not your usual folder or a plan's, nor one with things of yours in it, before Claude Code is started there.
+      const before = readConfig().claude
+      const early = fs.existsSync(accountFolder(folder, env)) ? sandboxFolderWhy(folder, { claude: before ?? true }, env) : null
+      if (early && !/nothing is signed in/.test(early)) return error(`ghost: not set: ${early}.`), 1
+      const failed = sandboxSignIn(folder, { env, command: claudeConfig({ claude: before ?? true })?.command ?? "claude", log, ...(startClaude ? { start: startClaude } : {}) })
+      if (failed) return error(`ghost: not set: ${failed}.`), 1
+      sandbox = folder
+      if (given) i++
+    } else if (args[i] === "--sandbox-account") {
       const folder = args[i + 1]
       if (!folder || folder.startsWith("--") || validateClaude({ sandbox: folder }).length || sandbox !== undefined) return error(`${USAGE}\n(FOLDER is a Claude Code folder you signed in to for the sandbox alone, such as ~/.claude-sandbox)`), 2
       sandbox = folder

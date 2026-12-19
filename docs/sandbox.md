@@ -68,17 +68,25 @@ the refresh fails, the request gets no token at all. A ChatGPT sign-in's token i
 sign-in was made for, and never to GitHub's own API. Every value of the sign-in is taken out of what comes back.
 
 **Your own Claude Code (the CC: rungs)** runs outside the sandbox, in a box of its own, on a sign-in made for the
-sandbox alone. Sign in once more, in a folder of its own, and tell ghost about it:
+sandbox alone. Sign in once more, in a folder of its own:
 
 ```sh
-CLAUDE_CONFIG_DIR=~/.claude-sandbox claude     # type /login, sign in, then quit
-ghost setup --claude --sandbox-account ~/.claude-sandbox
+ghost setup --claude --sandbox-sign-in          # Claude Code starts in ~/.claude-sandbox: type /login, sign in, quit
 ```
+
+ghost starts Claude Code in that folder from an empty working folder, with none of your `ANTHROPIC_*` or `CLAUDE*`
+settings, and afterwards takes out what signing in leaves that the folder must not hold (`history.jsonl` and
+`projects/`), and nothing else. A folder you signed in to yourself the same way can be named with
+`ghost setup --claude --sandbox-account FOLDER`.
 
 This is a second sign-in of your Claude account, for the sandbox alone. Sign it out at claude.ai (Settings, sessions)
 if you stop using it; `ghost setup --claude --no-sandbox-account` stops using it. ghost refuses your usual
 `~/.claude`, your other plan folders, and a folder with things of yours in it (`CLAUDE.md`, settings, skills and
-such). Without one, the CC: rungs are left out of the sandbox and each chain goes on to its next model; ghost says so.
+such: only Claude Code's own logs and caches, and its settings with nothing but a theme). Without one, the CC: rungs
+are left out of the sandbox and each chain goes on to its next model; ghost says so. The `claude` program is named by
+a whole path or found on your PATH's whole folders, and never one from the repository the session is for. No Claude
+sign-in folder may be in anything the sandbox gets (its system folders, ghost's own); the sandbox doesn't start if one
+is.
 
 How it works:
 

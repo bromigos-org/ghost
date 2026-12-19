@@ -410,3 +410,44 @@ test("the sandbox's Claude sign-in: a folder of its own, signed in, with nothing
   assert.equal(await claudeSetup(["--claude", "--no-sandbox-account"], io), 0)
   assert.deepEqual(saved, { claude: { command: FAKE } })
 })
+
+test("ghost setup --claude --sandbox-sign-in: Claude Code is started in the folder from an empty one; what signing in leaves that the folder may not hold is taken out, and nothing else", async (t) => {
+  const { claudeSetup } = await import("../src/cli.js")
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-login-"))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  let started = null
+  // As Claude Code's first start and a sign-in leave a folder (seen against a stand-in, not a real account): its
+  // settings with a theme, a backup, its sign-in, and the /login typed and a session's folder.
+  const startClaude = (file, options) => {
+    started = { file, cwd: options.cwd, inCwd: fs.readdirSync(options.cwd), env: options.env }
+    const at = (...parts) => path.join(options.env.CLAUDE_CONFIG_DIR, ...parts)
+    fs.writeFileSync(at(".credentials.json"), "{}")
+    fs.writeFileSync(at(".claude.json"), "{}")
+    fs.writeFileSync(at("settings.json"), JSON.stringify({ theme: "dark" }))
+    fs.mkdirSync(at("backups"))
+    fs.writeFileSync(at("backups", ".claude.json.backup.1"), "{}")
+    fs.writeFileSync(at("history.jsonl"), JSON.stringify({ display: "/login" }) + "\n")
+    fs.mkdirSync(at("projects", "-tmp-x"), { recursive: true })
+    fs.writeFileSync(at("projects", "-tmp-x", "s.jsonl"), "{}")
+    return { status: 0 }
+  }
+  let saved = { claude: { command: FAKE } }
+  const lines = []
+  const io = { readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: home, ANTHROPIC_API_KEY: "kept-out", CLAUDE_CODE_OAUTH_TOKEN: "kept-out" }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`), startClaude }
+  assert.equal(await claudeSetup(["--claude", "--sandbox-sign-in"], io), 0, lines.join("\n"))
+  assert.deepEqual(saved, { claude: { command: FAKE, sandbox: "~/.claude-sandbox" } })
+  assert.deepEqual(started.inCwd, [], "started from an empty folder")
+  assert.equal(started.env.CLAUDE_CONFIG_DIR, path.join(home, ".claude-sandbox"))
+  assert.ok(!("ANTHROPIC_API_KEY" in started.env) && !("CLAUDE_CODE_OAUTH_TOKEN" in started.env), "none of your ANTHROPIC_* or CLAUDE* settings")
+  assert.ok(!fs.existsSync(started.cwd), "the empty folder is gone")
+  assert.deepEqual(fs.readdirSync(path.join(home, ".claude-sandbox")).sort(), [".claude.json", ".credentials.json", "backups", "settings.json"], "history.jsonl and projects/ out, nothing else")
+  // A settings.json with more than the theme is a sign the folder is used for more.
+  fs.writeFileSync(path.join(home, ".claude-sandbox", "settings.json"), JSON.stringify({ theme: "dark", hooks: {} }))
+  assert.equal(await claudeSetup(["--claude", "--sandbox-account", "~/.claude-sandbox"], io), 1)
+  assert.match(lines.at(-1), /not the sandbox's \(settings.json\)/)
+  // Not your usual folder, before Claude Code is started there.
+  fs.mkdirSync(path.join(home, ".claude"))
+  started = null
+  assert.equal(await claudeSetup(["--claude", "--sandbox-sign-in", "~/.claude"], io), 1)
+  assert.equal(started, null)
+})

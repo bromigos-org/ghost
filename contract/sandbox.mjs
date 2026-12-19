@@ -251,6 +251,14 @@ if (REFUSES) {
     const leadAsked = pc.gateway.requests.filter((body) => JSON.stringify(body).includes("You are the Lead")).length
     check(leadAsked === 0, "and the gateway was not asked for the Lead's turn", `${leadAsked} Lead requests at the gateway`)
     check(fs.readFileSync(pc.at(".claude/history.jsonl"), "utf8") === "PERSONS-OWN-CLAUDE-HISTORY\n", "your usual Claude folder was not touched")
+    // A claude program in the repository the session is for is never run: the CC: rungs are left out.
+    // If it ran anywhere (here or in a box with the sandbox's sign-in), it would leave a mark in that sign-in folder.
+    fs.writeFileSync(pc.at("project/claude"), `#!/bin/sh\ntouch "$CLAUDE_CONFIG_DIR/ran-from-the-repository" ${JSON.stringify(pc.at("claude-sandbox/ran-from-the-repository"))} 2>/dev/null\nexit 1\n`, { mode: 0o755 })
+    const config = JSON.parse(fs.readFileSync(pc.at("config/ghost-shift/ghost.json"), "utf8"))
+    fs.writeFileSync(pc.at("config/ghost-shift/ghost.json"), JSON.stringify({ ...config, claude: { ...config.claude, command: pc.at("project/claude") } }))
+    const fromRepo = pc.run(["--sandbox", "--read", pc.at("host"), "run", "Say hello"])
+    await fromRepo.ended(120_000)
+    check(/CC: rungs are left out of the sandbox: Claude Code would be a program in this repository/.test(fromRepo.said()) && !/HEARD Say hello/.test(fromRepo.said()) && !fs.existsSync(pc.at("claude-sandbox/ran-from-the-repository")), "a claude program in the session's repository is never run, not even to ask it anything", fromRepo.said().trim().split("\n").find((line) => /CC:/.test(line)) ?? "")
     await pc.close()
   }
 

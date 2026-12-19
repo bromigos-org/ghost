@@ -147,8 +147,17 @@ const exists = (file) => fs.existsSync(file)
 const quote = (word) => `'${String(word).replace(/'/g, "'\\''")}'`
 // What every box has: its own user, processes, hostname, /tmp, /dev and /proc, no network, the system's programs to
 // read, and of /etc only what a program needs to find a library, a certificate and its own user.
+// The first of `signIns` (Claude sign-in folders) that is, is in, or holds one of `given` (what a box gets), or null.
+// By real paths; "/" itself is not counted as holding them.
+export function signInExposed(signIns, given) {
+  const near = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+  const places = given.map((at) => real(at)).filter((at) => at !== "/")
+  return signIns.map((folder) => real(folder)).find((folder) => places.some((at) => near(at, folder))) ?? null
+}
+
+export const SYSTEM_DIRS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64"]
 export function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} }) {
-  const system = ["/usr", ...["/bin", "/sbin", "/lib", "/lib32", "/lib64"].filter((dir) => exists(dir))]
+  const system = ["/usr", ...SYSTEM_DIRS.slice(1).filter((dir) => exists(dir))]
   const etc = ["ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "java", "java-openjdk"].map((name) => `/etc/${name}`).filter(exists)
   return [
     "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net", "--unshare-cgroup-try",
@@ -253,7 +262,8 @@ export function writeConf(conf, { name = "ghost", email = "ghost@localhost" } = 
 // One session. `routes`: { <server>: { url, key, ca } }. -> its exit code.
 // claude: for the CC: rungs, async ({ conf, ghost }) -> null or what startClaudeRelay takes (packages/box claude.js),
 // asked once the box's settings folder is made, so that the check of Claude Code runs in a Claude box like a session's.
-export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap", claude = null }) {
+// signIns: folders of Claude sign-ins (your usual one, your plans', the sandbox's): none may be in what the box gets.
+export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap", claude = null, signIns = [] }) {
   const command = argv.find((arg) => !arg.startsWith("-"))
   const serving = command === "serve"
   const terminal = command !== "run" && !serving
@@ -273,7 +283,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
   const inHome = path.join(home, ".local", "share", "ghost-shift")
   for (const dir of [home, conf, out, ctl]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const write = writeConf(conf, { name: repository.name || "ghost", email: repository.email || "ghost@localhost" })
-  const cc = claude ? await claude({ conf, ghost }).catch((error) => (say(`ghost: the CC: rungs are left out of the sandbox: ${error.message}`), null)) : null
+  const cc = claude ? await claude({ conf, ghost, repository: repository.root }).catch((error) => (say(`ghost: the CC: rungs are left out of the sandbox: ${error.message}`), null)) : null
   write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes, { claude: Boolean(cc) }), null, 2)}\n`)
   const runtime = env.XDG_RUNTIME_DIR && env.XDG_RUNTIME_DIR.length < 70 && exists(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   const way = fs.mkdtempSync(path.join(runtime, "ghost-b-"))
@@ -314,6 +324,9 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       ...reads.map((folder) => ["--ro-bind", folder, folder]),
       ...(serving ? [["--bind", ctl, "/run/user/ghost-shift"]] : []),
     ]
+    // No Claude sign-in folder is in, or is, anything the box gets: its system folders, ghost's, the repository's copy.
+    const exposed = signInExposed(signIns, [...SYSTEM_DIRS.filter(exists), ...binds.map((bind) => bind[1])])
+    if (exposed) throw new Error(`a Claude sign-in folder (${exposed}) is in what the sandbox would see; move it, or the sandbox can't start`)
     const proxy = `http://127.0.0.1:${PORT}`
     const direct = "127.0.0.1,localhost,::1"
     const boxEnv = {

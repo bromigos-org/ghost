@@ -50,6 +50,18 @@ export function claudeConfig(config = {}) {
   return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [], sandbox: typeof own.sandbox === "string" ? own.sandbox : null }
 }
 
+// A settings.json that holds only how Claude Code looks (its first start asks for a theme and writes it there).
+const LOOKS = new Set(["theme", "$schema"])
+function onlyLooks(file) {
+  try {
+    if (fs.statSync(file).size > 4096) return false
+    const settings = JSON.parse(fs.readFileSync(file, "utf8"))
+    return settings && typeof settings === "object" && !Array.isArray(settings) && Object.keys(settings).every((key) => LOOKS.has(key))
+  } catch {
+    return false
+  }
+}
+
 // Claude Code's runtime folders: logs, caches, its own backups and plugin cache. The only ones of a sandbox folder that
 // may hold anything; the rest (sessions, projects, history, todos, your settings and tools) must be empty.
 const RUNTIME = ["debug", "telemetry", "statsig", "cache", "backups", "ide", "plugins"]
@@ -98,6 +110,8 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
     let fine
     if (name === signIn) fine = true
     else if (locks.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)) fine = plainAlone(entry)
+    // settings.json may hold what Claude Code's first start writes there (its look: the theme), and nothing more.
+    else if (name === "settings.json" && plainAlone(entry) && entry.size > 0) fine = onlyLooks(path.join(at, name))
     else if (hidden.includes(name)) fine = plainAlone(entry) && entry.size === 0
     else if (scratch.includes(name)) {
       // Claude Code's own runtime folders (logs, caches) may hold what it wrote; your settings, instructions, tools

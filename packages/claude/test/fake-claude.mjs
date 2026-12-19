@@ -28,6 +28,8 @@ const BOX_HOME = ["", "home", "ghost"].join("/")
 const inBox = () => process.env.HOME === BOX_HOME && process.cwd() === `${BOX_HOME}/work` && process.env.CLAUDE_CONFIG_DIR === "/run/claude-sign-in"
 if (process.env.FAKE_CLAUDE_IN_BOX === "1" && (argv[0] === "--version" || argv.includes("auth"))) {
   if (!inBox()) process.exit(3)
+  // Its version is asked with no sign-in there.
+  if (argv[0] === "--version" && fs.existsSync("/run/claude-sign-in/.credentials.json")) process.exit(4)
   if (argv.includes("auth") && !fs.existsSync("/run/claude-sign-in/.credentials.json")) {
     console.log(JSON.stringify({ loggedIn: false, authMethod: "none", apiProvider: "firstParty" }))
     process.exit(1)
