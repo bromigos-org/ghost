@@ -99,7 +99,15 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.symlinkSync(path.join(install, "claude"), link)
   const viaLink = path.join(dir, "wrapper", "via-link")
   fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${link}' "$@"\n`, { mode: 0o755 })
-  assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), link])
+  // Here that name is in /tmp, one of the box's own places: it is not laid over them.
+  assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at === link))
+  // Elsewhere it is.
+  const outside = fs.mkdtempSync(path.join(ROOT, ".claude-link-test-"))
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }))
+  const linkOut = path.join(outside, "claude")
+  fs.symlinkSync(path.join(install, "claude"), linkOut)
+  fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${linkOut}' "$@"\n`, { mode: 0o755 })
+  assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), linkOut])
   // Never a folder that is your home, holds it, or holds keys: then the file alone.
   const inHome = path.join(dir, "home", "claude", "bin")
   fs.mkdirSync(inHome, { recursive: true })

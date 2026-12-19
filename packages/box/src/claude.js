@@ -167,7 +167,9 @@ export function claudeProgram(file, { home = os.homedir(), env = process.env } =
       follow(real, depth + 1)
       // The script starts it by the name it wrote (often a link, as npm makes): that name is there in the box too,
       // as the program itself.
-      if (target !== real && files.includes(real) && !system(target) && !refused(target) && !binds.some(([, , at]) => at === target)) binds.push(["--ro-bind", real, target])
+      // Never over the box's own places.
+      const boxOwn = ["/run", "/tmp", BOX.ghost, BOX.node, BOX.host, BOX.home, "/etc", "/proc", "/dev"].some((own) => target === own || target.startsWith(`${own}/`))
+      if (target !== real && files.includes(real) && !system(target) && !refused(target) && !boxOwn && !binds.some(([, , at]) => at === target)) binds.push(["--ro-bind", real, target])
     }
   }
   if (!regularProgram(command)) throw new Error(`${command} is not a program`)
