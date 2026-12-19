@@ -18,10 +18,11 @@ const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
 test("off until ghost.json connects it; a bad setting is refused", () => {
   assert.equal(claudeConfig({}), null)
   assert.equal(claudeConfig({ claude: false }), null)
-  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude", lead: false })
-  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude", lead: false })
-  for (const good of [undefined, true, false, {}, { command: "claude" }]) assert.deepEqual(validateClaude(good), [])
-  for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: true }, { lead: 1 }]) assert.equal(validateClaude(bad).length, 1)
+  assert.deepEqual(claudeConfig({ claude: true }), { command: "claude", lead: false, accounts: [] })
+  assert.deepEqual(claudeConfig({ claude: { command: "/opt/claude" } }), { command: "/opt/claude", lead: false, accounts: [] })
+  assert.deepEqual(claudeConfig({ claude: { accounts: ["~/.claude-work"] } }).accounts, ["~/.claude-work"])
+  for (const good of [undefined, true, false, {}, { command: "claude" }, { accounts: [] }, { accounts: ["~/.claude-work", "/srv/claude-2"] }]) assert.deepEqual(validateClaude(good), [])
+  for (const bad of ["yes", [], { token: "x" }, { command: "" }, { apiKey: true }, { lead: 1 }, { accounts: "~/.c" }, { accounts: ["relative"] }, { accounts: ["~/.a", "~/.a"] }, { accounts: [""] }]) assert.equal(validateClaude(bad).length, 1)
 })
 
 test("only a claude.ai login made on this computer counts: no API key, helper, token or cloud provider", async () => {
@@ -130,4 +131,93 @@ test("ghost ending before the program has takes the program's folder with it", (
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout.trim(), "1", "the folder was there while it ran")
   assert.deepEqual(fs.readdirSync(base), [])
+})
+
+test("more Claude sign-ins: each checked on its own folder, your usual one first; ready when any one is", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-"))
+  try {
+    const log = path.join(dir, "log")
+    const accounts = ["~/.claude-work", "/srv/claude-3"]
+    const found = await claudeStatus({ command: FAKE, accounts }, { env: env({ HOME: "/h", FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_SIGNED_OUT: "/srv/claude-3", CLAUDE_CONFIG_DIR: "/pool" }) })
+    assert.equal(found.ready, true)
+    assert.deepEqual(found.accounts.map((one) => [one.folder, one.ready]), [[null, true], ["~/.claude-work", true], ["/srv/claude-3", false]])
+    assert.deepEqual(found.accounts.map((one) => one.path), [null, "/h/.claude-work", "/srv/claude-3"], "resolved once, started there")
+    assert.match(found.accounts[2].why, /not signed in in \/srv\/claude-3: run CLAUDE_CONFIG_DIR=\/srv\/claude-3 claude and sign in there/)
+    const asked = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).map((entry) => entry.account).sort()
+    assert.deepEqual(asked, ["/h/.claude-work", "/srv/claude-3", null].sort(), "only ghost.json's folders reach it; the environment's never")
+    // Your usual sign-in out, another in: still ready, and the doctor-facing why is empty.
+    const other = await claudeStatus({ command: FAKE, accounts }, { env: env({ HOME: "/h", FAKE_CLAUDE_SIGNED_OUT: "default" }) })
+    assert.deepEqual([other.ready, other.why, other.accounts[0].ready], [true, null, false])
+    // A token or a cloud provider in an account folder is refused the same way.
+    const keyed = await claudeStatus({ command: FAKE, accounts: ["/srv/k"] }, { env: env({ FAKE_CLAUDE_AUTH: "api_key" }) })
+    assert.deepEqual(keyed.accounts.map((one) => one.ready), [false, false])
+    assert.match(keyed.accounts[1].why, /in \/srv\/k is signed in with an API key, not with your own Claude plan/)
+    // The same folder twice, or your usual folder, counts once.
+    const twice = await claudeStatus({ command: FAKE, accounts: ["~/.w", "/h/.w", "~/.claude"] }, { env: env({ HOME: "/h" }) })
+    assert.deepEqual(twice.accounts.map((one) => one.folder), [null, "~/.w"])
+    // Without accounts in ghost.json, the answer is as it always was.
+    assert.equal("accounts" in (await claudeStatus({ command: FAKE }, { env: env() })), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("ghost setup --claude --account adds a folder only when it is signed in; --no-account drops one", async () => {
+  let saved = { claude: true, models: { local: "x" } }
+  const lines = []
+  const io = { readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: "/h", FAKE_CLAUDE_SIGNED_OUT: "/srv/out" }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`) }
+  const { claudeSetup } = await import("../src/cli.js")
+  saved = { claude: { command: FAKE }, models: { local: "x" } }
+  assert.equal(await claudeSetup(["--claude", "--account", "~/.claude-work"], io), 0)
+  assert.deepEqual(saved, { claude: { command: FAKE, accounts: ["~/.claude-work"] }, models: { local: "x" } })
+  assert.ok(lines.some((line) => /take turns on 2 Claude sign-ins, in this order: your usual sign-in, ~\/.claude-work/.test(line)))
+  assert.equal(await claudeSetup(["--claude", "--account", "/srv/out"], io), 1)
+  assert.match(lines.at(-1), /^E ghost: \/srv\/out not added: Claude Code is not signed in in \/srv\/out/)
+  assert.deepEqual(saved.claude.accounts, ["~/.claude-work"], "nothing saved")
+  assert.equal(await claudeSetup(["--claude", "--account", "relative"], io), 2)
+  assert.equal(await claudeSetup(["--claude", "--no-account", "~/.claude-work"], io), 0)
+  assert.deepEqual(saved.claude, { command: FAKE })
+})
+
+test("account folders: ~/ is your home even without HOME; the setup command compares folders on disk, takes one at a time, and drops one with nothing signed in", async () => {
+  const { accountFolder, accountEnv } = await import("../src/index.js")
+  assert.equal(accountFolder("~/.claude-work", {}), path.join(os.homedir(), ".claude-work"))
+  assert.equal(accountFolder("/srv/c/./c2", {}), "/srv/c/c2")
+  assert.equal(accountFolder("/srv/c/../c2", {}), "/srv/c/../c2", "not there: .. kept as written")
+  assert.deepEqual(accountEnv({ PATH: "/bin", HOME: "/h", CLAUDE_CONFIG_DIR: "/pool", ANTHROPIC_API_KEY: "k" }, "~/.w"), { PATH: "/bin", HOME: "/h", CLAUDE_CONFIG_DIR: "/h/.w" })
+  const { claudeSetup } = await import("../src/cli.js")
+  let saved = { claude: { command: FAKE, accounts: ["~/.claude-work"] } }
+  const lines = []
+  const io = (more = {}) => ({ readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: "/h", ...more }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`) })
+  assert.equal(await claudeSetup(["--claude", "--account", "/h/.claude-work"], io()), 0)
+  assert.deepEqual(saved.claude.accounts, ["~/.claude-work"], "the same folder by its full path is not added twice")
+  assert.equal(await claudeSetup(["--claude", "--account", "~/.a", "--account", "~/.b"], io()), 2)
+  assert.equal(await claudeSetup(["--claude", "--account", "/x"], io()), 2, "only a folder ghost.json takes")
+  assert.equal(await claudeSetup(["--claude", "--account", "/h/.claude"], io()), 1, "your usual folder is not another sign-in")
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-dots-"))
+  try {
+    fs.mkdirSync(path.join(tree, "real", "deep"), { recursive: true })
+    fs.symlinkSync(path.join(tree, "real", "deep"), path.join(tree, "link"))
+    // link/.. is real/ on disk; taken before the link it would be the tree itself.
+    assert.equal(accountFolder(path.join(tree, "link") + "/..", {}), fs.realpathSync(path.join(tree, "real")), "\"..\" after links, as the file system takes it")
+    assert.equal(accountFolder(`${tree}/missing/../real`, {}), `${tree}/missing/../real`, "a missing folder's .. never lands on another folder")
+  } finally {
+    fs.rmSync(tree, { recursive: true, force: true })
+  }
+  saved = { claude: { command: FAKE, accounts: ["~/.claude-work", "~/.out"] } }
+  assert.equal(await claudeSetup(["--claude", "--account", "/h/.out"], io({ FAKE_CLAUDE_SIGNED_OUT: "/h/.out" })), 1, "an alias of a signed-out one is checked too")
+  saved = { claude: { command: FAKE, accounts: ["~/.claude-work"] } }
+  const real = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-acct-"))
+  try {
+    fs.symlinkSync(real, `${real}-link`)
+    assert.equal(accountFolder(`${real}-link`, {}), fs.realpathSync(real), "a link is the same sign-in")
+  } finally {
+    fs.rmSync(`${real}-link`, { force: true })
+    fs.rmSync(real, { recursive: true, force: true })
+  }
+  assert.equal(await claudeSetup(["--claude", "--no-account", "~/.nope"], io()), 1)
+  assert.match(lines.at(-1), /is not one of your Claude sign-ins/)
+  assert.equal(await claudeSetup(["--claude", "--no-account", "/h/.claude-work"], io({ FAKE_CLAUDE_AUTH: "none" })), 0, "no working sign-in needed to drop one")
+  assert.deepEqual(saved.claude, { command: FAKE })
+  assert.match(lines.join("\n"), /None of your Claude sign-ins works now/)
 })

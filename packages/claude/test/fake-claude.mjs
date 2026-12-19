@@ -7,9 +7,11 @@
 //   { "text": "..." }                    streamed text
 //   { "call": [{ "name", "input" }] }    one message with these tool calls; each result's text is then known as
 //                                        $1, $2 ... to later "text" steps
-//   { "limit": 1790000000 }              the plan's usage limit, with its reset time
+//   { "limit": 1790000000 }              the plan's usage limit, with its reset time; with "account": a folder (or
+//                                        "default"), only when it runs with that CLAUDE_CONFIG_DIR (else skipped)
 //   { "error": "authentication_failed", "text": "..." } | { "exit": 3 } | { "hang": true }
 // A message with no FAKE: is answered "HEARD <message>". FAKE_CLAUDE_LOG gets its argv and every message.
+// FAKE_CLAUDE_SIGNED_OUT: folders (comma-separated; "default" for none) whose `auth status` says signed out.
 import { spawn } from "node:child_process"
 import fs from "node:fs"
 import readline from "node:readline"
@@ -24,14 +26,15 @@ if (argv[0] === "--version") {
   process.exit(0)
 }
 if (argv.includes("auth")) {
-  const method = process.env.FAKE_CLAUDE_AUTH ?? "claude.ai"
-  log({ asked: argv, env: Object.keys(process.env) })
+  const out = (process.env.FAKE_CLAUDE_SIGNED_OUT ?? "").split(",").includes(process.env.CLAUDE_CONFIG_DIR ?? "default")
+  const method = out ? "none" : (process.env.FAKE_CLAUDE_AUTH ?? "claude.ai")
+  log({ asked: argv, env: Object.keys(process.env), account: process.env.CLAUDE_CONFIG_DIR ?? null })
   console.log(JSON.stringify({ loggedIn: method !== "none", authMethod: method, apiProvider: process.env.FAKE_CLAUDE_PROVIDER ?? "firstParty", apiKeySource: method === "api_key" ? "ANTHROPIC_API_KEY" : null }))
   process.exit(method === "none" ? 1 : 0)
 }
 
 const config = JSON.parse(fs.readFileSync(flag("--mcp-config"), "utf8")).mcpServers.ghost
-log({ argv, cwd: process.cwd(), env: Object.keys(process.env), system: fs.readFileSync(flag("--system-prompt-file"), "utf8") })
+log({ argv, cwd: process.cwd(), env: Object.keys(process.env), account: process.env.CLAUDE_CONFIG_DIR ?? null, system: fs.readFileSync(flag("--system-prompt-file"), "utf8") })
 const server = spawn(config.command, config.args, { stdio: ["pipe", "pipe", "inherit"] })
 const waiting = new Map()
 let nextId = 0
@@ -77,6 +80,7 @@ async function turn(text, newest) {
   const steps = at === -1 ? [{ text: `HEARD ${text}` }] : JSON.parse(text.slice(at + 5).split("\n")[0])
   const results = []
   for (const step of steps) {
+    if (step.limit && step.account && step.account !== (process.env.CLAUDE_CONFIG_DIR ?? "default")) continue
     if (step.limit) return failed("rate_limit", "You've hit your session limit · resets 3:45pm", step.limit)
     if (step.error) return failed(step.error, step.text ?? step.error)
     if (step.exit) return process.exit(step.exit)

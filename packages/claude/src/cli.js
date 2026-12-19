@@ -1,13 +1,27 @@
-// `ghost setup --claude [--lead | --no-lead]` and `--no-claude`: connects your own signed-in Claude Code, or lets go of
-// it. Nothing is saved unless the program itself says it is signed in.
-import { claudeConfig, claudeStatus, LEAD_CHAIN } from "./index.js"
+// `ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER]` and `--no-claude`: connects
+// your own signed-in Claude Code, adds or drops another Claude Code folder you signed in to (one more plan for the
+// CC: rungs to take turns on), or lets go of it. Nothing is saved unless the program itself says it is signed in.
+import { accountFolder, claudeConfig, claudeStatus, LEAD_CHAIN, validateClaude } from "./index.js"
 
-const USAGE = "usage: ghost setup --claude [--lead | --no-lead] | --no-claude"
+const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] | --no-claude"
 
 export async function claudeSetup(args, { readConfig, writeConfig, env = process.env, log = (line) => console.log(line), error = (line) => console.error(line) }) {
+  const flags = []
+  let add = null
+  let drop = null
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--account" || args[i] === "--no-account") {
+      const folder = args[i + 1]
+      if (!folder || folder.startsWith("--") || validateClaude({ accounts: [folder] }).length) return error(`${USAGE}\n(FOLDER is a Claude Code folder you signed in to, such as ~/.claude-work)`), 2
+      if ((args[i] === "--account" ? add : drop) !== null) return error(`${USAGE}\n(one --account or --no-account at a time)`), 2
+      if (args[i] === "--account") add = folder
+      else drop = folder
+      i++
+    } else flags.push(args[i])
+  }
   const known = ["--claude", "--no-claude", "--lead", "--no-lead"]
-  const off = args.includes("--no-claude")
-  if (args.some((arg) => !known.includes(arg)) || (off && args.length > 1) || (args.includes("--lead") && args.includes("--no-lead"))) return error(USAGE), 2
+  const off = flags.includes("--no-claude")
+  if (flags.some((arg) => !known.includes(arg)) || (off && (args.length > 1)) || (flags.includes("--lead") && flags.includes("--no-lead")) || (add && drop)) return error(USAGE), 2
   const { claude: before, ...rest } = readConfig()
   if (off) {
     writeConfig(rest)
@@ -15,14 +29,33 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
     return 0
   }
   const now = claudeConfig({ claude: before }) ?? claudeConfig({ claude: true })
-  const status = await claudeStatus(now, { env })
-  if (!status.ready) return error(`ghost: not connected: ${status.why}.`), 1
-  const lead = args.includes("--lead") || (now.lead && !args.includes("--no-lead"))
+  // Folders are compared where they are on disk, so ~/.claude-work and its full path are one sign-in.
+  const same = (a, b) => accountFolder(a, env) === accountFolder(b, env)
+  if (add && same(add, "~/.claude")) return error(`ghost: ${add} is your usual Claude Code folder, which ghost uses already.`), 1
+  if (drop && !now.accounts.some((folder) => same(folder, drop))) return error(`ghost: ${drop} is not one of your Claude sign-ins.`), 1
+  let accounts = now.accounts.filter((folder) => !(drop && same(folder, drop)))
+  if (add && !accounts.some((folder) => same(folder, add))) accounts = [...accounts, add]
+  const status = await claudeStatus({ ...now, accounts }, { env })
+  // Dropping one needs no sign-in to be working; anything else does.
+  if (!status.ready && !(drop && !add)) return error(`ghost: not connected: ${status.why}.`), 1
+  // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
+  const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
+  if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
+  const lead = flags.includes("--lead") || (now.lead && !flags.includes("--no-lead"))
   const own = { ...(before && typeof before === "object" ? before : {}) }
   delete own.lead
+  delete own.accounts
   if (lead) own.lead = true
+  if (accounts.length) own.accounts = accounts
   writeConfig({ ...rest, claude: Object.keys(own).length ? own : true })
-  log(`Claude Code ${status.version} is signed in. The jobs' CC: rungs run on it from the next ghost you start, and count against your plan.`)
+  if (status.ready) log(`Claude Code ${status.version} is signed in. The jobs' CC: rungs run on it from the next ghost you start, and count against your plan.`)
+  else log(`None of your Claude sign-ins works now (${status.why}): the CC: rungs are skipped until one does.`)
+  if (accounts.length && status.accounts) {
+    const signed = status.accounts.filter((one) => one.ready).map((one) => one.folder ?? "your usual sign-in")
+    log(`They take turns on ${signed.length} Claude sign-ins, in this order: ${signed.join(", ")}. When one plan runs out, the next one carries on.`)
+    for (const one of status.accounts.filter((one) => !one.ready)) log(`Not signed in now, so passed over: ${one.folder ?? "your usual sign-in"} (${one.why}).`)
+  }
+  if (drop) log(`${drop} is no longer used.`)
   if (lead) log(rest.fallover?.chains?.lead ? "The Lead keeps the chain you wrote in ghost.json (fallover.chains.lead)." : `The Lead runs on it too, then on ${LEAD_CHAIN.slice(1).join(", ")} when your plan runs out.`)
   else log("The Lead keeps its own chain.")
   log("ghost doctor --models shows every job's model.")

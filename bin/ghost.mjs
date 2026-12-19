@@ -21,6 +21,8 @@
 //                                       Code, local models or a gateway; shows what is connected (docs/accounts.md)
 //   ghost setup --claude [--lead]       let the jobs' CC: rungs (and, with --lead, the Lead) run on your own signed-in
 //                                       Claude Code, on your Claude plan; --no-claude stops it (docs/claude-code.md)
+//              [--account FOLDER]      one more Claude Code folder you signed in to: its plan takes over when the
+//                                      one before runs out (CLAUDE_CONFIG_DIR=FOLDER claude, then /login there)
 //   ghost doctor --models [--check] [--json]   every role's server and model, every job and lane with the
 //                                       model it runs on; --check asks your servers and Claude Code what is up now
 //   ghost config [--check]              print the OpenCode settings ghost runs with (--check: with what your
@@ -336,7 +338,11 @@ function byName(listed, routes) {
 // not connected.
 const claudeNow = async (user = userConfig()) => (claudeConfig(user) ? claudeStatus(claudeConfig(user)) : null)
 const enginesOf = (claude) => new Set(claude?.ready ? ["claude-code"] : [])
-const claudeOptions = (claude) => (claude?.ready ? { engines: ["claude-code"], claude: { file: claude.file, node: process.execPath } } : {})
+// The sign-ins the CC: rungs take turns on: only those signed in now, your usual one (null) first.
+const claudeOptions = (claude) =>
+  claude?.ready
+    ? { engines: ["claude-code"], claude: { file: claude.file, node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.path) } : {}) } }
+    : {}
 
 // The instruction files and skill folders ghost adds (packages/context): OpenCode's `instructions` and
 // `skills`. Your own are absolute paths; a project's are names each session looks for in its own folder.
@@ -476,7 +482,7 @@ const SETUP_USAGE = [
   "       ghost setup --scan [--host <name>]... [--no-mdns] [--json]",
   "       ghost setup bromigos   (a computer of yours, with your Bromigos account)",
   "       ghost setup accounts [--chatgpt [--device] | --copilot | --key openai|anthropic|gemini|openrouter | --claude | --forget <account>]",
-  "       ghost setup --claude [--lead | --no-lead] | --no-claude",
+  "       ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] | --no-claude",
 ].join("\n")
 
 async function setupCommand(args) {

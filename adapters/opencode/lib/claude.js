@@ -12,11 +12,12 @@
 // The model is added through OpenCode's plugin API: ctx.aisdk.hook("sdk"), AI SDK model specification v3.
 
 import crypto from "node:crypto"
-import { childEnv, claudeModel, createClaudeChild, systemText, TOOL_PREFIX } from "../../../packages/claude/src/index.js"
+import { accountEnvAt, claudeModel, createClaudeChild, systemText, TOOL_PREFIX } from "../../../packages/claude/src/index.js"
 
 export const CLAUDE_PROVIDER = "claude-code"
 export const CLAUDE_PACKAGE = "ghost-claude-code"
-export const CLAUDE_DEFAULTS = { idleMs: 30 * 60_000, maxIdle: 4, historyChars: 400_000, resultChars: 4000 }
+// holdMs: how long a sign-in whose plan ran out is passed over when Claude Code gave no reset time.
+export const CLAUDE_DEFAULTS = { idleMs: 30 * 60_000, maxIdle: 4, historyChars: 400_000, resultChars: 4000, holdMs: 60 * 60_000 }
 // OpenCode's own subagent tool is denied to every job (work goes through `delegate`).
 const NOT_OFFERED = new Set(["subagent"])
 
@@ -118,11 +119,50 @@ const usageOf = (usage = {}) => {
   return { inputTokens: { total: fresh + read + write, noCache: fresh, cacheRead: read, cacheWrite: write }, outputTokens: { total: output, text: output, reasoning: undefined } }
 }
 
-// options: { file, node } (the plugin's `claude`); folderOf(session) -> the folder the session works in now.
-export function createClaudeModels({ file, node, folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild }) {
+// options: { file, node, accounts } (the plugin's `claude`; accounts: the sign-ins to use, in order, null for your
+// usual one and, for each other, its Claude Code folder as it was resolved when checked); folderOf(session) -> the folder the session works in now.
+export function createClaudeModels({ file, node, accounts = [null], folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild, now = () => Date.now() }) {
   const settings = { ...CLAUDE_DEFAULTS, ...own }
   const sessions = new Map() // OpenCode session -> its running program and what it has seen
   const errors = new Map() // OpenCode session -> the error its last step ended on
+  if (!accounts.length) accounts = [null]
+  // Sign-ins passed over: account index -> { until (ms), why: "limit" | "signed_out" }. A new program starts on the
+  // first one not held.
+  const held = new Map()
+  const freeAccount = () => accounts.findIndex((_, i) => !(held.get(i)?.until > now()))
+  // When the first sign-in may work again, whichever kind of hold it is under.
+  const earliestReset = () => Math.min(...[...held.values()].map((hold) => hold.until))
+  const isHeld = (account) => held.get(account)?.until > now()
+  // A later hold of the same sign-in never shortens the one it has (one run's known reset against another's guess).
+  const hold = (account, until, why) => {
+    const was = held.get(account)
+    if (!(was?.until > until)) held.set(account, { until, why })
+  }
+  // Every sign-in is held: the plan limit when any one ran out (with the earliest reset), else the sign-in's error.
+  const allOut = (message) =>
+    [...held.values()].some((hold) => hold.why === "limit")
+      ? claudeError({ status: 402, code: "claude_code_usage_limit", message: `${message} (every Claude sign-in's plan is out)`, resetsAt: Math.ceil(earliestReset() / 1000) })
+      : claudeError({ status: 401, code: "claude_code_signed_out", message: `${message} (no Claude sign-in is signed in now)` })
+
+  // A run's plan ran out: its sign-in is passed over until its reset, and when another is free the step fails as
+  // one OpenCode tries again, which starts a new program there from the session's history. Only when every
+  // sign-in is out does the error say the plan ran out, so plan fallover moves the session down its chain.
+  // A sign-in that is signed out (or would not be your own) is passed over the same way, for holdMs; when it was
+  // the last one, the error stays the sign-in's, as before.
+  function nextAccount(run, error) {
+    const limit = error?.statusCode === 402
+    const signedOut = error?.statusCode === 401 && error.data?.error?.type === "claude_code_signed_out"
+    if ((!limit && !signedOut) || run.account === undefined || accounts.length < 2 || run.passed) return error
+    run.passed = true
+    // Claude's reset is seconds since the epoch; one already past (or none) holds it for holdMs instead.
+    const resetsAt = limit ? error.data?.error?.resets_at : null
+    const until = Number.isFinite(resetsAt) && resetsAt * 1000 > now() ? resetsAt * 1000 : now() + settings.holdMs
+    hold(run.account, until, limit ? "limit" : "signed_out")
+    // Worded so it reads as neither a plan limit nor a sign-in to plan fallover: OpenCode only tries the step again.
+    const why = limit ? `its plan is out until ${new Date(until).toISOString()}` : "it is not signed in now"
+    if (freeAccount() !== -1) return claudeError({ status: 503, code: "claude_code_next_account", message: `A Claude sign-in was passed over (${why}); going on with your next one`, retry: true })
+    return allOut(error.message)
+  }
 
   function drop(run) {
     if (sessions.get(run.session) === run) sessions.delete(run.session)
@@ -271,6 +311,9 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
   }
 
   function fail(run, error) {
+    // The first error a run ends on is its error: the program's exit after it says nothing new.
+    if (run.failed) return
+    error = nextAccount(run, error)
     run.failed = error
     if (typeof run.session === "string" && error.statusCode) errors.set(run.session, error)
     const { out } = run
@@ -309,7 +352,10 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
   async function start({ session, model, system, tools, key, cwd }) {
     const run = { session, model, key, users: [], state: "new", seen: new Set(), blocks: new Map(), calls: [], asked: [], waiting: new Map(), results: new Map(), early: [], usage: {}, streaming: false }
     if (!claudeModel(model)) throw claudeError({ status: 400, code: "model_refused", message: `ghost does not run ${model} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5` })
-    run.child = await startChild({ file, node, model, system, tools, cwd, env: childEnv(env), on: (event) => hear(run, event) })
+    const account = freeAccount()
+    if (account === -1) throw allOut("Claude Code was not started")
+    run.account = account
+    run.child = await startChild({ file, node, model, system, tools, cwd, env: accountEnvAt(env, accounts[account]), on: (event) => hear(run, event) })
     return run
   }
 
@@ -362,7 +408,8 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
     const key = sha([model, systemText(system, tools)])
     const cwd = await folderOf(session)
     let run = sessions.get(session)
-    const more = run && run.key === key && run.cwd === cwd ? next(run, messages) : null
+    // A program kept from before goes on only while its sign-in is not passed over.
+    const more = run && run.key === key && run.cwd === cwd && !isHeld(run.account) ? next(run, messages) : null
     if (!more) {
       if (run) drop(run)
       run = await start({ session, model, system, tools, key, cwd })
@@ -411,6 +458,8 @@ export function createClaudeModels({ file, node, folderOf = async () => null, en
 
   return {
     sessions,
+    // Each sign-in in order: its folder (null: your usual one) and until when it is passed over (ms), or null.
+    accounts: () => accounts.map((folder, i) => ({ folder, heldUntil: held.get(i)?.until > now() ? held.get(i).until : null })),
     // The status and body of a session's last error, which not every OpenCode passes on from a model's stream.
     errorOf: (session) => errors.get(session) ?? null,
     languageModel,

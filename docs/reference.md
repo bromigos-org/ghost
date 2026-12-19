@@ -71,6 +71,7 @@ gets no payer rather than a guess.
 
 A rung written `CC:<model>` runs on your own, unmodified Claude Code program, signed in to your own Claude
 plan (never through a gateway), once ghost.json has `"claude": true` ([claude-code.md](claude-code.md)).
+With more than one plan (`"claude": { "accounts": [...] }`), they take turns: the next one takes over when one runs out.
 Until then, or while it is signed out, those rungs are skipped and the job runs on its next one; `doctor`
 says which. A **strict** job stops with
 "unavailable" at the end of its chain instead of dropping to a weaker model.

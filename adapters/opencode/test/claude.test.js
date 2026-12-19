@@ -18,10 +18,10 @@ const TOOLS = [tool("shell"), tool("read"), tool("subagent")]
 const user = (text) => ({ role: "user", content: [{ type: "text", text }] })
 const fake = (...steps) => user(`FAKE:${JSON.stringify(steps)}`)
 
-function rig(t, { env = {}, settings = {} } = {}) {
+function rig(t, { env = {}, settings = {}, accounts, now } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-cc-test-"))
   const logFile = path.join(dir, "log")
-  const models = createClaudeModels({ file: FAKE, node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ANTHROPIC_API_KEY: "never", ANTHROPIC_BASE_URL: "never", CLAUDE_CODE_OAUTH_TOKEN: "never", CLAUDE_CONFIG_DIR: "never", ...env }, settings })
+  const models = createClaudeModels({ file: FAKE, node: process.execPath, folderOf: async () => dir, env: { PATH: process.env.PATH, HOME: dir, FAKE_CLAUDE_LOG: logFile, GHOST_GATEWAY_KEY: "never", ANTHROPIC_API_KEY: "never", ANTHROPIC_BASE_URL: "never", CLAUDE_CODE_OAUTH_TOKEN: "never", CLAUDE_CONFIG_DIR: "never", ...env }, settings, ...(accounts ? { accounts } : {}), ...(now ? { now } : {}) })
   t.after(() => (models.close(), fs.rmSync(dir, { recursive: true, force: true })))
   const model = models.languageModel("opus-5.5")
   const history = []
@@ -214,4 +214,106 @@ test("when the Claude plan runs out the session moves down its chain, and back a
   await fallover.handle({ type: "session.execution.failed", data: { sessionID: "s", error: { type: "provider.unknown", message: dropped.message } } })
   assert.deepEqual([model.id, prompts.at(-1), events.at(-1).data.why], ["chatgpt-deep", SIGNED_OUT_TEXT, "signed_out"])
   fallover.close()
+})
+
+test("more Claude sign-ins take turns: a plan that runs out passes the session to the next, and only all of them out falls down the chain", async (t) => {
+  let clock = Date.now()
+  const { step, log, models } = rig(t, { accounts: [null, "/accounts/work", "/accounts/third"], now: () => clock })
+  const reset = Math.floor(clock / 1000) + 3600
+  const failure = (added) => step(added).then(() => assert.fail("no error"), (error) => error)
+
+  // Your usual sign-in's plan runs out: the step fails as one to try again, on the next sign-in.
+  const first = await failure([fake({ limit: reset, account: "default" }, { limit: reset, account: "/accounts/work" }, { text: "done on the third" })])
+  assert.deepEqual([first.statusCode, first.isRetryable], [503, true])
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(models.errorOf("ses_1").statusCode, 503, "the program's exit after the error does not replace it")
+  assert.match(first.message, /^A Claude sign-in was passed over \(its plan is out until .*\); going on with your next one$/)
+  assert.equal(limitFrom({ status: first.statusCode, message: first.message, body: first.responseBody }), null, "not a plan limit to plan fallover")
+  // OpenCode tries again: a new program on the next sign-in, from the session's history.
+  const second = await failure([])
+  assert.deepEqual([second.statusCode, second.isRetryable], [503, true])
+  const third = await step([])
+  assert.equal(third.text, "done on the third")
+  const started = log().filter((entry) => entry.argv).map((entry) => entry.account)
+  assert.deepEqual(started, [null, "/accounts/work", "/accounts/third"], "each sign-in's own folder, in order")
+  assert.deepEqual(models.accounts().map((one) => [one.folder, one.heldUntil]), [[null, reset * 1000], ["/accounts/work", reset * 1000], ["/accounts/third", null]])
+
+  // The last one out too: now it is the plan running out, with the earliest reset, and nothing starts.
+  const last = await failure([fake({ limit: reset + 60, account: "/accounts/third" })])
+  assert.deepEqual([last.statusCode, last.isRetryable], [402, false])
+  assert.match(last.message, /every Claude sign-in's plan is out/)
+  assert.equal(limitFrom({ status: last.statusCode, message: last.message, body: last.responseBody }).resets_at, new Date(reset * 1000).toISOString())
+  const before = log().length
+  const none = await failure([user("again")])
+  assert.equal(none.statusCode, 402)
+  assert.equal(log().length, before, "no program was started")
+
+  // After the reset, your usual sign-in is used again.
+  clock = reset * 1000 + 1
+  assert.match((await step([user("back")])).text, /^HEARD <session-so-far>[\s\S]*\nback$/, "a new program, from the session's history")
+  assert.equal(log().filter((entry) => entry.argv).at(-1).account, null)
+})
+
+test("with one sign-in, a plan running out is the plan limit as before", async (t) => {
+  const { step } = rig(t)
+  const error = await step([fake({ limit: Math.floor(Date.now() / 1000) + 600 })]).then(() => assert.fail("no error"), (e) => e)
+  assert.deepEqual([error.statusCode, error.isRetryable], [402, false])
+})
+
+test("a signed-out sign-in among several is passed over for an hour; the next one takes the session", async (t) => {
+  let clock = Date.now()
+  const { step, log, models } = rig(t, { accounts: [null, "/accounts/work"], now: () => clock })
+  const failure = (added) => step(added).then(() => assert.fail("no error"), (error) => error)
+  const out = await failure([fake({ error: "authentication_failed", text: "Not logged in · Please run /login" })])
+  assert.deepEqual([out.statusCode, out.isRetryable], [503, true])
+  assert.match(out.message, /\(it is not signed in now\); going on with your next one$/)
+  assert.equal(limitFrom({ status: out.statusCode, message: out.message, body: out.responseBody }), null)
+  assert.equal(models.accounts()[0].heldUntil, clock + 60 * 60_000)
+  const again = await failure([])
+  assert.deepEqual([again.statusCode, limitFrom({ status: again.statusCode, message: again.message, body: again.responseBody }).why], [401, "signed_out"], "the last one: the sign-in's own error")
+  // Both out because signed out: a new request is refused as signed out, not as a plan limit, and starts nothing.
+  const next = await failure([user("again")])
+  assert.deepEqual([next.statusCode, limitFrom({ status: next.statusCode, message: next.message, body: next.responseBody }).why], [401, "signed_out"])
+  assert.deepEqual(log().filter((entry) => entry.argv).map((entry) => entry.account), [null, "/accounts/work"])
+})
+
+test("a reset already past, or Claude's own words for a limit, never loop or reach plan fallover while another sign-in is free", async (t) => {
+  let clock = Date.now()
+  const { step, models } = rig(t, { accounts: [null, "/accounts/work"], now: () => clock })
+  const past = Math.floor(clock / 1000) - 60
+  const error = await step([fake({ limit: past, account: "default" }, { text: "on work" })]).then(() => assert.fail("no error"), (e) => e)
+  assert.equal(error.statusCode, 503)
+  assert.equal(models.accounts()[0].heldUntil, clock + 60 * 60_000, "a past reset holds it for an hour")
+  assert.equal(limitFrom({ status: error.statusCode, message: error.message, body: error.responseBody }), null)
+  assert.doesNotMatch(error.message + error.responseBody, /usage limit|rate limit|claude_code_usage_limit|signed_out/i)
+  assert.equal((await step([])).text, "on work")
+})
+
+test("a program kept for a session is not used again once its sign-in is passed over; a later guess never shortens a known reset", async (t) => {
+  let clock = Date.now()
+  const { step, log, models } = rig(t, { accounts: [null, "/accounts/work"], now: () => clock })
+  assert.equal((await step([user("one")], { session: "ses_a" })).text, "HEARD one")
+  const reset = Math.floor(clock / 1000) + 3 * 3600
+  // Another session finds the usual sign-in's plan out, with its reset.
+  await step([fake({ limit: reset, account: "default" })], { session: "ses_b" }).catch(() => null)
+  // ses_a's kept program is on that sign-in: its next turn starts a new one, on the next sign-in.
+  await step([user("two")], { session: "ses_a" })
+  assert.equal(log().filter((entry) => entry.argv).at(-1).account, "/accounts/work")
+  assert.equal(models.accounts()[0].heldUntil, reset * 1000)
+})
+
+test("two programs on one sign-in that both run out: a later answer with no reset never shortens the known one", async (t) => {
+  const clock = Date.now()
+  const { models } = rig(t, { accounts: [null, "/accounts/work"], now: () => clock })
+  const model = models.languageModel("opus-5.5")
+  const reset = Math.floor(clock / 1000) + 3 * 3600
+  const ask = async (session, steps) => {
+    const { stream } = await model.doStream({ prompt: [{ role: "system", content: "s" }, fake(...steps)], tools: TOOLS, headers: { "x-opencode-session-id": session } })
+    try {
+      for await (const _ of stream);
+    } catch {}
+  }
+  // Both start on your usual sign-in; the one with the known reset answers first, the one with none after it.
+  await Promise.all([ask("ses_known", [{ limit: reset, account: "default" }]), ask("ses_none", [{ text: "working" }, { text: "still" }, { limit: 1, account: "default" }])])
+  assert.equal(models.accounts()[0].heldUntil, reset * 1000)
 })

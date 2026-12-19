@@ -92,6 +92,7 @@ function createHub(options, { applySteer, tool, forget }) {
     ? createClaudeModels({
         file: options.claude.file,
         node: options.claude.node ?? "node",
+        ...(Array.isArray(options.claude.accounts) && options.claude.accounts.length ? { accounts: options.claude.accounts } : {}),
         folderOf: async (sessionID) => {
           const info = await hub.ctx()?.session.get({ sessionID }).catch(() => null)
           return (info?.data ?? info)?.location?.directory ?? null
