@@ -199,6 +199,7 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
     fs.symlinkSync(path.join(tree, "real", "deep"), path.join(tree, "link"))
     // link/.. is real/ on disk; taken before the link it would be the tree itself.
     assert.equal(accountFolder(path.join(tree, "link") + "/..", {}), fs.realpathSync(path.join(tree, "real")), "\"..\" after links, as the file system takes it")
+    assert.equal(accountFolder(`${tree}/missing/../real`, {}), `${tree}/missing/../real`, "a missing folder's .. never lands on another folder")
   } finally {
     fs.rmSync(tree, { recursive: true, force: true })
   }

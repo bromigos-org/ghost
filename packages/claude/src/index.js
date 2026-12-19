@@ -55,7 +55,8 @@ export function accountFolder(folder, env = process.env) {
   try {
     return fs.realpathSync.native(written)
   } catch {
-    return path.resolve(written)
+    // Not there (yet): a path with ".." is kept as written, so it can never turn into another, existing folder.
+    return written.split(/[\\/]/).includes("..") ? written : path.resolve(written)
   }
 }
 
