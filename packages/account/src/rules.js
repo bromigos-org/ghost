@@ -107,40 +107,38 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   const isRules = (page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`)
   // Only a whole list is used: one given in part could leave a rules page out. The shelf first, then the word.
   let pages = null
-  let seenInPart = false
+  const seenInPart = new Set()
   for (const q of ["", "?q=rules"]) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
     if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
     if (listed.more || listed.next || listed.cursor || listed.next_cursor) {
-      seenInPart ||= listed.pages.some(isRules)
+      for (const page of listed.pages.filter(isRules)) seenInPart.add(page.name)
       continue
     }
     pages = listed.pages.filter(isRules)
     if (pages.length) break
   }
   if (pages === null) throw new Error("the store listed only part of the company's pages")
-  // "None" only when no list showed one: a rules page seen in a partial list and missed by the search is a failure.
-  if (!pages.length && seenInPart) throw new Error("a rules page the store listed in part was not found again")
+  // A rules page seen in a partial list and missing from the whole one is a failure, never "fewer rules".
+  const missing = [...seenInPart].filter((name) => !pages.some((page) => page.name === name))
+  if (missing.length) throw new Error(`the rules page ${missing[0]} the store listed in part was not found again`)
   if (!pages.length) return null
-  // One page's words when a person made and last changed it; null for a page that isn't a person's (left out).
-  // A page that can't be read, or has no words, fails the whole read, so a good copy is never replaced by part.
+  // One page's words. Every page read must be a person's, readable and whole, or the whole read fails and the
+  // copy ghost has stays: a good copy is never replaced by part of the rules.
   const read = async (page) => {
     if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) throw new Error(`the rules page ${page.name} has no id ghost can read`)
     const data = await storeCall({ store, token, path: `/v1/t/${company}/pages/${page.page_id}`, fetchImpl })
-    if (!byPeople(data)) return null
+    if (!byPeople(data)) throw new Error(`the rules page ${page.name} is not one a person made and last changed`)
+    const widgets = Array.isArray(data.declaration?.widgets) ? data.declaration.widgets : []
+    if (widgets.some((widget) => String(widget?.options?.html ?? "").length > MAX_HTML)) throw new Error(`the rules page ${page.name} is longer than ghost reads`)
     const words = data.declaration && typeof data.declaration === "object" ? pageText(data.declaration) : ""
     if (!/[\p{L}\p{N}]/u.test(words)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
     return { name: page.name, text: `## ${data.declaration.title ?? page.title ?? page.name}\n\n${words}` }
   }
+  // The topic pages, every one; the index only when there are none.
   const topics = pages.filter((page) => page.name !== RULES_PAGE).sort((a, b) => a.name.localeCompare(b.name))
-  let found = []
-  for (const page of topics) found.push(await read(page))
-  found = found.filter(Boolean)
-  // No topic page a person wrote: the index, if one did.
-  if (!found.length) for (const page of pages.filter((page) => page.name === RULES_PAGE)) found.push(await read(page))
-  found = found.filter(Boolean)
-  // Rules pages there, but none ghost may use: a failure, so the copy it has stays.
-  if (!found.length) throw new Error("the company's rules pages are not ones a person made and last changed")
+  const found = []
+  for (const page of topics.length ? topics : pages) found.push(await read(page))
   const sections = found.map((one) => one.text)
   return [
     `# ${company}'s rules`,

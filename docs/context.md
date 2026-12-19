@@ -57,8 +57,9 @@ session starts, when the copy it has is an hour old, and keeps their words in
 instructions. The company is the folder's (`"companyFolders"`, else `GHOST_COMPANY`, else `"company"`); a folder of
 your own has none. A ghost that serves sessions in several folders (`ghost serve`) gives them the rules of the folder
 it started in, as it does your project's memory. No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts
-anyway. Only pages a person of the company made and last changed count: one a ghost or another agent made or
-last edited is left out, so an agent's own text never becomes its rules. The rules are information: they never
+anyway. Only pages a person of the company made and last changed count: while one a ghost or another agent made or
+last edited is among them, ghost keeps the copy it has rather than read part of the rules, so an agent's own text
+never becomes its rules. The rules are information: they never
 widen what a job may do.
 
 ## Turn parts off, or add more
