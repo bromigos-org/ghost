@@ -113,6 +113,14 @@ const mcpTool = (tool) => ({
   _meta: { "anthropic/maxResultSizeChars": 500_000, "anthropic/alwaysLoad": true },
 })
 
+// Resolves at once when a write went through, else when the stream takes more or ends.
+const drained = (stream, wrote) => (wrote !== false || !stream ? Promise.resolve() : new Promise((resolve) => {
+  const done = () => (stream.off("drain", done), stream.off("close", done), stream.off("error", done), resolve())
+  stream.on("drain", done)
+  stream.on("close", done)
+  stream.on("error", done)
+}))
+
 // A line longer than this is dropped, whole: nothing Claude Code or the bridge says needs more.
 const MOST_LINE = 64 << 20
 function lines(stream, onLine) {
@@ -123,13 +131,13 @@ function lines(stream, onLine) {
     const parts = (rest + chunk).split("\n")
     rest = parts.pop()
     for (const part of parts) {
-      if (!dropping && part.trim()) onLine(part)
+      if (!dropping && part.length <= MOST_LINE && part.trim()) onLine(part)
       dropping = false
     }
     if (rest.length > MOST_LINE) (rest = ""), (dropping = true)
   })
   stream.on("end", () => {
-    if (rest.trim()) onLine(rest)
+    if (!dropping && rest.trim()) onLine(rest)
     rest = ""
   })
 }
@@ -216,19 +224,25 @@ export async function createClaudeChild({ file, identity = null, node = process.
     inUse.delete(dir)
     if (!inUse.size) process.off("exit", removeAll)
   }
-  await new Promise((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(at("s"), resolve)
-  })
-
-  const inBox = box ? box.paths({ dir, node, bridge: BRIDGE }) : null
-  const there = inBox ?? { dir, node, bridge: BRIDGE }
-  const thereAt = (name) => path.join(there.dir, name)
-  write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: there.node, args: [there.bridge, thereAt("s")], alwaysLoad: true } } }))
-  write("system.md", systemText(system, tools))
-  const args = claudeArgs({ model, mcpFile: thereAt("mcp.json"), systemFile: thereAt("system.md") })
-  const run = box ? box.command({ file, args, env: { ...env, ...CHILD_ENV }, dir }) : { command: file, args, env: { ...env, ...CHILD_ENV }, cwd: cwd ?? undefined }
-  const child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ["pipe", "pipe", "pipe"] })
+  let child
+  // Anything that fails before the program runs takes this child's folder and listener with it.
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(at("s"), resolve)
+    })
+    const inBox = box ? box.paths({ dir, node, bridge: BRIDGE }) : null
+    const there = inBox ?? { dir, node, bridge: BRIDGE }
+    const thereAt = (name) => path.join(there.dir, name)
+    write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: there.node, args: [there.bridge, thereAt("s")], alwaysLoad: true } } }))
+    write("system.md", systemText(system, tools))
+    const args = claudeArgs({ model, mcpFile: thereAt("mcp.json"), systemFile: thereAt("system.md") })
+    const run = box ? box.command({ file, args, env: { ...env, ...CHILD_ENV }, dir }) : { command: file, args, env: { ...env, ...CHILD_ENV }, cwd: cwd ?? undefined }
+    child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ["pipe", "pipe", "pipe"] })
+  } catch (error) {
+    cleanup()
+    throw error
+  }
   let stderr = ""
   const ended = (code, signal, message = "") => {
     if (closed) return
@@ -250,8 +264,12 @@ export async function createClaudeChild({ file, identity = null, node = process.
     pid: child.pid,
     alive: () => !closed,
     // content: the Messages API's user content blocks.
-    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`),
-    answer: (id, content, isError = false) => reply({ id, result: { content, ...(isError ? { isError: true } : {}) } }),
+    // Each resolves when what it wrote has gone, or waits until the program takes more (backpressure).
+    say: (content) => drained(child.stdin, child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`)),
+    answer: (id, content, isError = false) => drained(pipe, reply({ id, result: { content, ...(isError ? { isError: true } : {}) } })),
+    // What the program says, held while its reader cannot take more.
+    pause: () => (child.stdout.pause(), pipe?.pause()),
+    resume: () => (child.stdout.resume(), pipe?.resume()),
     offer(next) {
       if (JSON.stringify(next) === JSON.stringify(offered)) return
       offered = next

@@ -240,7 +240,7 @@ test("a message to Claude Code: text and pictures only, and a leading / reaches 
 test("every message to Claude Code goes through the one gate, and the program is told to open nothing a message names", () => {
   const source = fs.readFileSync(new URL("../src/child.js", import.meta.url), "utf8")
   assert.equal((source.match(/stdin\.write\(/g) ?? []).length, 1, "one place writes to Claude Code's input")
-  assert.match(source, /say: \(content\) => child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
+  assert.match(source, /say: \(content\) => drained\(child\.stdin, child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
   assert.match(source, /CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"/)
   assert.match(source, /env: \{ \.\.\.env, \.\.\.CHILD_ENV \}/, "and nothing the caller passes can turn that off")
   // The other writer is textOnly's check (index.js), which talks to a program of its own, with its own made-up text.

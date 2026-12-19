@@ -164,7 +164,7 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
   if (programIdentity(checked) !== text.identity) return { ...none, version, why: "Claude Code changed while ghost checked it: ask again" }
-  return { ready, file: checked, identity: text.identity, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
+  return { ready, file: checked, identity: text.identity, ...(text.chain !== undefined ? { chain: text.chain } : {}), version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
 }
 
 // One sign-in, from `claude auth status` with its environment: { folder, ready, method, why }.
@@ -211,12 +211,12 @@ export function programStamp(file, version) {
 export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000, box = null } = {}) {
   const stamp = programStamp(file, version)
   if (!stamp) return { ok: false, opened: false, why: `ghost could not check ${file}, so it doesn't use it` }
-  const key = box ? `${stamp.key}\0box` : stamp.key
+  const key = box ? `${stamp.key}\0box\0${box.chain ?? ""}` : stamp.key
   stamp.key = key
   if (!textChecked.has(stamp.key)) textChecked.set(stamp.key, checkText(stamp.real, { env, timeoutMs, box }).catch((error) => ({ ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.message ?? error).slice(0, 80)}), so it doesn't use it` })))
   const result = await textChecked.get(stamp.key)
   if (!result.ok && !result.opened) textChecked.delete(stamp.key)
-  return result.ok ? { ...result, real: stamp.real, identity: stamp.identity } : result
+  return result.ok ? { ...result, real: stamp.real, identity: stamp.identity, ...(box?.chain !== undefined ? { chain: box.chain } : {}) } : result
 }
 
 // The user text of a model request, or null when it is not one ghost can read whole.

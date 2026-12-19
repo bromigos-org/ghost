@@ -171,8 +171,8 @@ test("in the Claude box the program sees its sign-in files and nothing else of y
     const report = { env: Object.keys(process.env).sort(), home: list(process.env.HOME), signIn: list(process.env.CLAUDE_CONFIG_DIR), credentials: tryRead(process.env.CLAUDE_CONFIG_DIR + "/.credentials.json") !== null, history: tryRead(process.env.CLAUDE_CONFIG_DIR + "/history.jsonl"), projects: list(process.env.CLAUDE_CONFIG_DIR + "/projects"), personsKey: tryRead(${JSON.stringify("PERSONS_HOME")} + "/.ssh/id_test"), cwd: process.cwd() }
     const proxy = new URL(process.env.HTTPS_PROXY)
     const connect = (target) => new Promise((resolve) => { const ask = http.request({ host: proxy.hostname, port: proxy.port, method: "CONNECT", path: target }); ask.on("connect", (answer, socket) => (socket.destroy(), resolve(answer.statusCode))); ask.on("error", () => resolve("error")); ask.end() })
-    Promise.all([connect("example.com:443"), connect("127.0.0.1:22")]).then(([web, local]) => {
-      report.example = web; report.loopback = local
+    Promise.all([connect("example.com:443"), connect("127.0.0.1:22"), connect("api.anthropic.com:443")]).then(([web, local, api]) => {
+      report.example = web; report.loopback = local; report.api = api
       const say = (message) => process.stdout.write(JSON.stringify(message) + "\\n")
       say({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "REPORT " + JSON.stringify(report) + " ${TOKEN}" }] } })
       say({ type: "control_request", request: { subtype: "anything" } })
@@ -183,7 +183,8 @@ test("in the Claude box the program sees its sign-in files and nothing else of y
   // The program file alone comes into the box: the probe is it.
   fs.writeFileSync(pc.claude.file, `#!/opt/node/node\n${probe.replace("PERSONS_HOME", pc.at("home"))}`)
   pc.claude.identity = programIdentity(pc.claude.file)
-  const socket = await relayFor(t, pc)
+  // No host allowed at all here: none means none, Anthropic's too.
+  const socket = await relayFor(t, pc, { hosts: [] })
   const one = session(socket)
   await one.start()
   await one.waitFor((event) => event.type === "exit")
@@ -198,7 +199,7 @@ test("in the Claude box the program sees its sign-in files and nothing else of y
   assert.equal(report.personsKey, null, "nothing else of yours")
   assert.deepEqual(report.home, ["work"], "an empty home, with the empty work folder")
   assert.equal(report.cwd, `${BOX.home}/work`)
-  assert.deepEqual([report.example, report.loopback], [403, 403], "no host but Anthropic's")
+  assert.deepEqual([report.example, report.loopback, report.api], [403, 403, 403], "with no host allowed, none is reached")
   for (const name of report.env) assert.match(name, /^(CLAUDE_CODE_|DISABLE_|ENABLE_TOOL_SEARCH$|MCP_TOOL_TIMEOUT$|MAX_MCP_OUTPUT_TOKENS$|HOME$|PATH$|LANG$|GIT_CONFIG_|CLAUDE_CONFIG_DIR$|HTTPS?_PROXY$|PWD$|SHLVL$|_$)/, name)
 })
 
@@ -272,7 +273,14 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
   // The first box is gone: one more may start, then the minute's limit holds.
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
   assert.match(await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })]), /"started".*no call is waiting with that id/s)
-  assert.match(await raw([start]), /2 Claude Code programs in a minute already/)
+  // A program keeps its place until it has ended: wait for that, then the minute's limit holds.
+  let third = ""
+  for (let i = 0; i < 100; i++) {
+    third = await raw([start])
+    if (!/running already/.test(third)) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  assert.match(third, /2 Claude Code programs in a minute already/)
   assert.ok(first.events.some((event) => event.type === "exit"), "the box that answered twice was ended")
 })
 
@@ -305,4 +313,18 @@ test("the relay: a session gone while its box is being made leaves nothing behin
   })
   assert.match(await raw("x".repeat(2 << 20)), /a message too long/)
   assert.match(await raw(`${JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [{ name: "shell" }], account: 0 })}\n`), /"started".*a tool it was not offered/s)
+})
+
+test("the relay holds the program to what was checked, and a start that fails leaves no folder behind", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
+  const pc = computer(t, fakeProgram())
+  await assert.rejects(startClaudeRelay({ file: pc.at("r1"), claude: { ...pc.claude, chain: "something else" }, conf: pc.at("conf"), ghost: ROOT }), /changed since ghost checked it/)
+  // A sign-in folder with no sign-in in it: the start is refused, and nothing of the child is left.
+  fs.rmSync(pc.at("sign-in", ".credentials.json"))
+  const notes = []
+  const socket = await relayFor(t, pc, { note: (line) => notes.push(line) })
+  const ours = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(`ghost-cc-${process.pid}-`)).length
+  const before = ours()
+  await assert.rejects(session(socket).start(), /could not go on/)
+  assert.equal(ours(), before)
+  assert.ok(notes.some((line) => /no sign-in file/.test(line)), "why is said outside, not to the session box")
 })
