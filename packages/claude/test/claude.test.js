@@ -240,7 +240,11 @@ test("every message to Claude Code goes through the one gate, and the program is
   assert.match(source, /say: \(content\) => child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
   assert.match(source, /CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"/)
   assert.match(source, /env: \{ \.\.\.env, \.\.\.CHILD_ENV \}/, "and nothing the caller passes can turn that off")
-  for (const other of ["../src/bridge.mjs", "../src/index.js", "../src/cli.js", "../src/opencode.js", "../../../adapters/opencode/lib/claude.js"]) assert.doesNotMatch(fs.readFileSync(new URL(other, import.meta.url), "utf8").replace(/child\.stdin\.end\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: `\$\{asked\}/, ""), /stdin\.write\(|stdin\.end\(\S/, other)
+  // The other writer is textOnly's check (index.js), which talks to a program of its own, with its own made-up text.
+  const index = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8")
+  assert.equal((index.match(/stdin\.(write|end)\(\S/g) ?? []).length, 1)
+  assert.match(index, /child\.stdin\.end\(message\(text\(asked\[0\]\)\) \+ message\(\[\{ type: "text", text: text\(asked\[1\]\) \}\]\)\)/)
+  for (const other of ["../src/bridge.mjs", "../src/cli.js", "../src/opencode.js", "../../../adapters/opencode/lib/claude.js"]) assert.doesNotMatch(fs.readFileSync(new URL(other, import.meta.url), "utf8"), /stdin\.write\(|stdin\.end\(\S/, other)
 })
 
 test("Claude Code is used only when it keeps a message to text: checked once per program and version, with no sign-in", async (t) => {
@@ -257,7 +261,7 @@ test("Claude Code is used only when it keeps a message to text: checked once per
   assert.equal(ok.ready, true, ok.why)
   const opens = await claudeStatus({ command: variant("opens", "FAKE_CLAUDE_EXPANDS=1") }, { env: env() })
   assert.equal(opens.ready, false)
-  assert.match(opens.why, /opens files a message names with @/)
+  assert.match(opens.why, /opens what a message names with @ \(absolute, home, relative, quoted, folder\)/)
   const silent = await claudeStatus({ command: variant("silent", "FAKE_CLAUDE_ASKS_NOTHING=1") }, { env: env() })
   assert.equal(silent.ready, false)
   assert.match(silent.why, /could not check/)

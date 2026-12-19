@@ -100,7 +100,7 @@ check(own.ok, "ghost's own check passes this claude", own.why ?? "")
 const dropper = at("claude-without-the-switch")
 fs.writeFileSync(dropper, `#!/bin/sh\nunset CLAUDE_CODE_DISABLE_ATTACHMENTS\nexec ${JSON.stringify(CLAUDE)} "$@"\n`, { mode: 0o755 })
 const dropped = await textOnly(dropper, "under-test", { env })
-check(!dropped.ok && /opens files/.test(dropped.why ?? ""), "and fails one that drops the switch, so ghost won't use it", dropped.why ?? "")
+check(!dropped.ok && /opens what a message names/.test(dropped.why ?? ""), "and fails one that drops the switch, so ghost won't use it", dropped.why ?? "")
 
 // As ghost runs it.
 async function asGhost(content) {

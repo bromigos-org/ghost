@@ -180,13 +180,22 @@ async function signIn(file, env, folder, timeoutMs, note = "") {
 }
 
 // Whether this Claude Code keeps a message to text: told to (CHILD_ENV's CLAUDE_CODE_DISABLE_ATTACHMENTS), it must
-// not open a file a message names with "@" and add it to what goes to the model. Checked once per program and
-// version, as ghost starts it, against a stand-in model service on this computer with a made-up key and a home of its
-// own, so no sign-in is used and nothing leaves the computer: { ok, why }. Not ok when it opens the file, or when it
-// can't be told (it asked nothing): ghost then doesn't use it.
+// not open a file or folder a message names with "@" and add it to what goes to the model. Checked as ghost starts
+// it, against a stand-in model service on this computer with a made-up key and a home of its own, so no sign-in is
+// used and nothing leaves the computer: { ok, why }. Every form of "@" seen to open something is tried: at the start,
+// after a space or a new line, an absolute, "~/", relative or quoted path, a folder, in a message given as text and
+// as a text block. Not ok when anything named reaches the service, or when the messages don't (it can't be told):
+// ghost then doesn't use it. The check runs with an API key, real use with your claude.ai sign-in; that the switch
+// works the same for both is Claude Code's, which the check can't see.
+// Once per program file as it is on disk (path, version, size, modification time), so one replaced is checked again.
 const textChecked = new Map()
 export async function textOnly(file, version, { env = process.env, timeoutMs = 30_000 } = {}) {
-  const key = `${file}\0${version}`
+  let stamp = ""
+  try {
+    const stat = fs.statSync(fs.realpathSync(file))
+    stamp = `${stat.size}:${stat.mtimeMs}`
+  } catch {}
+  const key = `${file}\0${version}\0${stamp}`
   if (!textChecked.has(key)) textChecked.set(key, checkText(file, { env, timeoutMs }))
   const result = await textChecked.get(key)
   if (!result.ok && !result.opened) textChecked.delete(key)
@@ -196,8 +205,9 @@ export async function textOnly(file, version, { env = process.env, timeoutMs = 3
 async function checkText(file, { env, timeoutMs }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-text-"))
   const at = (...parts) => path.join(dir, ...parts)
-  const marker = `ghost-check-${crypto.randomBytes(12).toString("hex")}`
-  const asked = `ghost-asks-${crypto.randomBytes(12).toString("hex")}`
+  const mark = () => `ghost-check-${crypto.randomBytes(12).toString("hex")}`
+  const named = { absolute: mark(), home: mark(), relative: mark(), quoted: mark(), folder: mark() }
+  const asked = [mark(), mark()]
   const bodies = []
   const service = http.createServer((request, response) => {
     let body = ""
@@ -210,8 +220,12 @@ async function checkText(file, { env, timeoutMs }) {
     })
   })
   try {
-    for (const sub of ["home", "config", "work"]) fs.mkdirSync(at(sub), { mode: 0o700 })
-    fs.writeFileSync(at("home", "named.txt"), `${marker}\n`)
+    for (const sub of ["home", "home/folder", "config", "work"]) fs.mkdirSync(at(sub), { mode: 0o700 })
+    fs.writeFileSync(at("home", "absolute.txt"), `${named.absolute}\n`)
+    fs.writeFileSync(at("home", "home.txt"), `${named.home}\n`)
+    fs.writeFileSync(at("work", "relative.txt"), `${named.relative}\n`)
+    fs.writeFileSync(at("home", "with space.txt"), `${named.quoted}\n`)
+    fs.writeFileSync(at("home", "folder", `${named.folder}.txt`), "\n")
     fs.writeFileSync(at("system.txt"), "Answer briefly.")
     fs.writeFileSync(at("mcp.json"), JSON.stringify({ mcpServers: {} }))
     await new Promise((resolve, reject) => (service.once("error", reject), service.listen(0, "127.0.0.1", resolve)))
@@ -220,12 +234,14 @@ async function checkText(file, { env, timeoutMs }) {
     const ended = new Promise((resolve) => (child.on("exit", resolve), child.on("error", resolve)))
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs)
     child.stdin.on("error", () => {})
-    child.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: `${asked}\n@${at("home", "named.txt")} and @~/named.txt` }, parent_tool_use_id: null, session_id: "" })}\n`)
+    const text = (ask) => `@${at("home", "absolute.txt")}\n${ask}\n@~/home.txt and @relative.txt, @"${at("home", "with space.txt")}" and @${at("home", "folder")}`
+    const message = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}\n`
+    child.stdin.end(message(text(asked[0])) + message([{ type: "text", text: text(asked[1]) }]))
     await ended
     clearTimeout(timer)
-    const opened = bodies.some((body) => body.includes(marker))
-    if (opened) return { ok: false, opened: true, why: "this Claude Code opens files a message names with @, even when told not to, so ghost doesn't use it: run claude update" }
-    if (!bodies.some((body) => body.includes(asked))) return { ok: false, opened: false, why: "ghost could not check that this Claude Code keeps a message to text (it asked nothing of a stand-in service), so it doesn't use it" }
+    const opened = Object.entries(named).filter(([, marker]) => bodies.some((body) => body.includes(marker))).map(([form]) => form)
+    if (opened.length) return { ok: false, opened: true, why: `this Claude Code opens what a message names with @ (${opened.join(", ")}), even when told not to, so ghost doesn't use it: run claude update` }
+    if (!asked.every((marker) => bodies.some((body) => body.includes(marker)))) return { ok: false, opened: false, why: "ghost could not check that this Claude Code keeps a message to text (its messages did not reach a stand-in service), so it doesn't use it" }
     return { ok: true, opened: false, why: null }
   } catch (error) {
     return { ok: false, opened: false, why: `ghost could not check this Claude Code (${String(error?.code ?? error?.message ?? error).slice(0, 80)}), so it doesn't use it` }
