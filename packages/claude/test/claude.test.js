@@ -182,7 +182,8 @@ test("ghost setup --claude --account adds a folder only when it is signed in; --
 test("account folders: ~/ is your home even without HOME; the setup command compares folders on disk, takes one at a time, and drops one with nothing signed in", async () => {
   const { accountFolder, accountEnv } = await import("../src/index.js")
   assert.equal(accountFolder("~/.claude-work", {}), path.join(os.homedir(), ".claude-work"))
-  assert.equal(accountFolder("/srv/c/../c2", {}), "/srv/c2")
+  assert.equal(accountFolder("/srv/c/./c2", {}), "/srv/c/c2")
+  assert.equal(accountFolder("/srv/c/../c2", {}), "/srv/c/../c2", "not there: .. kept as written")
   assert.deepEqual(accountEnv({ PATH: "/bin", HOME: "/h", CLAUDE_CONFIG_DIR: "/pool", ANTHROPIC_API_KEY: "k" }, "~/.w"), { PATH: "/bin", HOME: "/h", CLAUDE_CONFIG_DIR: "/h/.w" })
   const { claudeSetup } = await import("../src/cli.js")
   let saved = { claude: { command: FAKE, accounts: ["~/.claude-work"] } }
