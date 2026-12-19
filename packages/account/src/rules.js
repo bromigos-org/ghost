@@ -100,8 +100,12 @@ export function hasWords(declaration = {}) {
   return (Array.isArray(declaration.widgets) ? declaration.widgets : []).some((widget) => {
     const options = widget?.options ?? {}
     if (widget?.kind === "note") return words(options.text)
-    // The HTML without its headings, whole (a <br> inside a heading is still the heading).
-    if (widget?.kind === "html") return words(htmlText(String(options.html ?? "").slice(0, MAX_HTML).replace(/<h([1-6])(?:\s[^<>]*)?>[\s\S]*?<\/h\1\s*>/gi, "")))
+    // The HTML without its heading lines: a <br> joins, never splits, a heading; an unclosed heading runs to the
+    // end of its line. Linear: no pattern here looks ahead for a closing tag.
+    if (widget?.kind === "html") {
+      const joined = String(options.html ?? "").slice(0, MAX_HTML).replace(/<br(?:\s[^<>]*)?\/?>/gi, " ")
+      return words(htmlText(joined).split("\n").filter((line) => !line.startsWith("### ")).join("\n"))
+    }
     if (widget?.kind === "table") return (Array.isArray(options.rows) ? options.rows : []).some((row) => (Array.isArray(row) ? row : [row]).some(words))
     if (widget?.kind === "checklist") return (Array.isArray(options.items) ? options.items : []).some((item) => words(item?.text ?? item?.title))
     return false
@@ -143,7 +147,7 @@ export function pageText(declaration = {}) {
 export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   const isRules = (page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`)
   const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages`, fetchImpl })
-  if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
+  if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || !page.name.trim() || typeof page?.page_id !== "string" || !page.page_id.trim())) throw new Error("the store's list of pages was not one ghost can read")
   if (listed.more || listed.next || listed.cursor || listed.next_cursor) throw new Error("the store listed only part of the company's pages")
   const pages = listed.pages.filter(isRules)
   if (!pages.length) return null

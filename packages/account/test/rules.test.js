@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { fetchRules, htmlText, pageText, placeholderRules, refreshRules, rulesFile } from "../src/rules.js"
+import { fetchRules, hasWords, htmlText, pageText, placeholderRules, refreshRules, rulesFile } from "../src/rules.js"
 
 const STORE = "https://sessions.example.org"
 const id = (n) => `pg_${String(n).padStart(26, "0")}`
@@ -285,4 +285,14 @@ test("a heading broken over lines is still only a heading; an answer for another
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("headings: many unclosed ones are read in linear time, and an unclosed one alone has no words; an entry with no name is a broken list", async () => {
+  const started = Date.now()
+  hasWords({ widgets: [{ kind: "html", options: { html: "<h2>x".repeat(40_000) } }] })
+  assert.ok(Date.now() - started < 1000)
+  assert.equal(hasWords({ widgets: [{ kind: "html", options: { html: "<h2>Security" } }] }), false)
+  assert.equal(hasWords({ widgets: [{ kind: "html", options: { html: "<h2>Security<br/>Policy</h2>" } }] }), false)
+  assert.equal(hasWords({ widgets: [{ kind: "html", options: { html: "<h2>Security</h2><p>Never share keys.</p>" } }] }), true)
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: async () => new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "" }] })) }), /not one ghost can read/)
 })
