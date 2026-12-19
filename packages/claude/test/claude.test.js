@@ -532,4 +532,13 @@ test("folders are placed one way on both sides of each check: links first, then 
   // A plan folder that isn't there yet, named through a link, still covers the sandbox's folder it would be.
   fs.symlinkSync(path.join(home, "real-plans"), path.join(home, "plans-link"))
   assert.match(sandboxFolderWhy("~/real-plans/work", { claude: { accounts: ["~/plans-link/work"] } }, e, { allowMissing: true, allowUnsigned: true }), /one of your Claude plan folders/)
+  // A plan folder that can't be placed (not there, and not plain) is never taken to be somewhere else.
+  assert.match(sandboxFolderWhy("~/real-plans/work", { claude: { accounts: ["~/plans-link/./work"] } }, e, { allowMissing: true, allowUnsigned: true }), /one of your Claude plan folders/)
+  // Adding a plan where the sandbox's folder would be, named another way, is refused before anything is asked.
+  const { claudeSetup } = await import("../src/cli.js")
+  let saved = { claude: { command: FAKE, sandbox: "~/real-plans/work" } }
+  const lines = []
+  const io = { readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: home }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`), repository: null }
+  assert.equal(await claudeSetup(["--claude", "--account", "~/plans-link/work"], io), 1)
+  assert.match(lines.at(-1), /it is the sandbox's sign-in folder/)
 })

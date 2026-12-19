@@ -83,8 +83,9 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env, { allow
   const overlaps = (a, b) => above(a, b) || above(b, a)
   const home = accountFolder("~/", env).replace(/\/+$/, "") || "/"
   if (above(at, home)) return `${folder} is your home folder or above it; the sandbox takes a folder made for it alone`
-  // Both sides of each comparison placed the same way: where each is, or would be.
-  const placed = (one) => plannedFolder(one, env) ?? accountFolder(one, env)
+  // Both sides of each comparison placed the same way: where each is, or would be. One that can't be placed is taken
+  // to be where this one is (refused), never to be somewhere else.
+  const placed = (one) => plannedFolder(one, env) ?? at
   if (overlaps(at, placed("~/.claude"))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
   if ((own?.accounts ?? []).some((one) => overlaps(at, placed(one)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
   // Never a folder that holds keys or sign-ins, nor one in such a folder or above it (packages/box keptOut).
@@ -245,6 +246,15 @@ export function plannedFolder(folder, env = process.env) {
     rest.unshift(path.basename(at))
     at = path.dirname(at)
   }
+}
+
+// Whether two folders are, or would be, one in the other (or the same), each placed by plannedFolder; one that can't
+// be placed counts as overlapping (refused, never let through).
+export function foldersOverlap(a, b, env = process.env) {
+  const [x, y] = [plannedFolder(a, env), plannedFolder(b, env)]
+  if (!x || !y) return true
+  const above = (p, q) => p === "/" || p === q || q.startsWith(`${p}/`)
+  return above(x, y) || above(y, x)
 }
 
 // The repository a folder is in (the folder with .git, going up), or null.

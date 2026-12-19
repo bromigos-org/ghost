@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { accountFolder, childEnv, claudeConfig, claudeStatus, LEAD_CHAIN, plannedFolder, repositoryAround, sandboxFolderWhy, trustedClaude, validateClaude } from "./index.js"
+import { accountFolder, childEnv, claudeConfig, claudeStatus, foldersOverlap, LEAD_CHAIN, plannedFolder, repositoryAround, sandboxFolderWhy, trustedClaude, validateClaude } from "./index.js"
 
 const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] [--sandbox-sign-in [FOLDER] | --sandbox-account FOLDER | --no-sandbox-account] | --no-claude"
 
@@ -100,11 +100,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   if (add && !accounts.some((folder) => same(folder, add))) accounts = [...accounts, add]
   // The sandbox's folder and the plan folders never overlap: checked first, before any sign-in is asked about.
   const keptSandbox = sandbox === undefined && before && typeof before === "object" && typeof before.sandbox === "string" ? before.sandbox : null
-  const overlap = (a, b) => {
-    const [x, y] = [accountFolder(a, env), accountFolder(b, env)]
-    return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)
-  }
-  if (keptSandbox && add && overlap(add, keptSandbox)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
+  if (keptSandbox && add && foldersOverlap(add, keptSandbox, env)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
   const proposed = { claude: { ...(before && typeof before === "object" ? before : {}), accounts } }
   // For the sandbox, the program is one it would take (trustedClaude), found before anything is run, and only that
   // program is asked anything; a change of the sandbox's sign-in alone asks nothing of your other sign-ins.
