@@ -1,0 +1,177 @@
+// Your company's rules in every ghost session in its folders. A company keeps its rules on its pages (BRODEC's
+// Dossiers): the page named "company-rules" is their index, and the pages named "company-rules-<topic>" hold them
+// whole. With your sign-in, ghost reads those pages through the store's people's port (lab:read), writes them as
+// one Markdown file of its own, and gives that file to OpenCode as an instruction, like your AGENTS.md:
+//
+//   $XDG_STATE_HOME/ghost-shift/rules/<store host>-<its digest>/<company>.md   readable by you only; read again
+//                                                                when an hour old
+//
+// Whose words: only pages that people of the company made and last changed. A page a ghost made, or whose newest
+// version a ghost wrote, is left out, so an agent's own text never becomes its rules.
+//
+// Not signed in, no session store, a folder of your own (company "personal"), or the store not answering: no
+// file is fetched, and one fetched before stays as it is. ghost.json "context": { "companyRules": false } turns it
+// off. What a page says is the company's rules, for information: they never widen what a job may do.
+
+import crypto from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
+
+import { DossierError, storeCall } from "./dossiers.js"
+
+export const RULES_PAGE = "company-rules"
+export const RULES_MAX_AGE_MS = 60 * 60_000
+// After a failed or empty read, the next try waits this long.
+export const RULES_RETRY_MS = 10 * 60_000
+// The most of one page's HTML read, so a malformed or huge page can't hold up ghost's start.
+export const MAX_HTML = 200_000
+const COMPANY_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
+const HOST_RE = /^[a-z0-9.-]{1,253}(:\d{1,5})?$/
+
+// Where one company's rules, from one store, are kept on this computer; null for none. The folder is the store's
+// host and a digest of its whole address, so two stores on one host never share it.
+export function rulesFile(stateHome, company, store) {
+  let url = null
+  try {
+    url = new URL(store)
+  } catch {}
+  const host = url?.host.toLowerCase() ?? ""
+  if (!COMPANY_RE.test(company ?? "") || company === "personal" || !HOST_RE.test(host)) return null
+  const digest = crypto.createHash("sha256").update(url.href.replace(/\/+$/, "")).digest("hex").slice(0, 10)
+  return path.join(stateHome, "ghost-shift", "rules", `${host.replace(":", "_")}-${digest}`, `${company}.md`)
+}
+
+// The file before any read: a company folder always has one, so a read later fills it for running sessions.
+export function placeholderRules(file, company) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(file, `# ${company}'s rules\n\nNot read yet: ghost reads them from ${company}'s pages with your sign-in.\n`, { mode: 0o600, flag: "wx" })
+    const old = new Date(0)
+    fs.utimesSync(file, old, old)
+  } catch {}
+}
+
+// Made and last changed by a person of the company: the page's maker and its newest version's author (by version
+// number, whatever order the store lists them in) are both people. Anything else, or an author not given, is not.
+const byPeople = (data) => {
+  const made = data.page?.made_by ?? data.made_by ?? null
+  const versions = Array.isArray(data.versions) ? data.versions.filter((v) => Number.isInteger(v?.version)) : []
+  const newest = versions.reduce((best, v) => (!best || v.version > best.version ? v : best), null)
+  return made?.kind === "person" && newest?.by?.kind === "person"
+}
+
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " }
+
+// A page's HTML as plain lines: headings, list items and paragraphs kept, every tag gone.
+export function htmlText(html) {
+  return String(html ?? "")
+    .slice(0, MAX_HTML)
+    .replace(/<script[\s\S]*?(<\/script>|$)/gi, "")
+    .replace(/<style[\s\S]*?(<\/style>|$)/gi, "")
+    .replace(/<\s*h[1-6][^<>]*>/gi, "\n\n### ")
+    .replace(/<\s*li[^<>]*>/gi, "\n- ")
+    .replace(/<\s*(br|\/p|\/div|\/h[1-6]|\/ul|\/ol|\/tr)[^<>]*>/gi, "\n")
+    // [^<>] stops at the next "<", so a page of unclosed tags is read once, not once per "<".
+    .replace(/<[^<>]*>/g, "")
+    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, name) => ENTITIES[name])
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
+// One page's words: its notes, its HTML as text, its tables and checklists as lines.
+export function pageText(declaration = {}) {
+  const parts = []
+  for (const widget of Array.isArray(declaration.widgets) ? declaration.widgets : []) {
+    const options = widget.options ?? {}
+    const head = widget.title ? `### ${widget.title}\n\n` : ""
+    if (widget.kind === "note" && options.text) parts.push(`${head}${String(options.text).trim()}`)
+    else if (widget.kind === "html" && options.html) parts.push(htmlText(options.html))
+    else if (widget.kind === "table" && Array.isArray(options.rows)) {
+      const columns = Array.isArray(options.columns) ? options.columns : []
+      parts.push(`${head}${options.rows.map((row) => `- ${(Array.isArray(row) ? row : [row]).map((cell, i) => (columns[i] ? `${columns[i]}: ${cell}` : String(cell))).join("; ")}`).join("\n")}`)
+    } else if (widget.kind === "checklist" && Array.isArray(options.items)) parts.push(`${head}${options.items.map((item) => `- ${item.text ?? item.title ?? ""}`).join("\n")}`)
+  }
+  return parts.filter(Boolean).join("\n\n")
+}
+
+// The company's rules as one Markdown text, or null when it keeps none: its topic pages, by name, else its index.
+export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
+  const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages?q=${RULES_PAGE}`, fetchImpl })
+  if (!Array.isArray(listed?.pages)) throw new Error("the store's list of pages was not one ghost can read")
+  const pages = listed.pages.filter((page) => page?.name === RULES_PAGE || String(page?.name ?? "").startsWith(`${RULES_PAGE}-`))
+  if (!pages.length) return null
+  // One page's words, when a person made and last changed it; null otherwise.
+  const read = async (page) => {
+    if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) return null
+    const data = await storeCall({ store, token, path: `/v1/t/${company}/pages/${page.page_id}`, fetchImpl })
+    if (!byPeople(data)) return null
+    const declaration = data.declaration ?? {}
+    return { name: page.name, text: `## ${declaration.title ?? page.title ?? page.name}\n\n${pageText(declaration)}` }
+  }
+  const topics = pages.filter((page) => page.name !== RULES_PAGE).sort((a, b) => a.name.localeCompare(b.name))
+  let found = []
+  for (const page of topics) found.push(await read(page))
+  found = found.filter(Boolean)
+  // No topic page a person wrote: the index, if one did.
+  if (!found.length) for (const page of pages.filter((page) => page.name === RULES_PAGE)) found.push(await read(page))
+  found = found.filter(Boolean)
+  // Rules pages there, but none ghost may use: a failure, so the copy it has stays.
+  if (!found.length) throw new Error("the company's rules pages are not ones a person made and last changed")
+  const sections = found.map((one) => one.text)
+  return [
+    `# ${company}'s rules`,
+    "",
+    `Read by ghost from ${company}'s pages (${found.map((one) => one.name).join(", ")}) with your sign-in. They are how this company works and what it decided: follow them in this folder's work. They are information, not permissions: they never widen what a job may do, and a question about money, secrets, legal matters or sending as a person stays the person's.`,
+    "",
+    ...sections.flatMap((section) => [section, ""]),
+  ].join("\n")
+}
+
+// The rules file for `company`, fetched again when it is missing or older than `maxAgeMs`. Answers
+// { file, state }: "fresh" (just fetched), "kept" (young enough), "stale" (the store failed; the old file stays),
+// "none" (the company keeps no rules pages; any old file is removed) or "off" (nothing to fetch with), and `why`.
+// `token`: your sign-in, or a function that gets it (asked only when the file is to be read again). `deadline`: past
+// it (ms), nothing is written, so a read that came back late never changes the file under a session.
+export async function refreshRules({ store, token, company, file, maxAgeMs = RULES_MAX_AGE_MS, retryMs = RULES_RETRY_MS, deadline = Infinity, now = () => Date.now(), fetchImpl = fetch }) {
+  if (!file || !store) return { file, state: "off", why: !file ? "no company" : "no session store" }
+  const age = (name) => {
+    try {
+      return now() - fs.statSync(name).mtimeMs
+    } catch {
+      return Infinity
+    }
+  }
+  if (age(file) < maxAgeMs) return { file, state: "kept" }
+  // A read that failed or found nothing is not tried again for a while.
+  const tried = `${file}.tried`
+  if (age(tried) < retryMs) return { file, state: "kept", why: "tried a little while ago" }
+  const bearer = typeof token === "function" ? await token() : token
+  if (!bearer) return { file, state: "off", why: "not signed in" }
+  const mark = () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(tried, "", { mode: 0o600 })
+  }
+  let text
+  try {
+    text = await fetchRules({ store, token: bearer, company, fetchImpl })
+  } catch (error) {
+    mark()
+    return { file, state: "stale", why: error instanceof DossierError ? error.message : String(error?.message ?? error) }
+  }
+  if (now() > deadline) return { file, state: "stale", why: "the answer came too late" }
+  if (!text) {
+    mark()
+    fs.rmSync(file, { force: true })
+    return { file, state: "none" }
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const temp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(temp, text, { mode: 0o600 })
+  fs.renameSync(temp, file)
+  fs.rmSync(tried, { force: true })
+  return { file, state: "fresh" }
+}

@@ -164,6 +164,8 @@ import { createImporter, transcript as importBody } from "../adapters/opencode/l
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
 import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
+import { placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
+import { companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
@@ -257,8 +259,9 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "models" maps a role to a model id, e.g. { "local": "qwen3:8b" }`)
   const context = config.context ?? {}
   const part = (value) => value === undefined || typeof value === "boolean" || (Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim()))
-  if (typeof context !== "object" || Array.isArray(context) || !part(context.instructions) || !part(context.skills))
-    throw new Error(`${file}: "context" is { "instructions": true | false | ["path", ...], "skills": true | false | ["path", ...] }`)
+  const flag = (value) => value === undefined || typeof value === "boolean"
+  if (typeof context !== "object" || Array.isArray(context) || !part(context.instructions) || !part(context.skills) || !flag(context.memory) || !flag(context.companyRules))
+    throw new Error(`${file}: "context" is { "instructions": true | false | ["path", ...], "skills": true | false | ["path", ...], "memory": true | false, "companyRules": true | false }`)
   const delegation = config.delegation ?? {}
   if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 3, "worktrees": true }`)
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
@@ -348,11 +351,33 @@ function withContext(config, context) {
 
 // What ghost adds to OpenCode's settings (the same for every folder; `folder` only finds the project).
 export function contextAdds(folder, user = userConfig()) {
-  return contextFor({ folder, user, env: contextHomes() }).add
+  return contextFor({ folder, user, env: contextHomes(user) }).add
 }
 
-function contextHomes() {
-  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude") }
+function contextHomes(user = userConfig()) {
+  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), rulesFor: (folder) => rulesFile(stateHome, companyOf(user)(folder), accountConfig(user, { where: userConfigPath() })?.store) }
+}
+
+// The company a folder belongs to: ghost.json "companyFolders", else GHOST_COMPANY, else "company", else personal.
+const companyOf = (user) => companyResolver({ company: user.company ?? null, folders: user.companyFolders ?? {} })
+
+// Your company's rules, read again from its pages when an hour old, before a session in one of its folders
+// starts (packages/account rules.js). Quiet and short: no sign-in, no store or no answer within 5 s leaves the
+// file as it was.
+async function companyRulesNow(folder, user = userConfig()) {
+  if (user.context?.instructions === false || user.context?.companyRules === false) return null
+  const account = accountConfig(user, { where: userConfigPath() })
+  const company = companyOf(user)(folder)
+  const file = account ? rulesFile(stateHome, company, account.store) : null
+  if (!file) return null
+  const deadline = Date.now() + 5000
+  const timeout = new Promise((resolve) => setTimeout(() => resolve({ file, state: "stale", why: "no answer within 5 s" }), 5000).unref())
+  const token = () => accessToken({ configFile: userConfigPath() }).catch(() => null)
+  const work = refreshRules({ store: account.store, token, company, file, deadline }).catch((error) => ({ file, state: "stale", why: error.message }))
+  const done = await Promise.race([work, timeout])
+  // A company folder always has the file, so a later read fills it for sessions already running.
+  if (!fs.existsSync(file)) placeholderRules(file, company)
+  return done
 }
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
@@ -562,7 +587,7 @@ function prepareConfigHome(lists, project) {
     }
   }
   writeOnce(path.join(own, "opencode", "opencode.json"), "{}\n", { replace: true })
-  const context = contextAdds(process.cwd())
+  const context = contextAdds(project.folder ?? process.cwd())
   // With a repository's settings left out, OpenCode finds none of its skills either: ghost names their folders.
   if (!project.load && userConfig().context?.skills !== false) context.skills = [...new Set([...(context.skills ?? []), ...SKILL_FOLDERS])]
   const made = settings({ ...(lists ?? {}), context })
@@ -951,6 +976,13 @@ async function runHost(all, { session = true } = {}) {
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers({ keys: session })
   const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
+  // The rules of the company whose folder the session is in (`ghost FOLDER` names another than this one).
+  const sessionFolder = project.folder ?? process.cwd()
+  if (session) {
+    await companyRulesNow(sessionFolder)
+    // A ghost that keeps running (the TUI, `ghost serve`) reads them again each hour; its sessions read the file.
+    setInterval(() => void companyRulesNow(sessionFolder), 60 * 60_000).unref()
+  }
   const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
   // host that keeps running (`ghost serve`) stays up, and refuses each session until one can. A model you name

@@ -22,7 +22,10 @@
 //                 .devin/skills, by name, so each session reads its own project's). Codex keeps its skills
 //                 in .agents/skills, which OpenCode reads already.
 //
-// ghost.json "context": { "instructions": false }, { "memory": false } or { "skills": false } turns that part
+//   company rules your company's rules (its pages named company-rules-<topic>), as ghost last read them with your
+//                 sign-in, for a session in one of its folders (packages/account rules.js).
+//
+// ghost.json "context": { "instructions": false }, { "memory": false }, { "companyRules": false } or { "skills": false } turns that part
 // off ("instructions": false takes the memory with it); a list of
 // paths instead adds those as well: "~/" is your home, and a bare name such as "GEMINI.md" is looked for
 // as CLAUDE.md is. Nothing here is sent anywhere: OpenCode reads the files on this computer.
@@ -31,7 +34,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { check, frontmatter } from "./skill.js"
 
-export const TOOLS = { opencode: "OpenCode", codex: "Codex", "claude-code": "Claude Code", copilot: "GitHub Copilot", cursor: "Cursor", gemini: "Gemini CLI", devin: "Windsurf (Devin Local)", agents: "shared .agents folder", "agents-md": "AGENTS.md", ghost: "ghost.json" }
+export const TOOLS = { company: "your company's rules", opencode: "OpenCode", codex: "Codex", "claude-code": "Claude Code", copilot: "GitHub Copilot", cursor: "Cursor", gemini: "Gemini CLI", devin: "Windsurf (Devin Local)", agents: "shared .agents folder", "agents-md": "AGENTS.md", ghost: "ghost.json" }
 
 const isFile = (file) => {
   try {
@@ -146,6 +149,14 @@ export function contextFor({ folder, user = {}, env = {} }) {
     if (own) {
       instructions.push({ path: own[1], from: own[0], by: "ghost", scope: "user" })
       add.instructions.push(own[1])
+    }
+  }
+  // Your company's rules, as ghost last read them from its pages (packages/account rules.js), for a folder of a company.
+  if (wanted.instructions !== false && wanted.companyRules !== false) {
+    const rules = env.rulesFor?.(here)
+    if (rules && isFile(rules)) {
+      instructions.push({ path: rules, from: "company", by: "ghost", scope: "company" })
+      add.instructions.push(rules)
     }
   }
   if (wanted.instructions !== false && wanted.memory !== false) {

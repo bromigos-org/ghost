@@ -180,3 +180,20 @@ test("contextFor: Claude Code's memory for the project, from its folder or the n
   contextCommand([project], { cwd: project, user: {}, homes, ...out })
   assert.ok(out.out.some((line) => /MEMORY\.md +\(Claude Code memory, added by ghost\)/.test(line)), out.out.join("\n"))
 })
+
+test("contextFor: your company's rules, as ghost last read them, for a folder of the company; off with companyRules: false", () => {
+  const { project, put, homes } = sandbox()
+  const rules = path.join(homes.home, ".local", "state", "ghost-shift", "rules", "acme.md")
+  const env = { ...homes, rulesFor: (folder) => (folder.startsWith(project) ? rules : null) }
+  assert.equal(contextFor({ folder: project, env }).instructions.some((row) => row.from === "company"), false, "no file read yet: nothing")
+  put(rules, "# acme's rules")
+  const ctx = contextFor({ folder: project, env })
+  assert.deepEqual(ctx.instructions.find((row) => row.from === "company"), { path: rules, from: "company", by: "ghost", scope: "company" })
+  assert.ok(ctx.add.instructions.includes(rules))
+  assert.ok(!contextFor({ folder: homes.home, env }).add.instructions.includes(rules), "a folder of no company")
+  assert.ok(!contextFor({ folder: project, env, user: { context: { companyRules: false } } }).add.instructions.includes(rules))
+  assert.ok(!contextFor({ folder: project, env, user: { context: { instructions: false } } }).add.instructions.includes(rules))
+  const io = capture()
+  assert.equal(contextCommand([project], { cwd: project, user: {}, homes: env, ...io }), 0)
+  assert.match(io.out.join("\n"), /acme\.md {2}\(your company's rules, added by ghost\)/)
+})
