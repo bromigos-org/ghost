@@ -89,7 +89,7 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env, { allow
   if (overlaps(at, placed("~/.claude"))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
   if ((own?.accounts ?? []).some((one) => overlaps(at, placed(one)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
   // Never a folder that holds keys or sign-ins, nor one in such a folder or above it (packages/box keptOut).
-  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, placed(kept)))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
+  for (const [what, folders] of keptOut({ home, env, raw: true })) if (folders.some((kept) => overlaps(at, placed(kept)))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
   let names
   try {
     const stat = fs.lstatSync(at)
@@ -242,6 +242,13 @@ export function plannedFolder(folder, env = process.env) {
       return path.join(fs.realpathSync.native(at), ...rest)
     } catch (error) {
       if (error?.code !== "ENOENT" || at === "/") return null
+    }
+    // A name that is there but leads nowhere (a link to nothing) is not a folder that isn't there: it can't be placed.
+    try {
+      fs.lstatSync(at)
+      return null
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null
     }
     rest.unshift(path.basename(at))
     at = path.dirname(at)
