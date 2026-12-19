@@ -52,7 +52,8 @@ export const CHILD_ENV = {
   CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
 }
 
-// What a user message to Claude Code may carry: text, and pictures as data. Its text reaches the model as it is: with
+// What a user message to Claude Code may carry: text, and pictures as data. (Tool results go back through answer(), as
+// MCP results; with the switch, Claude Code adds nothing for an "@" in those either, and it was seen not to without.) Its text reaches the model as it is: with
 // CLAUDE_CODE_DISABLE_ATTACHMENTS Claude Code opens nothing a message names with "@", and claudeStatus (index.js)
 // checks that the installed program honours it before ghost uses it (textOnly). A message that starts with "/" would
 // be taken for a command and not reach the model, so a zero-width space goes in front of that "/" (nothing comes back
@@ -62,8 +63,10 @@ export const asText = (text) => text.replace(/^(\s*)\//, `$1${ZWSP}/`)
 export function userContent(content) {
   if (typeof content === "string") return asText(content)
   if (!Array.isArray(content)) throw new Error("a message to Claude Code is text or a list of blocks")
+  // The "/" that matters is the start of the first text with something in it.
+  const first = content.findIndex((block) => block?.type === "text" && typeof block.text === "string" && block.text.trim())
   return content.map((block, index) => {
-    if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: index === 0 ? asText(block.text) : block.text }
+    if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: index === first ? asText(block.text) : block.text }
     if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string" && typeof block.source.media_type === "string") return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
     throw new Error(`a message to Claude Code carries text and pictures only, not ${String(block?.type ?? typeof block).slice(0, 40)}`)
   })

@@ -230,6 +230,7 @@ test("a message to Claude Code: text and pictures only, and a leading / reaches 
   assert.equal(asText("a/b and /c, @property and me@here"), "a/b and /c, @property and me@here", "everything else as it is")
   const picture = { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }
   assert.deepEqual(userContent([{ type: "text", text: "/x" }, picture, { type: "text", text: "/y" }]), [{ type: "text", text: `${Z}/x` }, picture, { type: "text", text: "/y" }])
+  assert.deepEqual(userContent([picture, { type: "text", text: "  " }, { type: "text", text: "/y" }]), [picture, { type: "text", text: "  " }, { type: "text", text: `${Z}/y` }], "the first text with something in it")
   for (const block of [{ type: "image", source: { type: "url", url: "file:///etc/passwd" } }, { type: "document", source: {} }, { type: "tool_result", content: "x" }, "text", null]) assert.throws(() => userContent([block]), /text and pictures only/)
   assert.throws(() => userContent({ type: "text" }), /text or a list/)
 })
@@ -243,7 +244,7 @@ test("every message to Claude Code goes through the one gate, and the program is
   // The other writer is textOnly's check (index.js), which talks to a program of its own, with its own made-up text.
   const index = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8")
   assert.equal((index.match(/stdin\.(write|end)\(\S/g) ?? []).length, 1)
-  assert.match(index, /child\.stdin\.end\(message\(text\(asked\[0\]\)\) \+ message\(\[\{ type: "text", text: text\(asked\[1\]\) \}\]\)\)/)
+  assert.match(index, /child\.stdin\.end\(message\(asked\[0\]\) \+ message\(\[\{ type: "text", text: asked\[1\] \}\]\) \+ message\(/)
   for (const other of ["../src/bridge.mjs", "../src/cli.js", "../src/opencode.js", "../../../adapters/opencode/lib/claude.js"]) assert.doesNotMatch(fs.readFileSync(new URL(other, import.meta.url), "utf8"), /stdin\.write\(|stdin\.end\(\S/, other)
 })
 
@@ -270,4 +271,18 @@ test("Claude Code is used only when it keeps a message to text: checked once per
   assert.equal((await textOnly(later, "2.1.350", { env: env() })).ok, false)
   fs.writeFileSync(path.join(dir, "fixed"), "")
   assert.equal((await textOnly(later, "2.1.350", { env: env() })).ok, true, "a check that could not tell is tried again")
+  // The program ghost starts is the one checked, by its real path; one replaced under the same version is checked again.
+  const link = path.join(dir, "linked")
+  fs.symlinkSync(later, link)
+  const linked = await claudeStatus({ command: link }, { env: env() })
+  assert.equal(linked.file, fs.realpathSync(later))
+  const swapped = variant("swapped", "")
+  assert.equal((await textOnly(swapped, "2.1.350", { env: env() })).ok, true)
+  fs.writeFileSync(swapped, `#!/bin/sh\nFAKE_CLAUDE_EXPANDS=1 exec "${process.execPath}" "${FAKE}" "$@"\n# replaced\n`)
+  assert.equal((await textOnly(swapped, "2.1.350", { env: env() })).opened, true, "a program replaced in place is checked again")
+  // A check that doesn't end in time is not known: not used, and tried again.
+  const slow = variant("slow", "sleep 5;")
+  const timed = await textOnly(slow, "2.1.350", { env: env(), timeoutMs: 300 })
+  assert.deepEqual([timed.ok, timed.opened], [false, false])
+  assert.match(timed.why, /did not end in time|did not reach/)
 })

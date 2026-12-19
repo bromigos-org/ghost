@@ -41,7 +41,7 @@ if (!JSON.parse(fs.readFileSync(flag("--mcp-config"), "utf8")).mcpServers.ghost)
   const expands = !process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS || process.env.FAKE_CLAUDE_EXPANDS === "1"
   for await (const line of readline.createInterface({ input: process.stdin })) {
     const content = JSON.parse(line).message.content
-    let text = typeof content === "string" ? content : content.map((block) => block.text ?? "").join("\n")
+    let text = typeof content === "string" ? content : content.filter((block) => block.type === "text").map((block) => block.text).join("\n")
     if (expands)
       for (const [, quoted, plain] of text.matchAll(/(?:^|\s)@(?:"([^"]+)"|(\S+))/g)) {
         const at = path.resolve((quoted ?? plain).replace(/^~\//, `${process.env.HOME}/`).replace(/[,.]$/, ""))

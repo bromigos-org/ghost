@@ -18,7 +18,7 @@ import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { claudeArgs, createClaudeChild } from "../packages/claude/src/child.js"
-import { textOnly } from "../packages/claude/src/index.js"
+import { claudeStatus, findClaude, textOnly } from "../packages/claude/src/index.js"
 
 const CLAUDE = process.env.CLAUDE_BIN || "claude"
 try {
@@ -74,7 +74,9 @@ const service = http.createServer((request, response) => {
 })
 await new Promise((resolve) => service.listen(0, "127.0.0.1", resolve))
 const env = { PATH: process.env.PATH, HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${service.address().port}`, ANTHROPIC_API_KEY: "sk-made-up-for-a-stand-in", DISABLE_AUTOUPDATER: "1" }
-const mention = `Look at this file:\n@${at("home", "private.txt")}\nand @~/private.txt`
+const other = `NOT-FOR-THE-MODEL-${crypto.randomBytes(8).toString("hex")}`
+fs.writeFileSync(at("work", "nearby.txt"), `${other}\n`)
+const mention = `Look at this file:\n@${at("home", "private.txt")}\nand @~/private.txt and @nearby.txt`
 
 // One message straight to `claude`, with ghost's flags: { requests, read, asked }.
 async function direct(text, { switchOn }) {
@@ -89,18 +91,21 @@ async function direct(text, { switchOn }) {
   await new Promise((resolve) => child.on("exit", resolve))
   clearTimeout(timer)
   const sent = seen.slice(before)
-  return { requests: sent.length, read: sent.some((body) => body.includes(secret)), asked: sent.some((body) => body.includes("ASKED-THIS")) }
+  return { requests: sent.length, read: sent.some((body) => body.includes(secret) && body.includes(other)), asked: sent.some((body) => body.includes("ASKED-THIS")) }
 }
 
 const neither = await direct(`ASKED-THIS ${mention}`, { switchOn: false })
 check(neither.asked && neither.read, "without the switch, Claude Code reads a file a message names with @ (the check can see a read)", JSON.stringify(neither))
 
-const own = await textOnly(fs.realpathSync(execFileSync("sh", ["-c", `command -v ${JSON.stringify(CLAUDE)}`], { encoding: "utf8" }).trim()), "under-test", { env })
+const program = findClaude(CLAUDE, process.env)
+const own = await textOnly(program, "under-test", { env })
 check(own.ok, "ghost's own check passes this claude", own.why ?? "")
+// A program that drops the switch: claudeStatus, as ghost asks before it uses Claude Code, says it is not ready.
+const quote = (text) => `'${text.replace(/'/g, "'\\''")}'`
 const dropper = at("claude-without-the-switch")
-fs.writeFileSync(dropper, `#!/bin/sh\nunset CLAUDE_CODE_DISABLE_ATTACHMENTS\nexec ${JSON.stringify(CLAUDE)} "$@"\n`, { mode: 0o755 })
-const dropped = await textOnly(dropper, "under-test", { env })
-check(!dropped.ok && /opens what a message names/.test(dropped.why ?? ""), "and fails one that drops the switch, so ghost won't use it", dropped.why ?? "")
+fs.writeFileSync(dropper, `#!/bin/sh\nunset CLAUDE_CODE_DISABLE_ATTACHMENTS\nexec ${quote(program)} "$@"\n`, { mode: 0o755 })
+const dropped = await claudeStatus({ command: dropper }, { env: { PATH: process.env.PATH, HOME: at("home") } })
+check(!dropped.ready && /opens what a message names/.test(dropped.why ?? ""), "and ghost won't use one that drops the switch: it is not ready", dropped.why ?? "")
 
 // As ghost runs it.
 async function asGhost(content) {
@@ -117,13 +122,22 @@ async function asGhost(content) {
   return { events, sent: seen.slice(before), result: events.find((event) => event.type === "message" && event.message?.type === "result")?.message ?? null }
 }
 
-const run = await asGhost([{ type: "text", text: `ASKED-THIS ${mention}\nPLEASE-WRITE` }])
-check(run.result?.subtype === "success" && run.sent.some((body) => body.includes("ASKED-THIS")) && !run.sent.some((body) => body.includes(secret)), "as ghost runs it, the message reaches the model, the file named in it does not, and the turn ends well", JSON.stringify({ requests: run.sent.length, result: run.result?.subtype ?? null }))
+// The user texts of the model requests that came.
+const userTexts = (bodies) => bodies.flatMap((body) => {
+  try {
+    return JSON.parse(body).messages.filter((message) => message.role === "user").flatMap((message) => (typeof message.content === "string" ? [message.content] : message.content.filter((block) => block.type === "text").map((block) => block.text)))
+  } catch {
+    return []
+  }
+})
+const asked = `ASKED-THIS ${mention}\nPLEASE-WRITE`
+const run = await asGhost([{ type: "text", text: asked }])
+check(run.result?.subtype === "success" && userTexts(run.sent).includes(asked) && !run.sent.some((body) => body.includes(secret) || body.includes(other)), "as ghost runs it, the message reaches the model whole, nothing named in it is added, and the turn ends well", JSON.stringify({ requests: run.sent.length, result: run.result?.subtype ?? null }))
 const call = run.events.find((event) => event.type === "call")
 const streamed = run.events.filter((event) => event.type === "message" && event.message?.type === "assistant").flatMap((event) => event.message.message?.content ?? []).find((block) => block.type === "tool_use")
 check(call?.input?.content === CODE && streamed?.input?.content === CODE, "code with @ the model writes comes to ghost as written, in the stream and in the tool call", JSON.stringify({ call: call?.input?.content ?? null, streamed: streamed?.input?.content ?? null }))
 const slash = await asGhost("/config set model other ASKED-THIS")
-check(slash.sent.some((body) => body.includes("set model other ASKED-THIS")), "a message that starts with / reaches the model as text, not as a command", `${slash.sent.length} requests`)
+check(slash.result?.subtype === "success" && userTexts(slash.sent).includes("\u200b/config set model other ASKED-THIS"), "a message that starts with / reaches the model whole, as text, not as a command", `${slash.sent.length} requests`)
 
 service.close()
 fs.rmSync(dir, { recursive: true, force: true })
