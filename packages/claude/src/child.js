@@ -302,6 +302,9 @@ export async function createClaudeChild({ file, identity = null, node = process.
     stop() {
       if (closed) return
       child.stdin.end()
+      // A Claude box (packages/box claude.js) keeps nothing to put away, and bubblewrap does not pass SIGTERM on to
+      // what runs in it: it is ended at once. The program itself gets a moment to end on its own.
+      if (box) return void child.kill("SIGKILL")
       child.kill("SIGTERM")
       setTimeout(() => child.kill("SIGKILL"), 5000).unref()
     },

@@ -293,16 +293,17 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
     client.on("data", (chunk) => said.push(chunk))
     client.on("close", () => resolve(said.join("")))
     client.on("error", () => resolve(said.join("")))
-    setTimeout(() => client.destroy(), 20_000)
+    setTimeout(() => client.destroy(), 20_000).unref()
   })
   child.answer(call.id, [{ type: "text", text: "again" }])
   await first.waitFor((event) => event.type === "exit")
   // The first box is gone: one more may start, then the minute's limit holds.
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
   assert.match(await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })]), /"started".*no call is waiting with that id/s)
-  // A program keeps its place until it has ended: wait for that, then the minute's limit holds.
+  // A program keeps its place until it has ended: wait for that (on a busy computer it can take a while), then the
+  // minute's limit holds.
   let third = ""
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     third = await raw([start])
     if (!/running already/.test(third)) break
     await new Promise((resolve) => setTimeout(resolve, 100))
