@@ -15,6 +15,12 @@ import net from "node:net"
 import tls from "node:tls"
 import { Transform } from "node:stream"
 
+// Plain http (a server on this computer or your network) is reached directly, never through a proxy the
+// environment names: a request there carries its key in the clear.
+const DIRECT = new http.Agent({ keepAlive: false })
+// The longest a model request may take from start to end, however steadily it streams.
+const LONGEST_MS = 30 * 60_000
+
 export const DEFAULT_REQUESTS = 2000
 // What a request to each kind of server may be, and how its key goes on it. A gateway or a server of yours speaks
 // OpenAI's API; an account's service speaks its own. `query`: the only query each path may have.
@@ -111,7 +117,7 @@ export function without(secret) {
 
 // `routes`: { <server>: { url, key, ca } }. `hosts`: hostList(). Listens on the Unix socket `file`.
 // -> { close, count: { models, refused } }
-export async function startOutside({ file, routes, hosts = null, maxRequests = DEFAULT_REQUESTS, note = () => {}, lookup }) {
+export async function startOutside({ file, routes, hosts = null, maxRequests = DEFAULT_REQUESTS, note = () => {}, lookup, longestMs = LONGEST_MS }) {
   const count = { models: 0, lists: 0, refused: 0 }
   const refuse = (response, status, why) => {
     count.refused++
@@ -177,7 +183,7 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
       else headers[auth] = key
     }
     const ca = route.ca ? { ca: [...tls.rootCertificates, fs.readFileSync(route.ca, "utf8")] } : {}
-    const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca }, (answer) => {
+    const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca, ...(url.protocol === "https:" ? {} : { agent: DIRECT }) }, (answer) => {
       // The key is taken out of what comes back as it is; a body in another encoding could hide it, so none passes.
       const encoding = String(answer.headers["content-encoding"] ?? "identity").toLowerCase()
       if (encoding !== "identity") {
@@ -198,7 +204,13 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     onward.on("error", (error) => refuse(response, 502, `${server} could not be reached (${error.code ?? "connection failed"})`))
     // A service that goes quiet for ten minutes is given up on, so no request waits outside for ever.
     onward.setTimeout(10 * 60_000, () => onward.destroy(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })))
-    response.on("close", () => onward.destroy())
+    // And none outlives LONGEST_MS: both sides are closed then.
+    const deadline = setTimeout(() => {
+      onward.destroy(Object.assign(new Error("took too long"), { code: "ETIMEDOUT" }))
+      response.destroy()
+    }, longestMs)
+    deadline.unref()
+    response.on("close", () => (clearTimeout(deadline), onward.destroy()))
     request.on("error", () => onward.destroy())
     request.pipe(onward)
     request.resume()

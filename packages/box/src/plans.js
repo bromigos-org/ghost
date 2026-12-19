@@ -88,12 +88,13 @@ async function query(file, sql, arg) {
 }
 
 // Whether `value` is a sign-in of `plan`'s kind.
-export const isPlan = (plan, value) => value?.type === "oauth" && value.methodID === PLANS[plan]?.method && typeof value.access === "string" && value.access.length > 0 && Number.isInteger(value.expires) && (PLANS[plan].expires ? value.expires > 0 : value.expires >= 0)
+const word = (value) => typeof value === "string" && value.trim().length > 0 && value === value.trim()
+export const isPlan = (plan, value) => value?.type === "oauth" && value.methodID === PLANS[plan]?.method && word(value.access) && word(value.refresh) && Number.isInteger(value.expires) && (PLANS[plan].expires ? value.expires > 0 : value.expires >= 0)
 
 // The settings OpenCode gets when it refreshes, outside the box: nothing of the person's but the folders where
 // OpenCode keeps its database, locks (state) and caches, so the lock is the one the person's own OpenCode takes. A new
 // empty folder is its home, its config folder and where it runs; its only settings and plugin are ghost's refresher.
-export function refreshEnv({ db, done, integration, folder, env = process.env, also = [] }) {
+export function refreshEnv({ db, done, integration, credential, folder, env = process.env, also = [] }) {
   const home = env.HOME || os.homedir()
   const kept = Object.fromEntries(["PATH", "LANG", "LC_ALL", "TZ", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"].filter((name) => typeof env[name] === "string").map((name) => [name, env[name]]))
   return {
@@ -105,7 +106,7 @@ export function refreshEnv({ db, done, integration, folder, env = process.env, a
     XDG_CACHE_HOME: env.XDG_CACHE_HOME || path.join(home, ".cache"),
     OPENCODE_DB: db,
     OPENCODE_CONFIG: path.join(folder, "opencode.json"),
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({ update: "disable", share: "disabled", plugins: [...also, { package: REFRESHER, options: { integration, done } }] }),
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ update: "disable", share: "disabled", plugins: [...also, { package: REFRESHER, options: { integration, credential, done } }] }),
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
   }
@@ -113,30 +114,34 @@ export function refreshEnv({ db, done, integration, folder, env = process.env, a
 
 // Has OpenCode refresh `integration`'s sign-in, outside the box. -> true when OpenCode says it is fresh.
 // `also`: plugins loaded before the refresher, for the contract check only (a stand-in sign-in method); ghost passes none.
-export function refreshWithOpenCode({ binary, db, integration, env = process.env, timeoutMs = REFRESH_TIMEOUT_MS, under = path.dirname(db), also = [] }) {
+export function refreshWithOpenCode({ binary, db, integration, credential, env = process.env, timeoutMs = REFRESH_TIMEOUT_MS, under = path.dirname(db), also = [] }) {
   const folder = fs.mkdtempSync(path.join(under, ".refresh-"))
   const done = path.join(folder, "done")
   fs.writeFileSync(path.join(folder, "opencode.json"), "{}\n")
   return new Promise((resolve) => {
     let child
+    let settled = false
     const finish = (ok) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
       fs.rmSync(folder, { recursive: true, force: true })
       resolve(ok)
     }
     const timer = setTimeout(() => (child?.kill("SIGKILL"), finish(false)), timeoutMs)
     try {
-      child = spawn(binary, ["models", "--standalone"], { cwd: folder, env: refreshEnv({ db, done, integration, folder, env, also }), stdio: "ignore" })
+      child = spawn(binary, ["models", "--standalone"], { cwd: folder, env: refreshEnv({ db, done, integration, credential, folder, env, also }), stdio: "ignore" })
     } catch {
       return finish(false)
     }
     child.on("error", () => finish(false))
-    child.on("exit", () => {
+    // Fresh only when OpenCode ended well and the refresher said so.
+    child.on("exit", (code, signal) => {
       let said = ""
       try {
         said = fs.readFileSync(done, "utf8")
       } catch {}
-      finish(said === "ok")
+      finish(code === 0 && signal === null && said === "ok")
     })
   })
 }
@@ -160,7 +165,7 @@ export function planToken({ db, plan, credential, endpoint = null, binary, refre
     if (!fresh(value)) {
       if (!running && now() - last >= REFRESH_EVERY_MS) {
         last = now()
-        running = Promise.resolve(refresh({ binary, db, integration: plan })).catch(() => false).finally(() => (running = null))
+        running = Promise.resolve(refresh({ binary, db, integration: plan, credential })).catch(() => false).finally(() => (running = null))
       }
       const ok = running ? await running : false
       value = await current()

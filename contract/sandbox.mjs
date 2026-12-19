@@ -293,14 +293,19 @@ if (REFUSES) {
     }
     const also = (fail) => [{ package: path.join(HERE, "standin-signin"), options: { asked: at("asked"), fail } }]
     put({ type: "oauth", methodID: "standin-oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() - 1000 })
-    const ok = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", env, also: also(false) })
+    const ok = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", credential: "cred_plan", env, also: also(false) })
     const after = stored()
     check(ok && after.access === "old-access-fresh" && after.refresh === "old-refresh-rotated" && after.expires > Date.now(), "a plan's sign-in about to expire is refreshed by OpenCode outside, and the new tokens are in ghost.db", JSON.stringify({ ok, access: after.access, refresh: after.refresh }))
     check(fs.readFileSync(at("asked"), "utf8") === "old-refresh\n" && !fs.existsSync(at("persons-plugin")), "OpenCode refreshed it once, and no plugin of the person's was loaded")
     check(fs.existsSync(at("state/opencode/locks")), "the refresh took OpenCode's lock where the person's own OpenCode takes it")
     put({ type: "oauth", methodID: "standin-oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() - 1000 })
-    const failed = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", env, also: also(true) })
+    const failed = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", credential: "cred_plan", env, also: also(true) })
     check(!failed && stored().access === "old-access", "a refresh that fails says so, and leaves the old token in place")
+    // Another sign-in is the active one now: the session's is not refreshed, and the other one is not either.
+    put({ type: "oauth", methodID: "standin-oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() - 1000 })
+    fs.rmSync(at("asked"), { force: true })
+    const other = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", credential: "cred_other", env, also: also(false) })
+    check(!other && !fs.existsSync(at("asked")) && stored().access === "old-access", "a refresh for a sign-in that is no longer the active one refreshes nothing")
     check(fs.readdirSync(at("data/ghost-shift")).every((name) => !name.startsWith(".refresh-")), "the refresh's folder is gone afterwards")
     if (!KEEP) fs.rmSync(dir, { recursive: true, force: true })
   }

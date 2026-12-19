@@ -8,12 +8,13 @@ import fs from "node:fs"
 export const id = "ghost-shift.box-refresher"
 
 export async function setup(ctx) {
-  const { integration, done } = ctx.options ?? {}
-  if (typeof integration !== "string" || typeof done !== "string") return
+  const { integration, credential, done } = ctx.options ?? {}
+  if (typeof integration !== "string" || typeof credential !== "string" || typeof done !== "string") return
   let ok = false
   try {
+    // Only the sign-in the session started with: when another is the active one now, nothing is refreshed.
     const connection = await ctx.integration.connection.active(integration)
-    const value = connection ? await ctx.integration.connection.resolve(connection) : undefined
+    const value = connection?.type === "credential" && connection.id === credential ? await ctx.integration.connection.resolve(connection) : undefined
     ok = value?.type === "oauth" && (value.expires === 0 || value.expires > Date.now() + 60_000)
   } catch {
     ok = false
