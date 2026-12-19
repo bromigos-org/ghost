@@ -90,12 +90,11 @@ repository.
   on the list can receive data too.
 - **A job can spend your model requests**, up to `--max-requests`. It can't take the key away with it.
 - **Your next build runs the job's code** once you take the branch. Look at the files ghost names.
-- **What the terminal shows comes from inside the box.** With `ghost --sandbox run`, ghost takes every control
-  sequence but colours out of what it prints. On the terminal, the whole screen is drawn inside the box and passed
-  to your terminal as it is: a job could write to your clipboard (OSC 52), so that what you paste next is its
-  command, show links (OSC 8), or send your terminal other requests. ghost refuses the terminal where a program
-  could type into it (`dev.tty.legacy_tiocsti` not 0, on kernels before 6.2). For a repository you don't trust,
-  use `ghost --sandbox run`.
+- **What the screen shows comes from inside the box.** ghost lets through what draws the screen (text, colours,
+  the cursor, the window's title) and leaves out what a terminal does beyond it: writing your clipboard (OSC 52),
+  links (OSC 8), notifications, and every DCS, SOS, PM and APC string. With `ghost --sandbox run` it leaves out every
+  control sequence but colours. On the terminal screen, the box has a terminal of its own, so a job can't type into
+  yours. What the text says can still mislead you.
 - **A fault in the Linux kernel or in bubblewrap** could open the box. For code nobody trusts, use a virtual
   machine.
 
@@ -107,8 +106,10 @@ repository.
 ghost tries to make a box first, and says what stopped it. Some systems allow bubblewrap's user namespaces only
 when an administrator says so:
 
-- **Ubuntu 23.10 and later** give them only to programs with an AppArmor profile that allows them. An administrator
-  can give bubblewrap one, in `/etc/apparmor.d/bwrap-ghost`:
+- **Ubuntu 26.04** works as installed: Ubuntu's own profile for bubblewrap (`bwrap-userns-restrict`) allows the
+  box. Don't add another profile for `/usr/bin/bwrap` there: it would replace Ubuntu's, and the box would fail.
+- **Ubuntu 24.04** gives user namespaces only to programs with an AppArmor profile that allows them, and has none
+  for bubblewrap. An administrator can give it one, in `/etc/apparmor.d/bwrap-ghost`:
 
   ```
   abi <abi/4.0>,
@@ -119,11 +120,12 @@ when an administrator says so:
   ```
 
   then `sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost`. This lets every user's bubblewrap make boxes, which
-  is what bubblewrap is for; it gives no program more than its user has. We tested this on Ubuntu 24.04; on some newer Ubuntu
-  releases it has not been enough. The other way, `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, turns
-  that protection off for every program on the computer, not only for ghost, so we don't recommend it.
+  is what bubblewrap is for; it gives no program more than its user has. The other way,
+  `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, turns that protection off for every program on the
+  computer, not only for ghost, so we don't recommend it.
 
-  Without either, `ghost --sandbox` refuses to run. It never runs a session without the box.
+  Without the profile, `ghost --sandbox` refuses to run. It never runs a session without the box.
+- Other Ubuntu releases weren't tested. Try `ghost --sandbox` first: it says what stopped it.
 - **Some other distributions** need `sysctl kernel.unprivileged_userns_clone=1`.
 - A system with `user.max_user_namespaces=0` has none, and can't run the sandbox.
 
@@ -145,4 +147,5 @@ when an administrator says so:
 | Hidden repositories refused, in any commit, also split over two folders, in any case | `packages/box/src/work.js` (`hiddenRepository`) | `packages/box/test` |
 | Kept files are no repository any more | `packages/box/src/work.js` (`disarm`) | `packages/box/test` |
 | Files that run something are named; text from the box is cleaned | `packages/box/src/work.js` (`whatRuns`, `clean`), `packages/box/src/index.js` (`plainer`) | `packages/box/test` |
+| The terminal screen on a terminal of the box's own; only what draws gets through | `packages/box/src/screen.js` (`screenFilter`), `packages/box/src/index.js` (`script`), `packages/box/src/inside.mjs` (the window's size) | `packages/box/test` |
 | A repository's own settings never load in the sandbox | `bin/ghost.mjs` (`projectSettings`) | `contract/trust.mjs` covers the question itself |

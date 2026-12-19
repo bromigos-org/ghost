@@ -196,6 +196,10 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     interrupt() {
       for (const response of held) response.write("interrupt\n")
     },
+    // The window's new size, for the box's own terminal.
+    resize(rows, columns) {
+      if (Number.isInteger(rows) && Number.isInteger(columns) && rows > 0 && columns > 0) for (const response of held) response.write(`size ${rows} ${columns}\n`)
+    },
     close() {
       for (const response of held) response.destroy()
       server.close()

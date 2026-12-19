@@ -135,7 +135,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap
           head -2 /etc/os-release; bwrap --version; ls /etc/apparmor.d | grep -i bwrap || true
           box() { bwrap --unshare-user --unshare-net --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib -- /usr/bin/true; }
-          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+          # As docs/sandbox.md says: the profile only where a box can't be made without it (Ubuntu 24.04, not 26.04).
+          if ! box && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
             printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap-ghost /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap-ghost
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost
             # Said, not hidden: on this runner the profile alone may not be enough.
