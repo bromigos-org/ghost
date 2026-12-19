@@ -17,7 +17,12 @@ const over = (why) => {
 }
 const hold = http.request({ socketPath: file, path: "/hold" }, (answer) => {
   answer.setEncoding("utf8")
-  answer.on("data", (said) => said.includes("interrupt") && child && process.kill(how === "apart" ? -child.pid : child.pid, how === "apart" ? "SIGINT" : "SIGTERM"))
+  answer.on("data", (said) => {
+    if (said.includes("interrupt") && child) process.kill(how === "apart" ? -child.pid : child.pid, how === "apart" ? "SIGINT" : "SIGTERM")
+    // The window's size, from outside: set on this terminal, which tells the programs on it.
+    const size = /size (\d{1,4}) (\d{1,4})/.exec(said)
+    if (size && how === "here") spawn("stty", ["rows", size[1], "cols", size[2]], { stdio: ["inherit", "ignore", "ignore"] })
+  })
   answer.on("close", () => over("stopped"))
 })
 hold.on("error", () => over("is not there"))

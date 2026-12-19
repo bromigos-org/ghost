@@ -16,6 +16,7 @@ import { StringDecoder } from "node:string_decoder"
 import { Transform } from "node:stream"
 import { fileURLToPath } from "node:url"
 import { DEFAULT_REQUESTS, hostList, startOutside } from "./outside.js"
+import { RESET, screenFilter } from "./screen.js"
 import { bringBack, CHECKOUT, COLLECT, disarm, makeTree, repositoryOf, takeBundle } from "./work.js"
 
 export { clean } from "./work.js"
@@ -128,6 +129,8 @@ export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say
 }
 
 const exists = (file) => fs.existsSync(file)
+// One word for `sh -c`, whatever is in it.
+const quote = (word) => `'${String(word).replace(/'/g, "'\\''")}'`
 // What every box has: its own user, processes, hostname, /tmp, /dev and /proc, no network, the system's programs to
 // read, and of /etc only what a program needs to find a library, a certificate and its own user.
 function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} }) {
@@ -150,20 +153,14 @@ function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} 
 }
 
 // Whether a box can be made here: null, or why not. It makes one, as a session's would be.
-export function whyNot({ terminal = false, conf, bwrap = "bwrap", platform = process.platform, tiocsti = () => fs.readFileSync("/proc/sys/dev/tty/legacy_tiocsti", "utf8").trim() } = {}) {
+export function whyNot({ terminal = false, conf, bwrap = "bwrap", platform = process.platform, script = "script" } = {}) {
   if (platform !== "linux") return "it works on Linux only for now"
   const version = spawnSync(bwrap, ["--version"], { encoding: "utf8" })
   if (version.error) return "it needs bubblewrap: install the package bubblewrap"
   const [major, minor] = (/(\d+)\.(\d+)/.exec(version.stdout) ?? []).slice(1).map(Number)
   if (!(major > 0 || minor >= 8)) return `it needs bubblewrap 0.8 or later, and this is ${version.stdout.trim().split(" ").at(-1)}`
-  if (terminal) {
-    // On an older kernel a program on your terminal can type into it, and the shell you come back to runs that.
-    let open = true
-    try {
-      open = tiocsti() !== "0"
-    } catch {}
-    if (open) return "this system lets a program type into your terminal (sysctl dev.tty.legacy_tiocsti is not 0). ghost --sandbox run works"
-  }
+  // The terminal screen is drawn on a terminal of the box's own (screen.js), which `script` makes.
+  if (terminal && spawnSync(script, ["--version"], { encoding: "utf8" }).error) return "the terminal screen needs the program script, from util-linux. ghost --sandbox run works"
   const made = spawnSync(bwrap, [...boxArgs({ conf, terminal }), "--", "/usr/bin/true"], { encoding: "utf8", timeout: 20_000 })
   if (made.status === 0) return null
   const said = (made.stderr ?? "").trim().split("\n").at(-1).replace(/^bwrap: /, "") || `bubblewrap ended with ${made.status ?? made.signal}`
@@ -172,6 +169,7 @@ export function whyNot({ terminal = false, conf, bwrap = "bwrap", platform = pro
   try {
     apparmor = fs.readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim()
   } catch {}
+  if (apparmor !== "0" && fs.existsSync("/etc/apparmor.d/bwrap-userns-restrict") && fs.existsSync("/etc/apparmor.d/bwrap-ghost")) return `this system's own AppArmor profile for bubblewrap would allow the box, and /etc/apparmor.d/bwrap-ghost replaces it (${said}). An administrator removes it: sudo apparmor_parser -R /etc/apparmor.d/bwrap-ghost && sudo rm /etc/apparmor.d/bwrap-ghost`
   if (apparmor !== "0") return `this system lets only programs with an AppArmor profile for it make a box (${said}), as Ubuntu does since 23.10. An administrator can give bubblewrap one: docs/sandbox.md says how`
   return `this system does not let bubblewrap make one (${said}). Many systems allow it only to an administrator: look for "unprivileged user namespaces" in your distribution's documentation`
 }
@@ -287,8 +285,29 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, NO_PROXY: direct, no_proxy: direct, NODE_USE_ENV_PROXY: "1",
       GHOST_OPENCODE: `${BOX.host}/opencode`, GHOST_MIRROR: "off", GHOST_SANDBOX: "1",
     }
-    const child = spawn(bwrap, [...boxArgs({ conf, terminal, network: way, binds, env: boxEnv }), "--chdir", path.posix.join(inner, repository.at), "--", `${BOX.node}/node`, `${BOX.ghost}/packages/box/src/inside.mjs`, BOX.way, String(PORT), terminal ? "here" : "apart", `${BOX.node}/node`, `${BOX.ghost}/bin/ghost.mjs`, ...argv], { stdio: terminal ? "inherit" : ["inherit", "pipe", "pipe"], env: {} , cwd: "/" })
-    if (!terminal) {
+    const boxed = [bwrap, ...boxArgs({ conf, terminal, network: way, binds, env: boxEnv }), "--chdir", path.posix.join(inner, repository.at), "--", `${BOX.node}/node`, `${BOX.ghost}/packages/box/src/inside.mjs`, BOX.way, String(PORT), terminal ? "here" : "apart", `${BOX.node}/node`, `${BOX.ghost}/bin/ghost.mjs`, ...argv]
+    let screen = null
+    const left = new Map()
+    // The terminal screen: the box gets a terminal of its own, and what it draws reaches yours through screen.js.
+    // Your keys go in as they are; the window's size goes in through the part outside.
+    const child = terminal
+      ? spawn("script", ["-q", "-e", "-c", `stty rows ${process.stdout.rows || 24} cols ${process.stdout.columns || 80} 2>/dev/null; exec ${boxed.map(quote).join(" ")}`, "/dev/null"], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: "/usr/bin:/bin", SHELL: "/bin/sh", TERM: env.TERM || "xterm-256color" }, cwd: "/" })
+      : spawn(boxed[0], boxed.slice(1), { stdio: ["inherit", "pipe", "pipe"], env: {}, cwd: "/" })
+    if (terminal) {
+      screen = screenFilter({ report: (what) => left.set(what, (left.get(what) ?? 0) + 1) })
+      child.stdout.pipe(screen).pipe(process.stdout, { end: false })
+      if (process.stdin.isTTY) process.stdin.setRawMode(true)
+      process.stdin.pipe(child.stdin)
+      child.stdin.on("error", () => {})
+      const resize = () => outside.resize(process.stdout.rows, process.stdout.columns)
+      process.stdout.on("resize", resize)
+      child.on("close", () => {
+        process.stdout.off("resize", resize)
+        process.stdin.unpipe(child.stdin)
+        if (process.stdin.isTTY) process.stdin.setRawMode(false)
+        process.stdin.pause()
+      })
+    } else {
       child.stdout.pipe(plainer()).pipe(process.stdout, { end: false })
       child.stderr.pipe(plainer()).pipe(process.stderr, { end: false })
     }
@@ -305,6 +324,10 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       child.on("close", (code, signal) => resolve(code ?? (signal ? 1 : 0)))
     })
     outside.close()
+    if (terminal) {
+      if (code) process.stdout.write(RESET)
+      if (left.size) say(`ghost: the session sent your terminal things it shows nothing of, and they were left out: ${[...left].map(([what, count]) => `${what}${count > 1 ? ` (${count})` : ""}`).join(", ")}`)
+    }
     for (const file of STORE) copyPlain(path.join(inHome, file), path.join(store, file))
 
     keep = true

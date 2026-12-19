@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { screenFilter } from "../src/screen.js"
 import { copyPlain, helperBox, innerConfig, plainer, sandboxFlags, whyNot, writeConf } from "../src/index.js"
 import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
 import { bringBack, clean, COLLECT, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
@@ -148,7 +149,7 @@ test("where a box cannot be made, it says why", () => {
     assert.match(whyNot({ platform: "linux", bwrap: fake(path.join(dir, "old"), "echo bubblewrap 0.6.1") }), /0\.8 or later, and this is 0\.6\.1/)
     const denied = fake(path.join(dir, "denied"), '[ "$1" = --version ] && { echo bubblewrap 0.11.0; exit; }\necho "bwrap: setting up uid map: Permission denied" >&2; exit 1')
     assert.match(whyNot({ platform: "linux", bwrap: denied, conf: dir }), /setting up uid map: Permission denied/)
-    assert.match(whyNot({ platform: "linux", bwrap: denied, conf: dir, terminal: true, tiocsti: () => "1" }), /type into your terminal/)
+    assert.match(whyNot({ platform: "linux", bwrap: fake(path.join(dir, "fine"), '[ "$1" = --version ] && echo bubblewrap 0.11.0'), conf: dir, terminal: true, script: "/nonexistent/script" }), /needs the program script/)
     const off = fake(path.join(dir, "off"), '[ "$1" = --version ] && { echo bubblewrap 0.11.0; exit; }\necho "bwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)" >&2; exit 1')
     assert.match(whyNot({ platform: "linux", bwrap: off, conf: dir }), /switched off on this system/)
   } finally {
@@ -360,4 +361,17 @@ test("collecting the work stops at its time limit when a job's git filter never 
   assert.equal(result.signal, "SIGKILL")
   assert.ok(Date.now() - started < 15_000, `${Date.now() - started} ms`)
   assert.ok(!fs.existsSync(path.join(out, "work.bundle")))
+})
+
+test("the terminal screen keeps drawing, and nothing a terminal does outside the screen gets through", async () => {
+  const left = []
+  const filter = screenFilter({ report: (what) => left.push(what) })
+  let out = ""
+  filter.on("data", (chunk) => (out += chunk))
+  const pieces = ["\x1b[31mred\x1b[0m ", "\x1b]52;c;ZXZpbA==\x07", "a\x1b]8;;http://x.example\x1b\\link\x1b]8;;\x1b\\", "\x1bP+q544e\x1b\\", "\x1b_Gf=1;AAAA\x1b\\", "\x1b^pm\x1b\\", "\x1bXsos\x1b\\", "\x1b]0;ti\x01tle\x07", "\x1b[?10", "49h", "\x1b(B", "\x1b]11;?\x1b\\", "\u009d52;c;x\u0007", "\u0090q\u009c", "\x1b]9;notify\x07", "\x1b]7;file:///etc\x07", "\x1b]5", "2;c;split\x07", "\x1b[6n", "é"]
+  for (const piece of pieces) filter.write(piece)
+  await new Promise((resolve) => filter.end(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(out, "\x1b[31mred\x1b[0m alink\x1b]0;title\x1b\\\x1b[?1049h\x1b(B\x1b]11;?\x1b\\\x1b[6né")
+  assert.deepEqual(left, ["OSC 52", "OSC 8", "OSC 8", "DCS", "APC", "PM", "SOS", "OSC 52", "DCS", "OSC 9", "OSC 7", "OSC 52"])
 })
