@@ -51,11 +51,17 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
   const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
   if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
+  // A plan folder added must not be the sandbox's own (or in it, or above it).
+  const keptSandbox = sandbox === undefined && before && typeof before === "object" && typeof before.sandbox === "string" ? before.sandbox : null
+  if (keptSandbox && add) {
+    const why = sandboxFolderWhy(keptSandbox, { claude: { ...before, accounts } }, env)
+    if (why && /plan folders/.test(why)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
+  }
   // The sandbox's own sign-in: a folder of its own, signed in to, with nothing of yours in it.
   if (sandbox) {
     const why = sandboxFolderWhy(sandbox, { claude: { ...(before && typeof before === "object" ? before : {}), accounts } }, env)
     if (why) return error(`ghost: not set: ${why}.`), 1
-    const checked = await claudeStatus({ ...now, accounts: [sandbox] }, { env })
+    const checked = await claudeStatus({ ...now, accounts: [sandbox] }, { env, only: true })
     const signedIn = checked.accounts?.find((one) => one.folder && same(one.folder, sandbox))
     if (!signedIn?.ready) return error(`ghost: not set: ${signedIn?.why ?? checked.why}.`), 1
   }

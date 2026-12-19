@@ -39,6 +39,9 @@ const LOCKS = new Set([".oauth_refresh.lock", ".storage-write.lock", ".credentia
 const SCRATCH = ["debug", "telemetry", "sessions", "projects", "plans", "plugins", "backups", "shell-snapshots", "todos", "file-history", "statsig", "ide", "cache", "agents", "commands", "skills", "hooks", "output-styles"]
 // Files of yours Claude Code keeps there, hidden even when they are not there yet (an empty file in their place).
 const HIDDEN_FILES = ["history.jsonl", "settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"]
+// What a sign-in folder made for the sandbox may hold: the sign-in, its locks, Claude Code's settings file and its
+// backups, and what the Claude box leaves where it hides things (empty). packages/claude sandboxFolderWhy.
+export const SANDBOX_FOLDER = { signIn: SIGN_IN_FILE, locks: [...LOCKS], scratch: SCRATCH, hidden: HIDDEN_FILES }
 const IN_BOX = { signIn: "/run/claude-sign-in", child: "/run/ghost-cc", work: `${BOX.home}/work`, inside: `${BOX.ghost}/packages/box/src/inside.mjs`, bridge: `${BOX.ghost}/packages/claude/src/bridge.mjs` }
 const TOKEN = /sk-ant-(?:oat|ort|api|sid|admin)\d{2}-[A-Za-z0-9_-]{20,}/g
 // The end of a text that may be the start of a token, held back until the text goes on.
@@ -359,6 +362,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
     let turn = null
     let turnActive = false
     const laterSays = []
+    let laterBytes = 0
     const turnOn = () => {
       clearTimeout(turn)
       turn = setTimeout(() => (open.size ? null : end("Claude Code stopped answering")), limits.turnMs)
@@ -415,7 +419,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
         // One at a time, in order: a message after "start" waits for the box to be made. Not too many waiting, nor
         // too many bytes: past half of either, the session box is not read until they have gone.
         const size = Buffer.byteLength(line)
-        if (++waiting > limits.waiting || (waitingBytes += size) > limits.waitingBytes) return end("too much waiting")
+        if (++waiting > limits.waiting || (waitingBytes += size) + laterBytes > limits.waitingBytes) return end("too much waiting")
         if (waiting > limits.waiting / 2 || waitingBytes > limits.waitingBytes / 2) socket.pause()
         queue = queue
           .then(() => (state.ended ? undefined : hear(line)))
@@ -448,8 +452,11 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
         }
         // A message starts a turn. One sent while a turn is under way waits for its result, and starts the next.
         if (turnActive) {
-          if (laterSays.length >= 16) fail("too many messages waiting for Claude Code")
-          laterSays.push(content)
+          // Counted with what waits to be read: until it goes to Claude Code, it is waiting.
+          const size = Buffer.byteLength(JSON.stringify(content))
+          if (laterSays.length >= 16 || waitingBytes + laterBytes + size > limits.waitingBytes) fail("too many messages waiting for Claude Code")
+          laterSays.push({ content, size })
+          laterBytes += size
           return
         }
         turnActive = true
@@ -484,6 +491,12 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
       while (starts.length && now() - starts[0] > 60_000) starts.shift()
       if (starts.length >= perMinute) fail(`this session started ${perMinute} Claude Code programs in a minute already`)
       if (programChain(claudeProgram(claude.file)) !== chain) fail("Claude Code changed since ghost checked it: start the session again")
+      // The sign-in folder too, as it was checked: the same folder, still one made for the sandbox alone.
+      const folderWhy = claude.recheck?.()
+      if (folderWhy) {
+        note(`the Claude box was not started: ${folderWhy}`)
+        fail("the sandbox's Claude sign-in folder changed since ghost checked it: start the session again")
+      }
       starts.push(now())
       running.add(socket)
       const deadline = setTimeout(() => end("Claude Code did not start in time"), limits.startMs)
@@ -517,8 +530,13 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
               if (kind === "result") {
                 turnActive = false
                 turnOff()
-                const next = laterSays.shift()
-                if (next) (turnActive = true), turnOn(), state.child.say(next)
+                if (laterSays.length) {
+                  const next = laterSays.shift()
+                  laterBytes -= next.size
+                  turnActive = true
+                  turnOn()
+                  state.child.say(next.content)
+                }
               }
               else if (turnActive && (kind === "stream_event" || kind === "assistant")) turnOn()
               const out = event.message && typeof event.message === "object" ? messageOut(event.message, stream) : null

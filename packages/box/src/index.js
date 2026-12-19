@@ -75,7 +75,8 @@ const real = (file) => {
   }
 }
 const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
-export function keptOut({ home = os.homedir(), env = process.env } = {}) {
+// extra: more [what, folders] to keep out (your Claude Code plan folders and the sandbox's own, from ghost.json).
+export function keptOut({ home = os.homedir(), env = process.env, extra = [] } = {}) {
   const config = env.XDG_CONFIG_HOME || path.join(home, ".config")
   const data = env.XDG_DATA_HOME || path.join(home, ".local", "share")
   const state = env.XDG_STATE_HOME || path.join(home, ".local", "state")
@@ -89,11 +90,13 @@ export function keptOut({ home = os.homedir(), env = process.env } = {}) {
     ["your browsers' and mail's profiles", [".mozilla", ".thunderbird", ".var", ".pki", "snap"].map((name) => path.join(home, name)).concat(["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera"].map((name) => path.join(config, name)))],
     ["your cloud and cluster sign-ins", [".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".terraform.d"].map((name) => path.join(home, name))],
     ["your password store", [path.join(home, ".password-store")]],
+    ["your Claude Code sign-in", [path.join(home, ".claude"), path.join(home, ".claude.json")]],
+    ...extra,
     ...(env.XDG_RUNTIME_DIR ? [["your runtime folder, with your keyring's and other programs' sockets", [env.XDG_RUNTIME_DIR]]] : []),
   ].map(([what, folders]) => [what, [...new Set(folders.map(real))]])
 }
 
-export function readable(folder, { home = os.homedir(), env = process.env, say = () => {} } = {}) {
+export function readable(folder, { home = os.homedir(), env = process.env, say = () => {}, extra = [] } = {}) {
   let at
   try {
     at = fs.realpathSync(folder)
@@ -103,7 +106,7 @@ export function readable(folder, { home = os.homedir(), env = process.env, say =
   if (!fs.statSync(at).isDirectory()) throw new Error(`--read takes a folder, and ${folder} is not one`)
   const realHome = real(home)
   if (at === "/" || realHome === at || realHome.startsWith(`${at}/`)) throw new Error(`--read ${folder} would let in your home folder`)
-  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, kept))) throw new Error(`--read ${folder} would let in ${what}`)
+  for (const [what, folders] of keptOut({ home, env, extra })) if (folders.some((kept) => overlaps(at, kept))) throw new Error(`--read ${folder} would let in ${what}`)
   // The box's /tmp is its own, made before what is let in, so a folder below it can still come in.
   if (at === "/tmp" || ["/home/ghost", "/opt", "/work", "/run", "/proc", "/dev", "/usr", "/etc"].some((box) => overlaps(at, box))) throw new Error(`--read ${folder}: the box has a folder of its own there`)
   if (at.startsWith(`${realHome}/`)) say(`ghost: --read lets ${at} into the sandbox, read-only`)
@@ -111,7 +114,7 @@ export function readable(folder, { home = os.homedir(), env = process.env, say =
 }
 
 // The flags of `ghost --sandbox`, taken out of `argv`: { on, argv, hosts, maxRequests, reads }.
-export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say = () => {} } = {}) {
+export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say = () => {}, extra = [] } = {}) {
   const rest = []
   const hosts = []
   const reads = []
@@ -136,7 +139,7 @@ export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say
     } else rest.push(argv[at])
   }
   if (given && !on) throw new Error(`${given} belongs to --sandbox`)
-  return { on, argv: rest, hosts: on ? hostList(hosts) : null, maxRequests, reads: on ? reads.map((folder) => readable(folder, { home, env, say })) : [] }
+  return { on, argv: rest, hosts: on ? hostList(hosts) : null, maxRequests, reads: on ? reads.map((folder) => readable(folder, { home, env, say, extra })) : [] }
 }
 
 const exists = (file) => fs.existsSync(file)

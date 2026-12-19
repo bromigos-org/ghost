@@ -317,6 +317,16 @@ test("--read never lets in browser profiles, cloud and cluster sign-ins or a pas
   assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(env.XDG_CONFIG_HOME, "google-chrome")], { home, env }), /would let in/)
 })
 
+test("--read never lets in a Claude Code sign-in: your usual folder, your plan folders and the sandbox's own", (t) => {
+  const home = temp(t)
+  for (const dir of [".claude/projects", "work-claude", "sandbox-claude", "code"]) fs.mkdirSync(path.join(home, dir), { recursive: true })
+  const extra = [["your Claude Code sign-ins", [path.join(home, "work-claude"), path.join(home, "sandbox-claude")]]]
+  for (const folder of [".claude", ".claude/projects", "work-claude", "sandbox-claude"]) assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(home, folder)], { home, env: {}, extra }), /would let in your Claude Code sign-in/, folder)
+  fs.symlinkSync(path.join(home, "sandbox-claude"), path.join(home, "alias"))
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(home, "alias")], { home, env: {}, extra }), /would let in your Claude Code sign-ins/, "by another name too")
+  assert.deepEqual(sandboxFlags(["--sandbox", "--read", path.join(home, "code")], { home, env: {}, extra }).reads, [fs.realpathSync(path.join(home, "code"))])
+})
+
 test("--read never lets in a folder with keys or sign-ins, nor one above it, and says when it lets in one of your home", (t) => {
   const home = temp(t)
   const runtime = temp(t)

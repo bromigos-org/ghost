@@ -356,7 +356,7 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
     return { say: (content) => {
       if (answering) {
         heard.push(content)
-        if (heard.length === 1) setTimeout(() => on({ type: "message", message: { type: "result", subtype: "success", result: "one" } }), 20)
+        if (heard.length === 1) setTimeout(() => (heard.push("result"), on({ type: "message", message: { type: "result", subtype: "success", result: "one" } })), 20)
       }
       return slow ? slow : Promise.resolve()
     }, answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
@@ -379,7 +379,7 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
   const started = Date.now()
   const two = await raw([start, JSON.stringify({ op: "say", content: "first" }), JSON.stringify({ op: "say", content: "second" })], 5000)
   assert.match(two, /"result".*stopped answering/s)
-  assert.deepEqual(heard, ["first", "second"], "the second went to Claude Code only after the first's result")
+  assert.deepEqual(heard, ["first", "result", "second"], "the second went to Claude Code only after the first's result")
   assert.ok(Date.now() - started < 3000)
   answering = false
   // Claude Code takes nothing more: the messages wait, and past the bytes allowed the session ends.
@@ -397,4 +397,33 @@ test("a tool's streamed input goes back whole, read as JSON and scrubbed as such
   assert.equal(end.length, 2)
   assert.deepEqual(JSON.parse(end[0].event.delta.partial_json), { command: "ls", note: { access_token: "[removed]", other: "key [removed]" } })
   assert.equal(end[0].event.delta.type, "input_json_delta")
+})
+
+test("the relay: a sign-in folder that changed since it was checked starts nothing; messages waiting for a turn count against the bytes allowed", async (t) => {
+  const pc = computer(t, fakeProgram())
+  const socket = pc.at("relay")
+  let why = null
+  const quick = { before: 1 << 20, line: 1 << 20, waiting: 64, waitingBytes: 4096, startMs: 5000, turnMs: 60_000, lifeMs: 60_000 }
+  const relay = await startClaudeRelay({ file: socket, claude: { ...pc.claude, recheck: () => why }, conf: pc.at("conf"), ghost: ROOT, hosts: [], limits: quick, makeChild: async ({ on }) => {
+    setTimeout(() => on({ type: "message", message: { type: "system", subtype: "init", model: "claude-haiku-4-5" } }), 10)
+    return { say: () => Promise.resolve(), answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
+  } })
+  t.after(() => relay.close())
+  const raw = (lines, ms = 3000) => new Promise((resolve) => {
+    const said = []
+    const client = net.connect(socket, () => client.write(lines.map((line) => `${line}\n`).join("")))
+    client.setEncoding("utf8")
+    client.on("data", (chunk) => said.push(chunk))
+    client.on("close", () => resolve(said.join("")))
+    client.on("error", () => resolve(said.join("")))
+    setTimeout(() => client.destroy(), ms)
+  })
+  const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
+  why = "the sandbox's sign-in folder changed"
+  assert.match(await raw([start]), /sign-in folder changed since ghost checked it/)
+  why = null
+  // The first message starts a turn that never ends here; the ones after it wait, and past the bytes allowed the
+  // session ends. An empty message waits like any other.
+  const big = JSON.stringify({ op: "say", content: "x".repeat(1500) })
+  assert.match(await raw([start, JSON.stringify({ op: "say", content: "" }), big, big, big, big]), /too many messages waiting for Claude Code|too much waiting/)
 })
