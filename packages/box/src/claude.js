@@ -46,7 +46,8 @@ const TOKEN_START = /(?:s|sk|sk-|sk-a|sk-an|sk-ant|sk-ant-[A-Za-z0-9_-]*)$/
 const TOKEN_KEYS = /^(access_?token|refresh_?token|id_?token|api_?key|authorization)$/i
 // Limits of the relay: lines from the session box before and after "start", lines waiting, how long a start may take,
 // and how long a Claude box may live (a tool call may wait for a person, so a long time).
-const LIMITS = { before: 1 << 20, line: 32 << 20, waiting: 64, startMs: 120_000, lifeMs: 24 * 3600_000 }
+// Bytes: of one line before and after "start", and of all lines waiting; a turn must hear from Claude Code in turnMs.
+const LIMITS = { before: 1 << 20, line: 32 << 20, waiting: 64, waitingBytes: 48 << 20, startMs: 120_000, turnMs: 15 * 60_000, lifeMs: 24 * 3600_000 }
 
 // Anything shaped like a Claude sign-in token, and the value of any key that names one, taken out; keys too.
 export function scrub(value) {
@@ -100,8 +101,7 @@ const regularProgram = (file) => {
 
 // The `claude` program and what the Claude box needs to run it: { command, files, binds }. Only Claude Code's own
 // files: each program file (a script that starts another, `exec /opt/claude-code/bin/claude "$@"`, brings that one, a
-// few steps deep), and the folder it was installed in when that is an install of Claude Code's (/opt/claude*, an npm
-// package @anthropic-ai/claude-code); never your home or a folder above it, nor one that holds keys or sign-ins. A
+// few steps deep), and only for the npm package @anthropic-ai/claude-code the folder it was installed in; never your home or a folder above it, nor one that holds keys or sign-ins. A
 // program in such a place is refused. `files`: every program file, for the identity the session is held to.
 export function claudeProgram(file, { home = os.homedir(), env = process.env } = {}) {
   const command = fs.realpathSync(file)
@@ -119,7 +119,9 @@ export function claudeProgram(file, { home = os.homedir(), env = process.env } =
   const refused = (at) => above(at, realHome) || kept.some((one) => overlaps(at, one))
   const installOf = (binary) => {
     const folder = path.basename(path.dirname(binary)) === "bin" ? path.dirname(path.dirname(binary)) : path.dirname(binary)
-    const install = /^\/opt\/claude[A-Za-z0-9._-]*$/.test(folder) || /\/node_modules\/@anthropic-ai\/claude-code$/.test(folder)
+    // Only the npm package needs its folder (its program is a script beside its own files); any other install is
+    // the program file alone.
+    const install = /\/node_modules\/@anthropic-ai\/claude-code$/.test(folder) && fs.existsSync(path.join(folder, "package.json"))
     return install && !refused(folder) ? folder : null
   }
   const binds = []
@@ -297,9 +299,11 @@ export function messageOut(message, stream) {
 // the Claude boxes may go (CLAUDE_HOSTS; a check of the relay itself gives none). Returns { close }.
 export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwrap", note = () => {}, makeChild = createClaudeChild, most = 3, perMinute = 6, hosts = CLAUDE_HOSTS, limits = LIMITS, now = Date.now }) {
   const program = claudeProgram(claude.file)
-  // Held to the program as the check found it (claude.chain, from claudeStatus with checkBox): every file of it.
+  // Held to the program as the check in the Claude box found it (claude.chain, from claudeStatus with checkBox):
+  // every file of it. A status without it was not checked there, and is not used.
   const chain = programChain(program)
-  if (claude.chain !== undefined && claude.chain !== chain) throw new Error("Claude Code changed since ghost checked it")
+  if (typeof claude.chain !== "string") throw new Error("Claude Code was not checked in the Claude box")
+  if (claude.chain !== chain) throw new Error("Claude Code changed since ghost checked it")
   // The program's files never bring a sign-in folder with them.
   const near = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
   if (program.binds.some(([, at]) => claude.folders.some((folder) => near(at, fs.realpathSync(folder))))) throw new Error("Claude Code is installed in or above a sign-in folder; the sandbox does not use it")
@@ -308,14 +312,31 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
   const live = new Set()
   const running = new Set()
   const starts = []
+  const turnedAway = new Set()
   const server = net.createServer((socket) => {
-    if (live.size >= most) return socket.end(`${JSON.stringify({ ev: "refused", why: `this session has ${most} Claude Code connections already` })}\n`)
+    if (live.size >= most) {
+      turnedAway.add(socket)
+      socket.on("error", () => socket.destroy())
+      socket.on("close", () => turnedAway.delete(socket))
+      socket.end(`${JSON.stringify({ ev: "refused", why: `this session has ${most} Claude Code connections already` })}\n`)
+      return setTimeout(() => socket.destroy(), 1000).unref()
+    }
     live.add(socket)
     const state = { child: null, network: null, folder: null, before: null, settings: null, ended: false }
     let heard = false
     let held = ""
     let waiting = 0
+    let waitingBytes = 0
     let queue = Promise.resolve()
+    // A turn under way must hear from Claude Code in time; waiting for a tool's answer or for the next message is not
+    // a turn under way.
+    let turn = null
+    const turnOn = () => {
+      clearTimeout(turn)
+      turn = setTimeout(() => !open.size && end("Claude Code stopped answering"), limits.turnMs)
+      turn.unref()
+    }
+    const turnOff = () => clearTimeout(turn)
     const open = new Set()
     const offered = new Set()
     const stream = streamScrubber()
@@ -335,12 +356,14 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
       state.ended = true
       clearTimeout(life)
       clearTimeout(idle)
+      turnOff()
       if (why) send({ ev: "refused", why })
       state.child?.stop()
       state.network?.close()
       if (state.network) fs.rmSync(state.network.dir, { recursive: true, force: true })
-      // A program not yet ended keeps its place until it has (its exit frees it); one never started frees it now.
-      if (!state.child) running.delete(socket)
+      // A program not yet ended keeps its place until it has (its exit frees it); one never started frees it now,
+      // and one being made frees it when it has been made and stopped (start()).
+      if (!state.child && !state.making) running.delete(socket)
       live.delete(socket)
       socket.destroy()
       // Anything Claude Code made in the sign-in folder that the box did not hide is said, so the list can follow.
@@ -356,21 +379,27 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
     socket.on("close", () => end())
     socket.on("data", (chunk) => {
       held += chunk
-      if (held.length > (state.child ? limits.line : limits.before)) return end("a message too long")
+      if (Buffer.byteLength(held) > (state.child ? limits.line : limits.before)) return end("a message too long")
       let at
       while ((at = held.indexOf("\n")) >= 0) {
         const line = held.slice(0, at)
         held = held.slice(at + 1)
-        // One at a time, in order: a message after "start" waits for the box to be made. Not too many waiting.
-        if (++waiting > limits.waiting) return end("too many messages waiting")
-        if (waiting > limits.waiting / 2) socket.pause()
+        // One at a time, in order: a message after "start" waits for the box to be made. Not too many waiting, nor
+        // too many bytes: past half of either, the session box is not read until they have gone.
+        const size = Buffer.byteLength(line)
+        if (++waiting > limits.waiting || (waitingBytes += size) > limits.waitingBytes) return end("too much waiting")
+        if (waiting > limits.waiting / 2 || waitingBytes > limits.waitingBytes / 2) socket.pause()
         queue = queue
           .then(() => (state.ended ? undefined : hear(line)))
           .catch((error) => {
             if (!(error instanceof Refusal)) note(`the Claude box could not go on: ${scrub(String(error?.message ?? error)).slice(0, 300)}`)
             end(error instanceof Refusal ? error.message.slice(0, 200) : "the Claude box could not go on")
           })
-          .finally(() => (--waiting <= limits.waiting / 2 && !state.ended && socket.resume()))
+          .finally(() => {
+            waiting--
+            waitingBytes -= size
+            if (waiting <= limits.waiting / 2 && waitingBytes <= limits.waitingBytes / 2 && !state.ended) socket.resume()
+          })
       }
     })
     async function hear(line) {
@@ -389,12 +418,14 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
         } catch (error) {
           fail(error.message)
         }
+        turnOn()
         return state.child.say(content)
       }
       if (ask?.op === "answer") {
         if (!open.has(ask.id)) fail("no call is waiting with that id")
         const content = resultOf(ask.content)
         open.delete(ask.id)
+        turnOn()
         return state.child.answer(ask.id, content, ask.isError === true)
       }
       if (ask?.op === "offer") {
@@ -432,6 +463,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
         state.settings = path.join(dir, "settings.json")
         fs.writeFileSync(state.settings, "{}\n", { mode: 0o600 })
         const box = claudeBox({ bwrap, conf, program, folder: state.folder, way: dir, settings: state.settings, ghost })
+        state.making = true
         const child = await makeChild({
           file: claude.file,
           identity: claude.identity,
@@ -443,13 +475,16 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
           on: (event) => {
             if (event.type === "message") {
               heard = true
+              // A result ends the turn; anything else shows it goes on.
+              if (event.message?.type === "result") turnOff()
+              else if (turn) turnOn()
               const out = event.message && typeof event.message === "object" ? messageOut(event.message, stream) : null
               for (const message of [out].flat()) if (message) send({ ev: "message", message })
               return
             }
             if (event.type === "call") {
               if (!offered.has(event.name)) return end("Claude Code called a tool it was not offered")
-              if (callId(event.id) === null) return end("Claude Code called a tool with a strange id")
+              if (callId(event.id) === null || (typeof event.id === "string" && scrub(event.id) !== event.id)) return end("Claude Code called a tool with a strange id")
               open.add(event.id)
               return send({ ev: "call", id: event.id, name: event.name, input: scrub(event.input ?? {}), toolUse: word(event.toolUse) ?? null })
             }
@@ -464,12 +499,24 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
             }
           },
         })
-        if (state.ended) return child.stop()
+        state.making = false
+        if (state.ended) {
+          // Made after the session went: stopped, and its place is freed when it has ended (or now, if it never ran).
+          state.child = child
+          child.stop()
+          if (!child.alive?.()) running.delete(socket)
+          return
+        }
         state.child = child
         send({ ev: "started" })
         // Started is when it speaks: one that says nothing in time is ended.
         const quiet = setTimeout(() => !heard && end("Claude Code did not start in time"), limits.startMs)
         quiet.unref()
+      } catch (error) {
+        // A start that failed frees its place.
+        state.making = false
+        if (!state.child) running.delete(socket)
+        throw error
       } finally {
         clearTimeout(deadline)
       }
@@ -478,7 +525,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
   await new Promise((resolve, reject) => (server.once("error", reject), server.listen(file, resolve)))
   return {
     close: () => {
-      for (const socket of live) socket.destroy()
+      for (const socket of [...live, ...turnedAway]) socket.destroy()
       server.close()
     },
   }

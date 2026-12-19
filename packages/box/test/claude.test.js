@@ -8,7 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { programIdentity } from "../../claude/src/child.js"
-import { CLAUDE_HOSTS, claudeClient, claudeProgram, messageOut, scrub, signInBinds, startClaudeRelay, streamScrubber } from "../src/claude.js"
+import { CLAUDE_HOSTS, claudeClient, claudeProgram, messageOut, programChain, scrub, signInBinds, startClaudeRelay, streamScrubber } from "../src/claude.js"
 import { BOX, whyNot, writeConf } from "../src/index.js"
 import { hostAllowed, hostList } from "../src/outside.js"
 
@@ -77,6 +77,7 @@ test("the program: a script that starts another brings that one's folder; a sign
   const install = path.join(dir, "lib", "node_modules", "@anthropic-ai", "claude-code", "bin")
   fs.mkdirSync(install, { recursive: true })
   fs.writeFileSync(path.join(install, "claude"), "binary", { mode: 0o755 })
+  fs.writeFileSync(path.join(install, "..", "package.json"), "{}")
   const script = path.join(dir, "wrapper", "claude")
   fs.mkdirSync(path.dirname(script))
   fs.writeFileSync(script, `#!/bin/sh\nexport DISABLE_UPDATES=1\nexec ${path.join(install, "claude")} "$@"\n`, { mode: 0o755 })
@@ -122,7 +123,7 @@ function computer(t, program) {
   fs.writeFileSync(at("sign-in", "projects", "p.jsonl"), "PERSONS-OTHER-WORK")
   const file = at("bin", "claude")
   fs.writeFileSync(file, program, { mode: 0o755 })
-  return { dir, at, claude: { file, identity: programIdentity(file), folders: [at("sign-in")] } }
+  return { dir, at, claude: { file, identity: programIdentity(file), chain: programChain(claudeProgram(file)), folders: [at("sign-in")] } }
 }
 
 async function relayFor(t, pc, more = {}) {
@@ -183,6 +184,7 @@ test("in the Claude box the program sees its sign-in files and nothing else of y
   // The program file alone comes into the box: the probe is it.
   fs.writeFileSync(pc.claude.file, `#!/opt/node/node\n${probe.replace("PERSONS_HOME", pc.at("home"))}`)
   pc.claude.identity = programIdentity(pc.claude.file)
+  pc.claude.chain = programChain(claudeProgram(pc.claude.file))
   // No host allowed at all here: none means none, Anthropic's too.
   const socket = await relayFor(t, pc, { hosts: [] })
   const one = session(socket)
@@ -318,6 +320,8 @@ test("the relay: a session gone while its box is being made leaves nothing behin
 test("the relay holds the program to what was checked, and a start that fails leaves no folder behind", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
   const pc = computer(t, fakeProgram())
   await assert.rejects(startClaudeRelay({ file: pc.at("r1"), claude: { ...pc.claude, chain: "something else" }, conf: pc.at("conf"), ghost: ROOT }), /changed since ghost checked it/)
+  const { chain, ...unchecked } = pc.claude
+  await assert.rejects(startClaudeRelay({ file: pc.at("r2"), claude: unchecked, conf: pc.at("conf"), ghost: ROOT }), /not checked in the Claude box/)
   // A sign-in folder with no sign-in in it: the start is refused, and nothing of the child is left.
   fs.rmSync(pc.at("sign-in", ".credentials.json"))
   const notes = []
@@ -327,4 +331,31 @@ test("the relay holds the program to what was checked, and a start that fails le
   await assert.rejects(session(socket).start(), /could not go on/)
   assert.equal(ours(), before)
   assert.ok(notes.some((line) => /no sign-in file/.test(line)), "why is said outside, not to the session box")
+})
+
+test("the relay: a turn that hears nothing from Claude Code in time ends it; too many bytes waiting end the session", async (t) => {
+  const pc = computer(t, fakeProgram())
+  const quick = { before: 1 << 20, line: 1 << 20, waiting: 64, waitingBytes: 4096, startMs: 5000, turnMs: 300, lifeMs: 60_000 }
+  const socket = pc.at("relay")
+  let slow = null
+  const relay = await startClaudeRelay({ file: socket, claude: pc.claude, conf: pc.at("conf"), ghost: ROOT, hosts: [], limits: quick, makeChild: async ({ on }) => {
+    setTimeout(() => on({ type: "message", message: { type: "system", subtype: "init", model: "claude-haiku-4-5" } }), 10)
+    return { say: () => (slow ? slow : Promise.resolve()), answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
+  } })
+  t.after(() => relay.close())
+  const raw = (lines, ms = 3000) => new Promise((resolve) => {
+    const said = []
+    const client = net.connect(socket, () => client.write(lines.map((line) => `${line}\n`).join("")))
+    client.setEncoding("utf8")
+    client.on("data", (chunk) => said.push(chunk))
+    client.on("close", () => resolve(said.join("")))
+    client.on("error", () => resolve(said.join("")))
+    setTimeout(() => client.destroy(), ms)
+  })
+  const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
+  assert.match(await raw([start, JSON.stringify({ op: "say", content: "hi" })]), /stopped answering/)
+  // Claude Code takes nothing more: the messages wait, and past the bytes allowed the session ends.
+  slow = new Promise(() => {})
+  const said = JSON.stringify({ op: "say", content: "x".repeat(1000) })
+  assert.match(await raw([start, said, said, said, said, said, said]), /too much waiting/)
 })

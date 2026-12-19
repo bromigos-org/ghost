@@ -203,7 +203,17 @@ export async function createClaudeChild({ file, identity = null, node = process.
   let pipe = null // the bridge's connection
   let closed = false
 
-  const reply = (message) => pipe?.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+  // A write the bridge can't take yet stops reading its requests until it can (backpressure on the MCP side too).
+  const reply = (message) => {
+    if (!pipe) return true
+    const wrote = pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+    if (wrote === false && !pipe.waiting) {
+      pipe.waiting = true
+      pipe.pause()
+      pipe.once("drain", () => ((pipe.waiting = false), pipe.resume()))
+    }
+    return wrote
+  }
   function rpc(message) {
     const { id, method, params } = message ?? {}
     if (method === "initialize") return reply({ id, result: { protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: SERVER, version: "1" } } })
@@ -271,9 +281,9 @@ export async function createClaudeChild({ file, identity = null, node = process.
     pause: () => (child.stdout.pause(), pipe?.pause()),
     resume: () => (child.stdout.resume(), pipe?.resume()),
     offer(next) {
-      if (JSON.stringify(next) === JSON.stringify(offered)) return
+      if (JSON.stringify(next) === JSON.stringify(offered)) return Promise.resolve()
       offered = next
-      reply({ method: "notifications/tools/list_changed" })
+      return drained(pipe, reply({ method: "notifications/tools/list_changed" }))
     },
     stop() {
       if (closed) return
