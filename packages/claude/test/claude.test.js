@@ -412,7 +412,8 @@ test("the sandbox's Claude sign-in: a folder of its own, signed in, with nothing
   assert.deepEqual(saved, { claude: { command: FAKE } })
 })
 
-test("ghost setup --claude --sandbox-sign-in: Claude Code is started in the folder from an empty one; what signing in leaves that the folder may not hold is taken out, and nothing else", async (t) => {
+// ghost --sandbox, and so the sandbox's sign-in, is Linux only: this test's paths are Linux paths.
+test("ghost setup --claude --sandbox-sign-in: Claude Code is started in the folder from an empty one; what signing in leaves that the folder may not hold is taken out, and nothing else", { skip: process.platform !== "linux" && "the sandbox is Linux only" }, async (t) => {
   const { claudeSetup } = await import("../src/cli.js")
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-login-"))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
