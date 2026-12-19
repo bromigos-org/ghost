@@ -85,17 +85,35 @@ export function htmlText(html) {
 }
 
 // One page's words: its notes, its HTML as text, its tables and checklists as lines.
+// A page's words longer than this (UTF-8 bytes, all its parts) are more than ghost reads.
+export const MAX_PAGE_BYTES = 400_000
+
+export class TooLong extends Error {}
+
 export function pageText(declaration = {}) {
   const parts = []
+  let size = 0
+  // Counted as each part is made, so a small page that would grow huge (a table's column names on every row) stops.
+  const add = (text) => {
+    size += Buffer.byteLength(text) + 2
+    if (size > MAX_PAGE_BYTES) throw new TooLong("longer than ghost reads")
+    parts.push(text)
+  }
   for (const widget of Array.isArray(declaration.widgets) ? declaration.widgets : []) {
     const options = widget.options ?? {}
     const head = widget.title ? `### ${widget.title}\n\n` : ""
-    if (widget.kind === "note" && options.text) parts.push(`${head}${String(options.text).trim()}`)
-    else if (widget.kind === "html" && options.html) parts.push(htmlText(options.html))
-    else if (widget.kind === "table" && Array.isArray(options.rows)) {
+    if (widget.kind === "note" && options.text) add(`${head}${String(options.text).trim()}`)
+    else if (widget.kind === "html" && options.html) {
+      if (Buffer.byteLength(String(options.html)) > MAX_HTML) throw new TooLong("longer than ghost reads")
+      add(htmlText(options.html))
+    } else if (widget.kind === "table" && Array.isArray(options.rows)) {
       const columns = Array.isArray(options.columns) ? options.columns : []
-      parts.push(`${head}${options.rows.map((row) => `- ${(Array.isArray(row) ? row : [row]).map((cell, i) => (columns[i] ? `${columns[i]}: ${cell}` : String(cell))).join("; ")}`).join("\n")}`)
-    } else if (widget.kind === "checklist" && Array.isArray(options.items)) parts.push(`${head}${options.items.map((item) => `- ${item.text ?? item.title ?? ""}`).join("\n")}`)
+      if (head) add(head.trim())
+      for (const row of options.rows) add(`- ${(Array.isArray(row) ? row : [row]).map((cell, i) => (columns[i] ? `${columns[i]}: ${cell}` : String(cell))).join("; ")}`)
+    } else if (widget.kind === "checklist" && Array.isArray(options.items)) {
+      if (head) add(head.trim())
+      for (const item of options.items) add(`- ${item?.text ?? item?.title ?? ""}`)
+    }
   }
   return parts.filter(Boolean).join("\n\n")
 }
@@ -112,7 +130,7 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
     if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
     if (listed.more || listed.next || listed.cursor || listed.next_cursor) {
-      for (const page of listed.pages.filter(isRules)) seenInPart.add(page.name)
+      for (const page of listed.pages.filter(isRules)) seenInPart.add(page.page_id)
       continue
     }
     pages = listed.pages.filter(isRules)
@@ -120,8 +138,8 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   }
   if (pages === null) throw new Error("the store listed only part of the company's pages")
   // A rules page seen in a partial list and missing from the whole one is a failure, never "fewer rules".
-  const missing = [...seenInPart].filter((name) => !pages.some((page) => page.name === name))
-  if (missing.length) throw new Error(`the rules page ${missing[0]} the store listed in part was not found again`)
+  const missing = [...seenInPart].filter((pageId) => !pages.some((page) => page.page_id === pageId))
+  if (missing.length) throw new Error("a rules page the store listed in part was not found again")
   if (!pages.length) return null
   // One page's words. Every page read must be a person's, readable and whole, or the whole read fails and the
   // copy ghost has stays: a good copy is never replaced by part of the rules.
@@ -129,9 +147,13 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
     if (!/^pg_[0-9a-z]{4,40}$/.test(page.page_id ?? "")) throw new Error(`the rules page ${page.name} has no id ghost can read`)
     const data = await storeCall({ store, token, path: `/v1/t/${company}/pages/${page.page_id}`, fetchImpl })
     if (!byPeople(data)) throw new Error(`the rules page ${page.name} is not one a person made and last changed`)
-    const widgets = Array.isArray(data.declaration?.widgets) ? data.declaration.widgets : []
-    if (widgets.some((widget) => String(widget?.options?.html ?? "").length > MAX_HTML)) throw new Error(`the rules page ${page.name} is longer than ghost reads`)
-    const words = data.declaration && typeof data.declaration === "object" ? pageText(data.declaration) : ""
+    let words = ""
+    try {
+      words = data.declaration && typeof data.declaration === "object" ? pageText(data.declaration) : ""
+    } catch (error) {
+      if (error instanceof TooLong) throw new Error(`the rules page ${page.name} is longer than ghost reads`)
+      throw error
+    }
     if (!/[\p{L}\p{N}]/u.test(words)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
     return { name: page.name, text: `## ${data.declaration.title ?? page.title ?? page.name}\n\n${words}` }
   }

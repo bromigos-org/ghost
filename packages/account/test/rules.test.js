@@ -136,7 +136,7 @@ test("a rules page in a partial list must be in the whole one too", async () => 
       : /\/pages\/pg_/.test(url)
         ? fakeStore(PAGES).fetchImpl(url, { headers: { authorization: "Bearer tok" } })
         : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }, { page_id: id(3), name: "company-rules-design" }], more: true }))
-  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partial }), /company-rules-design the store listed in part was not found again/)
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partial }), /listed in part was not found again/)
 })
 
 test("a huge or broken page can't hold ghost up: its HTML is cut, and an unclosed script takes the rest with it", () => {
@@ -196,4 +196,21 @@ test("never a good copy replaced by part: a rules page seen in a partial list, o
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: seenThenGone }), /not found again/)
   const oneBlank = [PAGES[1], { page_id: id(9), name: "company-rules-blank", declaration: { title: "Blank", widgets: [{ kind: "html", options: { html: "<ul><li></li></ul>" } }] } }]
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore(oneBlank).fetchImpl }), /company-rules-blank has no words/)
+})
+
+test("size is counted in bytes over the whole page, as it is made: wide text and a table that would grow huge are too long", async () => {
+  const wide = { page_id: id(10), name: "company-rules-wide", declaration: { title: "Wide", widgets: [{ kind: "html", options: { html: `<p>${"\u{1F600}".repeat(60_000)}</p>` } }] } }
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([wide]).fetchImpl }), /longer than ghost reads/)
+  const growing = { page_id: id(11), name: "company-rules-grow", declaration: { title: "Grow", widgets: [{ kind: "table", options: { columns: ["x".repeat(10_000)], rows: Array.from({ length: 1000 }, () => ["y"]) } }] } }
+  const started = Date.now()
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([growing]).fetchImpl }), /longer than ghost reads/)
+  assert.ok(Date.now() - started < 1000)
+  // A page seen in part under one id and found whole only as another page of the same name: a failure.
+  const swapped = async (url) =>
+    new URL(url).search
+      ? new Response(JSON.stringify({ pages: [{ page_id: id(3), name: "company-rules-design" }] }))
+      : /\/pages\/pg_/.test(url)
+        ? fakeStore(PAGES).fetchImpl(url, { headers: { authorization: "Bearer tok" } })
+        : new Response(JSON.stringify({ pages: [{ page_id: id(12), name: "company-rules-design" }], more: true }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: swapped }), /listed in part was not found again/)
 })
