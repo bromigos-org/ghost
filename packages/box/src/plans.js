@@ -88,7 +88,8 @@ async function query(file, sql, arg) {
 }
 
 // Whether `value` is a sign-in of `plan`'s kind.
-const word = (value) => typeof value === "string" && value.trim().length > 0 && value === value.trim()
+// A token is visible ASCII only: no spaces, no control characters.
+const word = (value) => typeof value === "string" && /^[\x21-\x7e]+$/.test(value)
 export const isPlan = (plan, value) => value?.type === "oauth" && value.methodID === PLANS[plan]?.method && word(value.access) && word(value.refresh) && Number.isInteger(value.expires) && (PLANS[plan].expires ? value.expires > 0 : value.expires >= 0)
 
 // The settings OpenCode gets when it refreshes, outside the box: nothing of the person's but the folders where
@@ -115,21 +116,28 @@ export function refreshEnv({ db, done, integration, credential, folder, env = pr
 // Has OpenCode refresh `integration`'s sign-in, outside the box. -> true when OpenCode says it is fresh.
 // `also`: plugins loaded before the refresher, for the contract check only (a stand-in sign-in method); ghost passes none.
 export function refreshWithOpenCode({ binary, db, integration, credential, env = process.env, timeoutMs = REFRESH_TIMEOUT_MS, under = path.dirname(db), also = [] }) {
-  const folder = fs.mkdtempSync(path.join(under, ".refresh-"))
-  const done = path.join(folder, "done")
-  fs.writeFileSync(path.join(folder, "opencode.json"), "{}\n")
   return new Promise((resolve) => {
     let child
+    let folder = null
     let settled = false
+    // Settles once, whatever happens; a folder that can't be cleared counts as a failed refresh.
     const finish = (ok) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      fs.rmSync(folder, { recursive: true, force: true })
+      try {
+        if (folder) fs.rmSync(folder, { recursive: true, force: true })
+      } catch {
+        ok = false
+      }
       resolve(ok)
     }
     const timer = setTimeout(() => (child?.kill("SIGKILL"), finish(false)), timeoutMs)
+    let done
     try {
+      folder = fs.mkdtempSync(path.join(under, ".refresh-"))
+      done = path.join(folder, "done")
+      fs.writeFileSync(path.join(folder, "opencode.json"), "{}\n")
       child = spawn(binary, ["models", "--standalone"], { cwd: folder, env: refreshEnv({ db, done, integration, credential, folder, env, also }), stdio: "ignore" })
     } catch {
       return finish(false)

@@ -674,7 +674,7 @@ test("a plan's token: its own sign-in only, refreshed by OpenCode once when abou
   const throwing = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => { throw new Error("boom") } })
   await assert.rejects(throwing(), /could not be refreshed/)
   // A ChatGPT sign-in has to expire; a sign-in of another kind is not a plan.
-  for (const value of [chatgpt({ expires: 0 }), chatgpt({ methodID: "api" }), chatgpt({ access: "" }), chatgpt({ access: "   " }), chatgpt({ access: " padded" }), chatgpt({ refresh: undefined }), chatgpt({ refresh: "" }), chatgpt({ expires: 1.5 }), { type: "key", key: "k" }]) await assert.rejects(planToken({ db: "x", plan: "openai", credential: "c1", read: async () => ({ id: "c1", active: true, value }), refresh: async () => assert.fail("not refreshed") })(), /changed since/)
+  for (const value of [chatgpt({ expires: 0 }), chatgpt({ methodID: "api" }), chatgpt({ access: "" }), chatgpt({ access: "   " }), chatgpt({ access: " padded" }), chatgpt({ access: "in side" }), chatgpt({ access: "a\u0001b" }), chatgpt({ refresh: "r\nx" }), chatgpt({ refresh: undefined }), chatgpt({ refresh: "" }), chatgpt({ expires: 1.5 }), { type: "key", key: "k" }]) await assert.rejects(planToken({ db: "x", plan: "openai", credential: "c1", read: async () => ({ id: "c1", active: true, value }), refresh: async () => assert.fail("not refreshed") })(), /changed since/)
   // Copilot: the GitHub token, no expiry, never refreshed; bound to the endpoint the session started with.
   let copilot = { id: "g1", active: true, value: { type: "oauth", methodID: "device", access: "gho_githubtoken", refresh: "gho_githubtoken", expires: 0, metadata: { apiEndpoint: "https://api.individual.githubcopilot.com" } } }
   const lasting = planToken({ db: "x", plan: "github-copilot", credential: "g1", endpoint: "https://api.individual.githubcopilot.com", read: async () => copilot, refresh: async () => assert.fail("a token with no expiry is never refreshed") })
@@ -810,4 +810,48 @@ test("the sender: plain http is reached directly, never through a proxy the envi
   const status = await new Promise((resolve) => child.on("exit", resolve))
   assert.equal(status, 0, stderr)
   assert.deepEqual(seen, ["direct"])
+})
+
+test("the refresh counts only when OpenCode ends well and the refresher said ok; a folder it can't make is a failed refresh", async (t) => {
+  const { refreshWithOpenCode } = await import("../src/plans.js")
+  const dir = temp(t)
+  const fake = (name, body) => {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    return file
+  }
+  const db = path.join(dir, "ghost.db")
+  const run = (binary, more = {}) => refreshWithOpenCode({ binary, db, integration: "openai", credential: "c1", env: { HOME: dir, PATH: process.env.PATH }, ...more })
+  assert.equal(await run(fake("good", 'printf ok > "$XDG_CONFIG_HOME/done"')), true)
+  assert.equal(await run(fake("ok-then-fails", 'printf ok > "$XDG_CONFIG_HOME/done"; exit 1')), false)
+  assert.equal(await run(fake("ok-then-killed", 'printf ok > "$XDG_CONFIG_HOME/done"; kill -9 $$')), false)
+  assert.equal(await run(fake("silent", "exit 0")), false)
+  assert.equal(await run(fake("hangs", 'printf ok > "$XDG_CONFIG_HOME/done"; sleep 30'), { timeoutMs: 300 }), false)
+  assert.equal(await run(fake("good2", 'printf ok > "$XDG_CONFIG_HOME/done"'), { under: path.join(dir, "missing") }), false)
+  assert.equal(await run(path.join(dir, "no-such-program")), false)
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith(".refresh-")), [], "no refresh folder is left behind")
+})
+
+test("the sender: the limit counts from the start, the wait for a plan's token included", async (t) => {
+  let connections = 0
+  const upstream = http.createServer((request, response) => response.end("{}"))
+  upstream.on("connection", () => connections++)
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  t.after(() => upstream.close())
+  const file = path.join(temp(t), "s")
+  let release
+  const stuck = new Promise((resolve) => (release = resolve))
+  t.after(() => release())
+  const outside = await startOutside({ file, routes: { "acct-openai": { url: `http://127.0.0.1:${upstream.address().port}`, kind: "chatgpt", key: async () => (await stuck, { token: "t", secrets: ["t"] }) } }, longestMs: 300 })
+  t.after(() => outside.close())
+  const started = Date.now()
+  await new Promise((resolve) => {
+    const request = http.request({ socketPath: file, method: "POST", path: "/m/acct-openai/responses" }, (answer) => (answer.resume(), answer.on("close", resolve)))
+    request.on("error", resolve)
+    request.end("{}")
+  })
+  assert.ok(Date.now() - started < 3000, "the box's request was closed at the limit")
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(connections, 0, "and nothing went out once the token came")
 })

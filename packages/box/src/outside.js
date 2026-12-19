@@ -155,6 +155,14 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     headers["accept-encoding"] = "identity"
     for (const [name, rule] of Object.entries(KINDS[kind].pass ?? {})) if (typeof request.headers[name] === "string" && rule.test(request.headers[name])) headers[name] = request.headers[name]
     Object.assign(headers, KINDS[kind].fixed ?? {})
+    // No request outlives LONGEST_MS from here, the wait for a plan's token included: both sides are closed then.
+    let onward = null
+    const deadline = setTimeout(() => {
+      onward?.destroy(Object.assign(new Error("took too long"), { code: "ETIMEDOUT" }))
+      response.destroy()
+    }, longestMs)
+    deadline.unref()
+    response.once("close", () => clearTimeout(deadline))
     // A plan's token is fetched for each request (plans.js), and refreshed outside first when it is about to expire.
     let key = null
     let secrets = []
@@ -183,7 +191,7 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
       else headers[auth] = key
     }
     const ca = route.ca ? { ca: [...tls.rootCertificates, fs.readFileSync(route.ca, "utf8")] } : {}
-    const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca, ...(url.protocol === "https:" ? {} : { agent: DIRECT }) }, (answer) => {
+    onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca, ...(url.protocol === "https:" ? {} : { agent: DIRECT }) }, (answer) => {
       // The key is taken out of what comes back as it is; a body in another encoding could hide it, so none passes.
       const encoding = String(answer.headers["content-encoding"] ?? "identity").toLowerCase()
       if (encoding !== "identity") {
@@ -204,13 +212,7 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     onward.on("error", (error) => refuse(response, 502, `${server} could not be reached (${error.code ?? "connection failed"})`))
     // A service that goes quiet for ten minutes is given up on, so no request waits outside for ever.
     onward.setTimeout(10 * 60_000, () => onward.destroy(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })))
-    // And none outlives LONGEST_MS: both sides are closed then.
-    const deadline = setTimeout(() => {
-      onward.destroy(Object.assign(new Error("took too long"), { code: "ETIMEDOUT" }))
-      response.destroy()
-    }, longestMs)
-    deadline.unref()
-    response.on("close", () => (clearTimeout(deadline), onward.destroy()))
+    response.on("close", () => onward.destroy())
     request.on("error", () => onward.destroy())
     request.pipe(onward)
     request.resume()
