@@ -30,9 +30,17 @@ const STORE = ["ghost.db", "ghost.db-wal", "ghost.db-shm"]
 const STORE_LIMIT = 4 * 1024 ** 3
 
 // Copies `from` to `to` when it is a plain file, without following a link; else makes sure `to` is not there.
-export function copyPlain(from, to, { limit = STORE_LIMIT } = {}) {
+// `within`: a folder `from` is in, which the box could write to: no folder between it and `from` may be a link
+// (the box has ended when ghost copies, so nothing changes them meanwhile).
+export function copyPlain(from, to, { limit = STORE_LIMIT, within = null } = {}) {
   let handle = null
   try {
+    if (within) {
+      const parts = path.relative(within, path.dirname(from)).split(path.sep).filter(Boolean)
+      if (parts.includes("..") || path.isAbsolute(path.relative(within, from))) throw new Error("outside")
+      for (let at = 0, folder = within; at <= parts.length; folder = path.join(folder, parts[at] ?? ""), at++)
+        if (!fs.lstatSync(folder).isDirectory()) throw new Error("not a plain folder")
+    }
     handle = fs.openSync(from, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
     const info = fs.fstatSync(handle)
     if (!info.isFile() || info.size > limit) throw new Error("not a plain file")
@@ -360,7 +368,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       process.stdin.pause()
       if (left.size) say(`ghost: the session sent your terminal things it shows nothing of, and they were left out: ${[...left].map(([what, count]) => `${what}${count > 1 ? ` (${count})` : ""}`).join(", ")}`)
     }
-    for (const file of STORE) copyPlain(path.join(inHome, file), path.join(store, file))
+    for (const file of STORE) copyPlain(path.join(inHome, file), path.join(store, file), { within: home })
 
     keep = true
     const collected = helper(COLLECT, [start], [["--bind", out, "/out"]])
