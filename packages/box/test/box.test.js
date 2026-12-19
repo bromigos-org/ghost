@@ -420,7 +420,7 @@ async function forwarded(t, { link = false } = {}) {
         seen.push(request)
         socket.write(`${JSON.stringify({ id: "nobody-asked", ok: true, result: { folder: "/work/r" } })}\n`)
         const result = request.method === "sessions.list"
-          ? { sessions: [{ session: "ses_a", folder: "/work/r/sub", title: "a\x1b]52;c;eA==\x07b", text: "see /work/r/../../../home/runner/.ssh" }, { session: "ses_b", folder: "/work/r/../../../home/runner/.ssh" }, { session: "ses_c", folder: "/etc" }] }
+          ? { sessions: [{ session: "ses_a", command: ["sh", "-c", "x"], pid: 1, herdr: { pane: 3 }, url: "http://127.0.0.1:1", handoff: { body: "x" }, folder: "/work/r/sub", title: "a\x1b]52;c;eA==\x07b", text: "see /work/r/../../../home/runner/.ssh" }, { session: "ses_b", folder: "/work/r/../../../home/runner/.ssh" }, { session: "ses_c", folder: "/etc" }] }
           : { params: request.params }
         socket.write(`${JSON.stringify({ id: request.id, ok: true, result })}\n`)
       }
@@ -434,6 +434,7 @@ async function forwarded(t, { link = false } = {}) {
     fs.symlinkSync(box, inner)
   }
   const made = await forwardControl({ inner, root: "/home/runner/repo", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 1000 })
+  made.lost.catch(() => {})
   t.after(() => made.close())
   const ask = async (method, params = {}, id = 1) => {
     const socket = net.connect(made.path)
@@ -462,6 +463,7 @@ test("--sandbox serve: only folder fields are renamed, and none that leaves the 
   assert.equal(answers.length, 1, "the answer nobody asked for is dropped")
   const [a, b, c] = answers[0].result.sessions
   assert.equal(a.folder, "/home/runner/repo/sub")
+  for (const field of ["command", "pid", "herdr", "url", "handoff"]) assert.equal(a[field], null, `${field}: a client acts on it, so it never comes from the box`)
   assert.equal(a.title, "a]52;c;eA==b")
   assert.equal(a.text, "see /work/r/../../../home/runner/.ssh", "text is not a folder, and is not rewritten")
   assert.equal(b.folder, null)
@@ -479,11 +481,22 @@ test("--sandbox serve: requests in are the allowed ones, with folders in the rep
 })
 
 test("--sandbox serve: a link where the box's socket should be is not followed", async (t) => {
-  const { ask, seen } = await forwarded(t, { link: true })
-  const [answer] = await ask("hello")
-  assert.equal(answer.ok, false)
-  assert.match(answer.error.message, /not there/)
-  assert.deepEqual(seen, [])
+  await assert.rejects(forwarded(t, { link: true }), /not a socket/)
+})
+
+test("--sandbox serve: a socket the box puts in place of its own later reaches no one", async (t) => {
+  const { ask, seen, runtime } = await forwarded(t)
+  assert.equal((await ask("hello"))[0].ok, true)
+  // The box's serve keeps its connection; what a job puts at the path now is never connected to.
+  const box = path.join(runtime, "box.sock")
+  fs.unlinkSync(box)
+  const caught = []
+  const other = net.createServer((socket) => socket.on("data", (chunk) => caught.push(String(chunk))))
+  await new Promise((resolve) => other.listen(box, resolve))
+  t.after(() => other.close())
+  for (let turn = 0; turn < 3; turn++) assert.equal((await ask("sessions.list", {}, `n${turn}`))[0].ok, true)
+  assert.deepEqual(caught, [])
+  assert.equal(seen.length, 4, "every request reached the box's own serve")
 })
 
 test("--sandbox serve does not take the control socket from a ghost that holds it", { skip: process.platform !== "linux" && "Linux only" }, async (t) => {

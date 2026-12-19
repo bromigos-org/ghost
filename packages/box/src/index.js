@@ -334,6 +334,9 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
           (made) => {
             if (over.signal.aborted) return made.close(), null
             say(`ghost: the sandbox's sessions are at ${made.path}, for ghost ctl and BRODEC`)
+            made.lost.then(() => {
+              if (!over.signal.aborted) say("ghost: the sandbox's serve stopped answering"), stop("SIGTERM")
+            })
             return made
           },
           (error) => {

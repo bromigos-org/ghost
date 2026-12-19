@@ -118,6 +118,11 @@ sessions as they would any ghost's:
   parts (`ghost --sandbox <repository> --session <id>`), and no process or terminal pane.
 - Only fields that name a folder are renamed from the box's copy to your repository, and only when they're inside
   the copy. Any other folder the box names comes back empty, and other text is passed on unchanged.
+- ghost connects to the box's serve once, when it starts and before any session runs there, and sends every
+  client's requests over that one connection. Whatever a job later puts where the box's socket was, ghost never
+  connects to it.
+- Fields a client would act on rather than show (`command`, `pid`, `herdr`, `url`, `handoff`) are always left out
+  of what the box answers.
 - If another ghost already holds the control socket, `--sandbox serve` doesn't start: stop that one first.
 - When it stops (Ctrl-C), the sessions' work comes back as branches, as with `ghost --sandbox run`.
 

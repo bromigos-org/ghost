@@ -19,10 +19,14 @@ const MAX_LINE = 1 << 20
 export const ALLOWED = new Set(["hello", "sessions.list", "events.read", "events.follow", "session.start", "steer", "permission.reply", "question.reply", "diff"])
 // The fields of an answer that are folders, and the only ones renamed from the box's copy to your repository.
 const FOLDERS = new Set(["folder", "cwd", "directory", "worktree", "root"])
+// Fields a client acts on rather than shows (a command to run, a process, a pane, an address, a hand-off): never
+// from the box, wherever they appear.
+const ACTIONS = new Set(["command", "pid", "herdr", "url", "handoff"])
 const SESSION = /^ses_[A-Za-z0-9]{1,100}$/
 // What a session.start may say; anything else a client adds stays outside.
 const START = ["folder", "job", "lane", "model", "mode", "text", "title", "hardDenies", "guard"]
 const MAX_CLIENTS = 32
+const MAX_FOLLOWS = 256
 
 // A folder the box named, as the same folder of your repository: only one in the box's copy, without "..".
 export function outsideFolder(value, { inside, root }) {
@@ -36,7 +40,7 @@ export function outsideFolder(value, { inside, root }) {
 export function outward(message, where) {
   const walk = (value, key) => {
     if (Array.isArray(value)) return value.map((item) => walk(item, key))
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, walk(item, name)]))
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, ACTIONS.has(name) ? null : walk(item, name)]))
     if (FOLDERS.has(key)) return outsideFolder(value, where)
     if (key === "title" && typeof value === "string") return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
     return value
@@ -53,12 +57,13 @@ export async function forwardControl({ inner, root, inside, env = process.env, w
     if (signal?.aborted) throw new Error("the sandbox ended")
     if (Date.now() > end) throw new Error("the ghost in the sandbox made no control socket")
   }
-  // The box can change what is at `inner`: each connection checks it is a socket, never a link to one of yours.
-  const reach = () => {
-    const stat = fs.lstatSync(inner, { throwIfNoEntry: false })
-    if (!stat?.isSocket()) return null
-    return net.connect(inner)
-  }
+  // One connection to the box's serve, made now, before any session runs in the box, and checked to be to a socket
+  // (never a link to one of yours). Every client's requests go over it; nothing is connected to that path again,
+  // so a job that later puts something else there reaches no one.
+  const stat = fs.lstatSync(inner, { throwIfNoEntry: false })
+  if (!stat?.isSocket()) throw new Error("the sandbox's control socket is not a socket")
+  const box = net.connect(inner)
+  await new Promise((resolve, reject) => box.once("connect", resolve).once("error", reject))
   const toInside = (folder) => {
     if (!path.isAbsolute(folder)) return null
     const at = path.relative(root, path.resolve(folder))
@@ -66,7 +71,7 @@ export async function forwardControl({ inner, root, inside, env = process.env, w
     return path.posix.join(inside, ...at.split(path.sep).filter(Boolean))
   }
   // A request in, or the forwarder's own answer to it.
-  const inward = (line, sent) => {
+  const inward = (line) => {
     let message
     try {
       message = JSON.parse(line)
@@ -90,68 +95,89 @@ export async function forwardControl({ inner, root, inside, env = process.env, w
       message = { ...message, params: { ...message.params, folder: mapped } }
     }
     if (message.method === "session.start") message = { ...message, params: Object.fromEntries(Object.entries(message.params ?? {}).filter(([name]) => START.includes(name))) }
-    sent.add(id)
-    return { line: JSON.stringify(message) }
+    return { message }
   }
-  const pairs = new Set()
+  // Each request goes to the box under an id of ghost's own, and its answers (and, for events.follow, its events)
+  // come back to the client that asked, under the client's id. Anything else the box sends is dropped.
+  const routes = new Map() // ghost's id -> { client, id, method }
+  const clients = new Set()
+  let next = 0
+  const follows = () => [...routes.values()].filter((route) => route.method === "events.follow").length
+  let answer = ""
+  box.setEncoding("utf8")
+  box.on("data", (chunk) => {
+    answer += chunk
+    if (answer.length > MAX_LINE * 16) return box.destroy()
+    for (let at; (at = answer.indexOf("\n")) !== -1; ) {
+      const line = answer.slice(0, at)
+      answer = answer.slice(at + 1)
+      let message
+      try {
+        message = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const route = message && routes.get(message.id)
+      if (!route) continue
+      // A follow stays open for its events; any other request is done with its answer.
+      if (route.method !== "events.follow" || (!message.event && message.ok === false)) routes.delete(message.id)
+      route.client.write(`${JSON.stringify(outward({ ...message, id: route.id }, { inside, root }))}\n`)
+    }
+  })
   const handle = (client) => {
-    const box = pairs.size < MAX_CLIENTS ? reach() : null
-    if (!box) return client.end(`${JSON.stringify({ id: null, ok: false, error: { code: "failed", message: "the sandbox's control socket is not there, or too many clients are connected" } })}\n`)
-    pairs.add(client)
-    client.on("close", () => pairs.delete(client))
-    const sent = new Set()
+    if (clients.size >= MAX_CLIENTS || box.destroyed) return client.end(`${JSON.stringify({ id: null, ok: false, error: { code: "failed", message: "the sandbox's serve is not there, or too many clients are connected" } })}\n`)
+    clients.add(client)
     const say = (message) => client.write(`${JSON.stringify(message)}\n`)
     let held = ""
     client.setEncoding("utf8")
     client.on("data", (chunk) => {
       held += chunk
       if (held.length > MAX_LINE) return client.destroy()
-      let at
-      while ((at = held.indexOf("\n")) !== -1) {
+      for (let at; (at = held.indexOf("\n")) !== -1; ) {
         const line = held.slice(0, at).trim()
         held = held.slice(at + 1)
         if (!line) continue
-        const { line: onward, answer } = inward(line, sent)
-        if (answer) say(answer)
-        else box.write(`${onward}\n`)
-      }
-    })
-    // And back: only answers to what this client asked (and what it follows), each made outward.
-    let answer = ""
-    box.setEncoding("utf8")
-    box.on("data", (chunk) => {
-      answer += chunk
-      if (answer.length > MAX_LINE * 16) return box.destroy()
-      let at
-      while ((at = answer.indexOf("\n")) !== -1) {
-        const line = answer.slice(0, at)
-        answer = answer.slice(at + 1)
-        let message
-        try {
-          message = JSON.parse(line)
-        } catch {
+        const { message, answer: own } = inward(line)
+        if (own) {
+          say(own)
           continue
         }
-        if (!message || !sent.has(message.id ?? null)) continue
-        say(outward(message, { inside, root }))
+        if (message.method === "events.follow" && follows() >= MAX_FOLLOWS) {
+          say({ id: message.id, ok: false, error: { code: "failed", message: "this sandbox's serve follows as many sessions as it may" } })
+          continue
+        }
+        const id = `g${++next}`
+        routes.set(id, { client, id: message.id, method: message.method })
+        box.write(`${JSON.stringify({ ...message, id })}\n`)
       }
     })
-    for (const [one, other] of [[client, box], [box, client]]) {
-      one.on("error", () => other.destroy())
-      one.on("close", () => other.destroy())
+    const gone = () => {
+      clients.delete(client)
+      for (const [id, route] of routes) if (route.client === client) routes.delete(id)
     }
+    client.on("close", gone)
+    client.on("error", gone)
   }
   // Bound first, and only over a socket nobody answers on (socket.js): never in place of a ghost that holds it.
   const bound = await bindUnix(paths.control, handle).catch((error) => {
+    box.destroy()
     throw error.code === "GHOST_BUSY" ? new Error(`another ghost holds the control socket (${paths.control}); stop it, or start this one without --sandbox`) : error
   })
-  return {
+  const made = {
     path: paths.control,
+    // Told when the connection to the box's serve is lost: nothing can be forwarded any more.
+    lost: new Promise((resolve) => box.once("close", resolve)),
     close() {
       bound.server.close()
-      for (const client of pairs) client.destroy()
+      box.destroy()
+      for (const client of clients) client.destroy()
       // Only the socket this made: one another ghost made since then stays.
       if (fs.lstatSync(paths.control, { throwIfNoEntry: false })?.ino === bound.ino) fs.unlinkSync(paths.control)
     },
   }
+  made.lost.then(() => {
+    bound.server.close()
+    for (const client of clients) client.destroy()
+  })
+  return made
 }
