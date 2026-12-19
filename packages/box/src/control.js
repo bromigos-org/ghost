@@ -26,7 +26,10 @@ const SESSION = /^ses_[A-Za-z0-9]{1,100}$/
 // What a session.start may say; anything else a client adds stays outside.
 const START = ["folder", "job", "lane", "model", "mode", "text", "title", "hardDenies", "guard"]
 const MAX_CLIENTS = 32
+// The box's serve keeps every follow until it ends, whether its client is still there or not (the protocol has no
+// unfollow), so what counts is how many were ever opened: per session, and in all.
 const MAX_FOLLOWS = 256
+const MAX_FOLLOWS_PER_SESSION = 16
 
 // A folder the box named, as the same folder of your repository: only one in the box's copy, without "..".
 export function outsideFolder(value, { inside, root }) {
@@ -102,7 +105,8 @@ export async function forwardControl({ inner, root, inside, env = process.env, w
   const routes = new Map() // ghost's id -> { client, id, method }
   const clients = new Set()
   let next = 0
-  const follows = () => [...routes.values()].filter((route) => route.method === "events.follow").length
+  const opened = new Map() // session -> follows ever opened for it
+  const openedAll = () => [...opened.values()].reduce((sum, count) => sum + count, 0)
   let answer = ""
   box.setEncoding("utf8")
   box.on("data", (chunk) => {
@@ -142,9 +146,13 @@ export async function forwardControl({ inner, root, inside, env = process.env, w
           say(own)
           continue
         }
-        if (message.method === "events.follow" && follows() >= MAX_FOLLOWS) {
-          say({ id: message.id, ok: false, error: { code: "failed", message: "this sandbox's serve follows as many sessions as it may" } })
-          continue
+        if (message.method === "events.follow") {
+          const session = String(message.params?.session ?? "")
+          if ((opened.get(session) ?? 0) >= MAX_FOLLOWS_PER_SESSION || openedAll() >= MAX_FOLLOWS) {
+            say({ id: message.id, ok: false, error: { code: "failed", message: "this sandbox's serve has been asked to follow that often already; read its events with events.read" } })
+            continue
+          }
+          opened.set(session, (opened.get(session) ?? 0) + 1)
         }
         const id = `g${++next}`
         routes.set(id, { client, id: message.id, method: message.method })
