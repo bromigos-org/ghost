@@ -149,8 +149,7 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
-import { accountFolder, claudeConfig, claudeStatus, findClaude as findClaudeHere0, sandboxFolderWhy, validateClaude, withLead } from "../packages/claude/src/index.js"
-const findClaudeHere = (command, PATH) => findClaudeHere0(command, { ...process.env, PATH })
+import { accountFolder, claudeConfig, claudeStatus, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
 import { accountsCommand } from "../packages/providers/src/cli.js"
 import { validateAccounts, withAccounts } from "../packages/providers/src/index.js"
 import { openHost } from "../adapters/opencode/lib/private.js"
@@ -173,7 +172,7 @@ import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
-import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
+import { automaticMounts, runSandboxed, sandboxFlags, signInExposed } from "../packages/box/src/index.js"
 import { checkBox, claudeProgram } from "../packages/box/src/claude.js"
 import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
@@ -1047,9 +1046,13 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
       const root = fs.realpathSync(repository)
       return at === root || at.startsWith(`${root}/`)
     }
-    const found = findClaudeHere(own.command, trustedPath)
-    if (found && (inRepository(found) || claudeProgram(found, { extra: kept }).files.some(inRepository))) throw new Error("Claude Code would be a program in this repository; the sandbox doesn't run one from there")
-    const status = await claudeStatus({ command: own.command, accounts: [folder] }, { env: { ...process.env, PATH: trustedPath }, box: checkBox({ conf, ghost, extra: kept }), only: true })
+    const chosen = trustedClaude(own.command, { within: repository, files: (file) => claudeProgram(file, { extra: kept }).files })
+    if (chosen.why) throw new Error(chosen.why)
+    // Before any Claude box: none of your Claude sign-ins is in what it would get from the computer.
+    const signInsHere = [accountFolder("~/.claude"), ...own.accounts.map((one) => accountFolder(one)), folder].filter((one) => fs.existsSync(one))
+    const exposed = signInExposed(signInsHere, [...automaticMounts(), ...claudeProgram(chosen.file, { extra: kept }).binds.map((bind) => bind[1])])
+    if (exposed) throw new Error(`a Claude sign-in folder (${exposed}) is in what a Claude box would get`)
+    const status = await claudeStatus({ command: chosen.file, accounts: [folder] }, { env: { ...process.env, PATH: trustedPath }, box: checkBox({ conf, ghost, extra: kept }), only: true })
     if (status.file && inRepository(status.file)) throw new Error("Claude Code would be a program in this repository; the sandbox doesn't run one from there")
     const signed = status.accounts?.find((one) => one.path === folder)
     if (!status.file || !status.chain) throw new Error(status.why ?? "Claude Code could not be checked")

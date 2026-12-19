@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { accountFolder, childEnv, claudeConfig, claudeStatus, findClaude, LEAD_CHAIN, sandboxFolderWhy, validateClaude } from "./index.js"
+import { accountFolder, childEnv, claudeConfig, claudeStatus, LEAD_CHAIN, repositoryAround, sandboxFolderWhy, trustedClaude, validateClaude } from "./index.js"
 
 const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] [--sandbox-sign-in [FOLDER] | --sandbox-account FOLDER | --no-sandbox-account] | --no-claude"
 
@@ -14,11 +14,25 @@ const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDE
 // default ~/.claude-sandbox, made if it isn't there) from an empty working folder, with none of your ANTHROPIC_* or
 // CLAUDE* settings; you type /login there, sign in, and quit. What signing in leaves that the sandbox's folder must
 // not hold, history.jsonl and projects/, is taken out again, and nothing else. -> null, or why it didn't work.
-export function sandboxSignIn(folder, { env = process.env, command = "claude", start = (file, options) => spawnSync(file, [], { ...options, stdio: "inherit" }), log = () => {} } = {}) {
+// config: ghost.json, for the folder's rules. The folder is made (empty) and checked against them before Claude Code is
+// started there; the program is one the sandbox would take (trustedClaude).
+export function sandboxSignIn(folder, { env = process.env, command = "claude", config = {}, start = (file, options) => spawnSync(file, [], { ...options, stdio: "inherit" }), log = () => {}, programFiles, repository = repositoryAround(process.cwd()) } = {}) {
   const at = accountFolder(folder, env)
-  const file = findClaude(command, env)
-  if (!file) return `there is no ${command} program here`
-  if (!fs.existsSync(at)) fs.mkdirSync(at, { recursive: true, mode: 0o700 })
+  const chosen = trustedClaude(command, { env, within: repository, ...(programFiles ? { files: programFiles } : {}) })
+  if (chosen.why) return chosen.why
+  const file = chosen.file
+  // Every rule but the sign-in, before anything is made there or started: on a folder that isn't there, on the
+  // empty folder it would be.
+  const early = sandboxFolderWhy(folder, config, env, { allowUnsigned: true, allowMissing: true })
+  if (early) return early
+  if (!fs.existsSync(at)) {
+    fs.mkdirSync(at, { recursive: true, mode: 0o700 })
+    const fresh = sandboxFolderWhy(folder, config, env, { allowUnsigned: true })
+    if (fresh) {
+      fs.rmdirSync(at)
+      return fresh
+    }
+  }
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sign-in-"))
   try {
     log(`Claude Code starts now in ${folder}. Type /login, sign in with your Claude account, then quit (/exit).`)
@@ -33,7 +47,8 @@ export function sandboxSignIn(folder, { env = process.env, command = "claude", s
   return null
 }
 
-export async function claudeSetup(args, { readConfig, writeConfig, env = process.env, log = (line) => console.log(line), error = (line) => console.error(line), startClaude }) {
+// repository: the repository whose programs are never run for the sandbox (the one you are in, by default).
+export async function claudeSetup(args, { readConfig, writeConfig, env = process.env, log = (line) => console.log(line), error = (line) => console.error(line), startClaude, repository = repositoryAround(process.cwd()) }) {
   const flags = []
   let add = null
   let drop = null
@@ -45,9 +60,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
       if (validateClaude({ sandbox: folder }).length || sandbox !== undefined) return error(`${USAGE}\n(FOLDER is a folder for the sandbox's own Claude sign-in, such as ~/.claude-sandbox)`), 2
       // Not your usual folder or a plan's, nor one with things of yours in it, before Claude Code is started there.
       const before = readConfig().claude
-      const early = fs.existsSync(accountFolder(folder, env)) ? sandboxFolderWhy(folder, { claude: before ?? true }, env) : null
-      if (early && !/nothing is signed in/.test(early)) return error(`ghost: not set: ${early}.`), 1
-      const failed = sandboxSignIn(folder, { env, command: claudeConfig({ claude: before ?? true })?.command ?? "claude", log, ...(startClaude ? { start: startClaude } : {}) })
+      const failed = sandboxSignIn(folder, { env, command: claudeConfig({ claude: before ?? true })?.command ?? "claude", config: { claude: before ?? true }, log, repository, ...(startClaude ? { start: startClaude } : {}) })
       if (failed) return error(`ghost: not set: ${failed}.`), 1
       sandbox = folder
       if (given) i++
@@ -104,7 +117,9 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
   // The sandbox's own sign-in: signed in to there.
   if (sandbox) {
-    const checked = await claudeStatus({ ...now, accounts: [sandbox] }, { env, only: true })
+    const chosen = trustedClaude(now.command, { env, within: repository })
+    if (chosen.why) return error(`ghost: not set: ${chosen.why}.`), 1
+    const checked = await claudeStatus({ ...now, command: chosen.file, accounts: [sandbox] }, { env, only: true })
     const signedIn = checked.accounts?.find((one) => one.folder && same(one.folder, sandbox))
     if (!signedIn?.ready) return error(`ghost: not set: ${signedIn?.why ?? checked.why}.`), 1
   }

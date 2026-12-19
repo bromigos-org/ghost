@@ -28,7 +28,7 @@ import os from "node:os"
 import path from "node:path"
 import { createClaudeChild, picture, programIdentity, userContent } from "../../claude/src/child.js"
 import { claudeModel } from "../../jobs/src/registry.js"
-import { BOX, boxArgs, keptOut, PORT } from "./index.js"
+import { automaticMounts, BOX, boxArgs, keptOut, PORT, signInExposed } from "./index.js"
 import { hostList, startOutside } from "./outside.js"
 
 // Where Claude Code 2.1.353 goes with a claude.ai sign-in: the API, and its sign-in host for a refresh. Recorded
@@ -149,8 +149,8 @@ export function claudeProgram(file, { home = os.homedir(), env = process.env, ex
   const files = []
   const bring = (binary) => {
     files.push(binary)
-    if (system(binary)) return
     if (refused(binary)) throw new Error(`Claude Code at ${binary} is in a folder the sandbox keeps out`)
+    if (system(binary)) return
     const what = installOf(binary) ?? binary
     if (!binds.some(([, at]) => at === what || binary.startsWith(`${at}/`))) binds.push(["--ro-bind", what, what])
   }
@@ -372,6 +372,9 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
   const chain = programChain(program)
   if (typeof claude.chain !== "string") throw new Error("Claude Code was not checked in the Claude box")
   if (claude.chain !== chain) throw new Error("Claude Code changed since ghost checked it")
+  // No Claude sign-in folder of yours is in what a Claude box gets from the computer, or in the program's files.
+  const exposed = signInExposed([...claude.folders, ...(claude.kept ?? []).flatMap(([, folders]) => folders)], [...automaticMounts(), ...program.binds.map((bind) => bind[1])])
+  if (exposed) throw new Error(`a Claude sign-in folder (${exposed}) is in what a Claude box would get`)
   // The program's files never bring a sign-in folder with them.
   const near = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
   if (program.binds.some(([, at]) => claude.folders.some((folder) => near(at, fs.realpathSync(folder))))) throw new Error("Claude Code is installed in or above a sign-in folder; the sandbox does not use it")

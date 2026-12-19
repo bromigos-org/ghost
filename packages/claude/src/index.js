@@ -71,7 +71,9 @@ const YOURS = ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings
 // Why `folder` can't be the sandbox's Claude sign-in (ghost.json "claude": { "sandbox": "~/.claude-sandbox" }), or
 // null. It must be a folder of its own, signed in to for the sandbox alone: not your usual one, not one of your plan
 // folders, and with nothing of yours in it. Only names are looked at, never what is in the sign-in.
-export function sandboxFolderWhy(folder, config = {}, env = process.env) {
+// allowUnsigned: a folder with no sign-in in it yet passes (ghost setup --sandbox-sign-in, before signing in).
+// allowMissing: a folder that isn't there yet passes the rules of where it may be (before it is made).
+export function sandboxFolderWhy(folder, config = {}, env = process.env, { allowUnsigned = false, allowMissing = false } = {}) {
   const own = claudeConfig(config)
   // A bare "~" is your home too.
   const at = accountFolder(folder === "~" ? "~/" : folder, env)
@@ -89,7 +91,7 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
     if (!stat.isDirectory()) return `${folder} is not a folder`
     names = fs.readdirSync(at)
   } catch {
-    return `there is no folder ${folder}`
+    return allowMissing && !fs.existsSync(at) ? null : `there is no folder ${folder}`
   }
   // Only what Claude Code and the Claude box put there: anything else, or anything that can't be looked at, is a sign
   // that the folder is used for more.
@@ -128,7 +130,7 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
   if (strange.length) return `${folder} holds things that are not the sandbox's (${strange.sort().join(", ")}); the sandbox takes a folder made for it alone`
   // The sign-in itself: a plain file of this folder alone (no link, no second name elsewhere). Never read.
   const sign = fs.lstatSync(path.join(at, signIn), { throwIfNoEntry: false })
-  if (!sign) return `nothing is signed in in ${folder}: run CLAUDE_CONFIG_DIR=${folder} claude and sign in there (/login)`
+  if (!sign) return allowUnsigned ? null : `nothing is signed in in ${folder}: run ghost setup --claude --sandbox-sign-in ${folder}`
   if (!sign.isFile() || sign.nlink !== 1) return `the sign-in in ${folder} is not a plain file of that folder alone`
   return null
 }
@@ -177,6 +179,43 @@ export function validateClaude(own) {
   const accounts = (v) => Array.isArray(v) && v.every(folder) && new Set(v).size === v.length
   const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean", accounts, sandbox: folder }
   return Object.entries(own).some(([key, value]) => !known[key]?.(value)) ? [shape] : []
+}
+
+// The program for anything of the sandbox's (its sign-in, its check, its sessions): named by a whole path or ~/..., or a
+// bare name found on the whole (absolute) folders of PATH; never one in the repository `within` (or the one you are in),
+// nor one that starts a program from there (`files`: every file it starts, if known). -> { file } or { why }.
+export function trustedClaude(command = "claude", { env = process.env, within = repositoryAround(process.cwd()), files = (file) => [file] } = {}) {
+  if (command.includes("/") && !command.startsWith("/") && !command.startsWith("~/")) return { why: `Claude Code is named ${command}; for the sandbox, name it by a whole path (/...) or ~/...` }
+  const PATH = (env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir)).join(path.delimiter)
+  const file = findClaude(command, { ...env, PATH })
+  if (!file) return { why: `there is no ${command} program on your PATH's whole folders` }
+  if (within) {
+    const root = (() => {
+      try {
+        return fs.realpathSync(within)
+      } catch {
+        return within
+      }
+    })()
+    const inside = (one) => {
+      try {
+        const at = fs.realpathSync(one)
+        return at === root || at.startsWith(`${root}/`)
+      } catch {
+        return false
+      }
+    }
+    if (inside(file) || files(file).some(inside)) return { why: "Claude Code would be a program in this repository; the sandbox doesn't run one from there" }
+  }
+  return { file: fs.realpathSync(file) }
+}
+
+// The repository a folder is in (the folder with .git, going up), or null.
+export function repositoryAround(folder) {
+  for (let at = path.resolve(folder); ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, ".git"))) return at
+    if (path.dirname(at) === at) return null
+  }
 }
 
 // The program on disk: a path as it is, a name from PATH. null when there is none.

@@ -156,9 +156,15 @@ export function signInExposed(signIns, given) {
 }
 
 export const SYSTEM_DIRS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64"]
+const ETC = ["ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "java", "java-openjdk"]
+// What every box gets from this computer whatever it is for: the system's folders and a few of /etc (as their real
+// paths). No Claude sign-in folder may be in or hold one of these.
+export function automaticMounts() {
+  return [...SYSTEM_DIRS.filter(exists), ...ETC.map((name) => `/etc/${name}`).filter(exists)].map((at) => real(at))
+}
 export function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} }) {
   const system = ["/usr", ...SYSTEM_DIRS.slice(1).filter((dir) => exists(dir))]
-  const etc = ["ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "java", "java-openjdk"].map((name) => `/etc/${name}`).filter(exists)
+  const etc = ETC.map((name) => `/etc/${name}`).filter(exists)
   return [
     "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net", "--unshare-cgroup-try",
     "--disable-userns", "--die-with-parent", "--cap-drop", "ALL", "--hostname", "ghost",
@@ -325,7 +331,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       ...(serving ? [["--bind", ctl, "/run/user/ghost-shift"]] : []),
     ]
     // No Claude sign-in folder is in, or is, anything the box gets: its system folders, ghost's, the repository's copy.
-    const exposed = signInExposed(signIns, [...SYSTEM_DIRS.filter(exists), ...binds.map((bind) => bind[1])])
+    const exposed = signInExposed(signIns, [...automaticMounts(), ...binds.map((bind) => bind[1])])
     if (exposed) throw new Error(`a Claude sign-in folder (${exposed}) is in what the sandbox would see; move it, or the sandbox can't start`)
     const proxy = `http://127.0.0.1:${PORT}`
     const direct = "127.0.0.1,localhost,::1"

@@ -8,7 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { screenFilter } from "../src/screen.js"
-import { copyPlain, helperBox, innerConfig, plainer, sandboxFlags, signInExposed, whyNot, writeConf } from "../src/index.js"
+import { automaticMounts, copyPlain, helperBox, innerConfig, plainer, sandboxFlags, signInExposed, whyNot, writeConf } from "../src/index.js"
 import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
 import { bringBack, clean, COLLECT, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
 
@@ -876,4 +876,14 @@ test("no Claude sign-in folder is in, or holds, anything the box gets", (t) => {
   fs.symlinkSync(path.join(dir, "ghost/packages/claude-sign-in"), path.join(dir, "alias"))
   assert.ok(signInExposed([path.join(dir, "alias")], given), "by another name")
   assert.equal(signInExposed([path.join(dir, "elsewhere/.claude-sandbox")], ["/"]), null, "the root alone holds everything and counts for nothing")
+})
+
+test("what every box gets from the computer is one list, /etc's pieces included, and a sign-in in it is found", { skip: process.platform !== "linux" && "Linux only" }, () => {
+  const mounts = automaticMounts()
+  assert.ok(mounts.includes(fs.realpathSync("/usr")))
+  const etc = ["/etc/ssl", "/etc/ca-certificates", "/etc/pki"].find((one) => fs.existsSync(one))
+  if (etc) {
+    assert.ok(mounts.includes(fs.realpathSync(etc)))
+    assert.equal(signInExposed([etc], mounts), fs.realpathSync(etc))
+  }
 })
