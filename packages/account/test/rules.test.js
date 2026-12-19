@@ -21,7 +21,7 @@ function fakeStore(pages, { status = 200 } = {}) {
     const one = /\/pages\/(pg_\d+)$/.exec(pathname)
     if (one) {
       const page = pages.find((p) => p.page_id === one[1])
-      return new Response(JSON.stringify({ page: { page_id: page.page_id, made_by: "made_by" in page ? page.made_by : { kind: "person" } }, version: 1, declaration: page.declaration, versions: page.versions ?? [{ version: 1, by: { kind: "person" } }] }))
+      return new Response(JSON.stringify({ page: { page_id: page.page_id, made_by: "made_by" in page ? page.made_by : { kind: "person" } }, version: Math.max(1, ...(page.versions ?? []).map((v) => v.version)), declaration: page.declaration, versions: page.versions ?? [{ version: 1, by: { kind: "person" } }] }))
     }
     return new Response(JSON.stringify({ pages: pages.map(({ page_id, name, declaration }) => ({ page_id, name, title: declaration.title })) }))
   }
@@ -213,4 +213,24 @@ test("size is counted in bytes over the whole page, as it is made: wide text and
         ? fakeStore(PAGES).fetchImpl(url, { headers: { authorization: "Bearer tok" } })
         : new Response(JSON.stringify({ pages: [{ page_id: id(12), name: "company-rules-design" }], more: true }))
   await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: swapped }), /listed in part was not found again/)
+})
+
+test("every version by a person, a whole shelf before 'no rules', and the page's own title", async () => {
+  // A person made it, an agent edited it (version 2), a person fixed a typo (version 3): not all people's.
+  const mixed = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, version: 3, declaration: PAGES[1].declaration, versions: [{ version: 3, by: { kind: "person" } }, { version: 2, by: { kind: "ghost" } }, { version: 1, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: mixed }), /not one a person made/)
+  // The shelf in part with no rules page, then a search with none: not "no rules".
+  const partThenNone = async (url) => new Response(JSON.stringify(new URL(url).search ? { pages: [] } : { pages: [{ page_id: id(5), name: "roadmap" }], more: true }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: partThenNone }), /only part of the company's pages/)
+  // No title in the page: its name, never the shelf's title.
+  const untitled = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, version: 1, declaration: { widgets: [{ kind: "note", options: { text: "Rule one." } }] }, versions: [{ version: 1, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security", title: "Shelf title from someone else" }] }))
+  const text = await fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: untitled })
+  assert.match(text, /## company-rules-security\n\nRule one\./)
+  assert.doesNotMatch(text, /Shelf title/)
 })

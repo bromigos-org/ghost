@@ -51,14 +51,14 @@ export function placeholderRules(file, company) {
   } catch {}
 }
 
-// Made and last changed by a person of the company: the page's maker and its newest version's author (by version
-// number, whatever order the store lists them in) are both people. Anything else, or an author not given, is not.
+// Written by people of the company, every word: the page's maker and the author of every one of its versions, from
+// 1 to the version served, are people. A history with a gap, an author not given or any other kind is not.
 const byPeople = (data) => {
   const made = data.page?.made_by ?? data.made_by ?? null
-  const versions = Array.isArray(data.versions) ? data.versions.filter((v) => Number.isInteger(v?.version)) : []
-  const newest = versions.reduce((best, v) => (!best || v.version > best.version ? v : best), null)
-  // The newest listed must be the version served, or the history given is not the whole of it.
-  return made?.kind === "person" && newest?.by?.kind === "person" && Number.isInteger(data.version) && newest.version === data.version
+  if (made?.kind !== "person" || !Number.isInteger(data.version) || data.version < 1) return false
+  const byVersion = new Map((Array.isArray(data.versions) ? data.versions : []).filter((v) => Number.isInteger(v?.version)).map((v) => [v.version, v]))
+  for (let n = 1; n <= data.version; n++) if (byVersion.get(n)?.by?.kind !== "person") return false
+  return true
 }
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " }
@@ -126,6 +126,7 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   // Only a whole list is used: one given in part could leave a rules page out. The shelf first, then the word.
   let pages = null
   const seenInPart = new Set()
+  let shelfWhole = false
   for (const q of ["", "?q=rules"]) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
     if (!Array.isArray(listed?.pages) || listed.pages.some((page) => typeof page?.name !== "string" || typeof page?.page_id !== "string")) throw new Error("the store's list of pages was not one ghost can read")
@@ -133,6 +134,7 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
       for (const page of listed.pages.filter(isRules)) seenInPart.add(page.page_id)
       continue
     }
+    if (q === "") shelfWhole = true
     pages = listed.pages.filter(isRules)
     if (pages.length) break
   }
@@ -140,6 +142,8 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   // A rules page seen in a partial list and missing from the whole one is a failure, never "fewer rules".
   const missing = [...seenInPart].filter((pageId) => !pages.some((page) => page.page_id === pageId))
   if (missing.length) throw new Error("a rules page the store listed in part was not found again")
+  // "No rules" only from the whole shelf: a search by a word can miss a page whose words don't have it.
+  if (!pages.length && !shelfWhole) throw new Error("the store listed only part of the company's pages")
   if (!pages.length) return null
   // One page's words. Every page read must be a person's, readable and whole, or the whole read fails and the
   // copy ghost has stays: a good copy is never replaced by part of the rules.
@@ -155,7 +159,9 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
       throw error
     }
     if (!/[\p{L}\p{N}]/u.test(words)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
-    return { name: page.name, text: `## ${data.declaration.title ?? page.title ?? page.name}\n\n${words}` }
+    // The page's own title, as people wrote it; else its name, never the shelf's copy of the title.
+    const title = typeof data.declaration.title === "string" && data.declaration.title.trim() ? data.declaration.title : page.name
+    return { name: page.name, text: `## ${title}\n\n${words}` }
   }
   // The topic pages, every one; the index only when there are none.
   const topics = pages.filter((page) => page.name !== RULES_PAGE).sort((a, b) => a.name.localeCompare(b.name))
