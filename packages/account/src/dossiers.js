@@ -23,6 +23,11 @@ export class DossierError extends Error {
   }
 }
 
+// One request to the store's people's port with your sign-in; its answer, or a DossierError in plain words.
+export async function storeCall(options) {
+  return call(options)
+}
+
 async function call({ store, token, method = "GET", path, body = null, fetchImpl = fetch }) {
   let answer
   try {
