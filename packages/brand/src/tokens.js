@@ -2,14 +2,14 @@
 // the rest of the crew's screens. Not chosen here. Each set is copied from its one source and says where it
 // came from; to change a colour, change it there and copy it again (test/brand.test.js checks contrast).
 //
-// dark:  the "Wick" world as the DRIFTGLASS formula derives it: bromigOS tools/board/ghost-tokens.py
-//        (desktop/lib/bromigos_ghostui.py on themes/wick/colors.toml), at bromigOS b4276aec.
+// dark:  the "Wick" world of DRIFTGLASS, from its one source for every renderer: bromigOS
+//        driftglass/tokens.json, at bromigOS 2571c097 (copied by scripts/tokens.mjs).
 // light: the Ghost UI's light theme: BRODEC lib/src/design/ghost_tokens.dart, GhostPalette.light, at
 //        brodec a91e66773.
 // Both repositories are public, under github.com/bromigos-org.
 
 export const SOURCES = {
-  dark: "bromigOS tools/board/ghost-tokens.py (world wick) @ b4276aec",
+  dark: "bromigOS driftglass/tokens.json (world wick) @ 2571c097",
   light: "brodec lib/src/design/ghost_tokens.dart GhostPalette.light @ a91e66773",
 }
 

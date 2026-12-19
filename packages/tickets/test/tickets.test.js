@@ -143,7 +143,7 @@ test("ghost.json's tickets: off when absent, checked when there, never a key in 
 })
 
 // A ticket service that speaks the protocol, keeping what it was sent.
-async function fakeService({ key = "k1", answer = (body, seen) => (seen.has(body.key) ? { result: "present", ref: seen.get(body.key) } : { result: "created", ref: `${body.project}-${seen.size + 1}`, url: "https://tracker.example/x" }) } = {}) {
+async function fakeService({ key = "tickets-key-not-in-any-path", answer = (body, seen) => (seen.has(body.key) ? { result: "present", ref: seen.get(body.key) } : { result: "created", ref: `${body.project}-${seen.size + 1}`, url: "https://tracker.example/x" }) } = {}) {
   const seen = new Map()
   const sent = []
   const server = http.createServer((req, res) => {
@@ -174,7 +174,7 @@ test("filing: the ticket goes to the folder's company and project, once per key,
   const config = { url: service.url, companies: path.join(dir, "companies.json") }
   const placesFile = path.join(dir, "places.json")
   const remote = parseRemote("git@github.com:acme-org/shop.git")
-  const args = { fields: GOOD, folder: path.join(dir, "shop"), session: "ses_lead1", who: "The Lead of a ghost session in acme-org/shop.", config, key: "k1", placesFile, remote }
+  const args = { fields: GOOD, folder: path.join(dir, "shop"), session: "ses_lead1", who: "The Lead of a ghost session in acme-org/shop.", config, key: "tickets-key-not-in-any-path", placesFile, remote }
   const first = await fileTicket(args)
   assert.equal(first.result, "created")
   assert.equal(first.ref, "ACME-1")
@@ -198,7 +198,7 @@ test("filing: several possible projects ask once; the answer is kept for the fol
   const config = { url: service.url, companies: path.join(dir, "companies.json") }
   const placesFile = path.join(dir, "places.json")
   const remote = parseRemote("git@github.com:globex/app.git")
-  const base = { fields: GOOD, folder: path.join(dir, "app"), who: "Someone.", config, key: "k1", placesFile, remote }
+  const base = { fields: GOOD, folder: path.join(dir, "app"), who: "Someone.", config, key: "tickets-key-not-in-any-path", placesFile, remote }
   const asked = await fileTicket(base)
   assert.equal(asked.result, "ask")
   assert.match(describeResult(asked), /Which project does this go to\? globex\/app could go to 2 projects\. Options: globex\/WEB \(Globex \/ Website \(WEB\)\); globex\/OPS/)
@@ -218,7 +218,7 @@ test("filing: below the standard, off, a refused key and a dry run send nothing 
   const dir = tmp()
   const config = { url: service.url, companies: path.join(dir, "companies.json") }
   const base = { folder: path.join(dir, "shop"), who: "Someone.", config, placesFile: path.join(dir, "p.json"), remote: parseRemote("git@github.com:acme-org/shop.git") }
-  const low = await fileTicket({ ...base, fields: { ...GOOD, title: "Fix cart.py" }, key: "k1" })
+  const low = await fileTicket({ ...base, fields: { ...GOOD, title: "Fix cart.py" }, key: "tickets-key-not-in-any-path" })
   assert.equal(low.result, "below-standard")
   assert.match(describeResult(low), /^Not filed in Acme \/ Acme \(ACME\): the ticket falls short/)
   assert.equal((await fileTicket({ ...base, config: null, fields: GOOD })).result, "off")
@@ -240,11 +240,11 @@ test("setup checks the service and the map, then keeps the URL and map in ghost.
   const common = { companies: path.join(dir, "companies.json"), store: "file", configFile, readConfig: () => config, writeConfig: (next) => (config = next), loadMap: loadCompanies, env: {} }
   await assert.rejects(setupTickets({ ...common, url: service.url, key: "wrong" }), /refused the key \(HTTP 403\); nothing was saved/)
   assert.equal(config.tickets, undefined)
-  const saved = await setupTickets({ ...common, url: `${service.url}/`, key: "k1" })
+  const saved = await setupTickets({ ...common, url: `${service.url}/`, key: "tickets-key-not-in-any-path" })
   assert.deepEqual(config, { models: { local: "qwen3:8b" }, tickets: { url: service.url, companies: path.join(dir, "companies.json"), key: "file" } })
   assert.deepEqual(saved.served, ["acme", "globex"])
-  assert.equal(fs.readFileSync(path.join(dir, "tickets.key"), "utf8"), "k1\n")
+  assert.equal(fs.readFileSync(path.join(dir, "tickets.key"), "utf8"), "tickets-key-not-in-any-path\n")
   assert.equal(fs.statSync(path.join(dir, "tickets.key")).mode & 0o777, 0o600)
-  assert.ok(!JSON.stringify(config).includes("k1"), "the key is never in ghost.json")
-  assert.deepEqual(await hello("http://127.0.0.1:9", "k1", { timeoutMs: 2000 }).then((a) => a.ok), false)
+  assert.ok(!JSON.stringify(config).includes("tickets-key-not-in-any-path"), "the key is never in ghost.json")
+  assert.deepEqual(await hello("http://127.0.0.1:9", "tickets-key-not-in-any-path", { timeoutMs: 2000 }).then((a) => a.ok), false)
 })
