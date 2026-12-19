@@ -60,11 +60,12 @@ ghost doctor --models --check
 gateway: not checked (set the gateway URL and key to check live routes)
 child engines: none on this host (CC: rungs are skipped)
 
-JOB             LIVE MODEL           VIA      STRICT  CHAIN
-@lead           chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local
-@planner        copilot-claude-deep  gateway  yes     CC:opus-5.5 > copilot-claude-deep
-@plan-reviewer  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
-@architect      chatgpt-deep         gateway  yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
+CREW                    LIVE MODEL           VIA      STRICT  CHAIN                                            CALL
+◆ Lead · VECTOR         chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local          @lead
+≡ Planner · Owen        copilot-claude-deep  gateway  yes     CC:opus-5.5 > copilot-claude-deep                @planner
+⊙ Plan Reviewer · Lena  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep                  @plan-reviewer
+  first pass: local, reject only
+⌂ Architect · Hugo      chatgpt-deep         gateway  yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt  @architect
 ...
 ```
 
@@ -119,15 +120,16 @@ Instead of the `models` map, you can give Ollama the role names themselves:
 gateway: 1 model answers
 child engines: none on this host (CC: rungs are skipped)
 
-JOB             LIVE MODEL         VIA      STRICT  CHAIN
-@lead           qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)
-@planner        unavailable        -        yes     CC:opus-5.5 > copilot-claude-deep
-@plan-reviewer  unavailable        -        yes     chatgpt-deep > copilot-gpt-deep  (first pass: local, reject only)
-@architect      unavailable        -        yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt
-@scout          qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small
-@researcher     qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > chatgpt-main
-@builder:quick  qwen3:4b-instruct  gateway          local-coder (qwen3:4b-instruct) > local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-main
-@builder        unavailable        -                chatgpt-main > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main
+CREW                     LIVE MODEL         VIA      STRICT  CHAIN                                                                                                CALL
+◆ Lead · VECTOR          qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)                                          @lead
+≡ Planner · Owen         unavailable        -        yes     CC:opus-5.5 > copilot-claude-deep                                                                    @planner
+⊙ Plan Reviewer · Lena   unavailable        -        yes     chatgpt-deep > copilot-gpt-deep                                                                      @plan-reviewer
+  first pass: local, reject only
+⌂ Architect · Hugo       unavailable        -        yes     chatgpt-deep > CC:opus-5.5 > copilot-claude-alt                                                      @architect
+⌖ Scout · Skye           qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small  @scout
+∑ Researcher · Ian       qwen3:4b-instruct  gateway          local (qwen3:4b-instruct) > chatgpt-small > chatgpt-main                                             @researcher
+▣ Builder · Max · quick  qwen3:4b-instruct  gateway          local-coder (qwen3:4b-instruct) > local (qwen3:4b-instruct) > chatgpt-small > copilot-gpt-main       @builder:quick
+▣ Builder · Max          unavailable        -                chatgpt-main > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main                                  @builder
 ...
 unavailable now: @planner, @plan-reviewer, @architect, @builder, @builder:deep, @designer, @reviewer, @risk-reviewer, @judge, @security
 ```
@@ -225,12 +227,12 @@ chatgpt-main          desk     qwen3:8b              yes
 chatgpt-previous      gateway  chatgpt-previous      no gateway set
 ...
 
-JOB             LIVE MODEL            VIA   STRICT  CHAIN
-@lead           desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > chatgpt-previous > local (laptop/qwen3:4b-instruct)
-@scout          unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small
-@researcher     desk/qwen3:8b         desk          local (laptop/qwen3:4b-instruct) > chatgpt-small > chatgpt-main (desk/qwen3:8b)
-@builder:quick  desk/qwen3-coder:30b  desk          local-coder (desk/qwen3-coder:30b) > laptop/qwen3:4b-instruct
-@builder        desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main
+CREW                     LIVE MODEL            VIA   STRICT  CHAIN                                                                                                       CALL
+◆ Lead · VECTOR          desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > chatgpt-previous > local (laptop/qwen3:4b-instruct)                          @lead
+⌖ Scout · Skye           unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small  @scout
+∑ Researcher · Ian       desk/qwen3:8b         desk          local (laptop/qwen3:4b-instruct) > chatgpt-small > chatgpt-main (desk/qwen3:8b)                             @researcher
+▣ Builder · Max · quick  desk/qwen3-coder:30b  desk          local-coder (desk/qwen3-coder:30b) > laptop/qwen3:4b-instruct                                               @builder:quick
+▣ Builder · Max          desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > CC:opus-5.5 > copilot-claude-main > copilot-gpt-main                         @builder
 ...
 ```
 
@@ -263,12 +265,10 @@ ghost run "@scout which environment variable sets the port in config.py?"
 ```
 
 ```
-> lead · qwen3:4b-instruct
-⚙ delegate {"job":"scout","goal":"Identify the environment variable that sets the port in config.py","deliverable":"The name of the environment variable that configures the port in config.py","scope":"The file config.py and its surrounding directory","check":"The exact line in config.py that defines the port configuration and the environment variable it uses","stopWhen":"If the file config.py does not exist or the port configuration is not found"}
-> lead · qwen3:4b-instruct
-I have delegated the task to the scout job to identify the environment variable that sets the port in config.py. [...]
-> lead · qwen3:4b-instruct
-The environment variable that sets the port in `config.py` is `DEMO_PORT`. It is defined on line 2 of the file, and if not set, it defaults to `8000`. [...]
+◆ Lead · VECTOR · qwen3:4b-instruct · own model
+  → ⌖ Scout · Skye: Identify the environment variable that sets the port in config.py
+◆ I have delegated the task to the scout job to identify the environment variable that sets the port in config.py. [...]
+◆ The environment variable that sets the port in `config.py` is `DEMO_PORT`. It is defined on line 2 of the file, and if not set, it defaults to `8000`. [...]
 ```
 
 That took 4 minutes 17 seconds on a laptop CPU with the 4B model.

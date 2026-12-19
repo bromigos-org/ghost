@@ -88,8 +88,8 @@ test("doctor lists every job and lane with its live model", () => {
   assert.equal(report.rows.length, 23)
   const text = formatDoctor(report)
   for (const row of resolveAll({})) assert.ok(text.includes(row.address), row.address)
-  assert.match(text, /@scout\s+local/)
-  assert.match(text, /@planner\s+unavailable/)
+  assert.match(text, /^. Scout · Skye\s+local.*@scout$/m)
+  assert.match(text, /^. Planner · Owen\s+unavailable.*@planner$/m)
 })
 
 test("the core packages never import a host program", () => {
@@ -154,4 +154,19 @@ test("the Gemini API roles come after the plans, and Gemini never writes", () =>
   assert.deepEqual(chainFor("reviewer", { writerFamily: "gpt" }).at(-1), "gemini-main")
   assert.ok(chainFor("researcher").includes("gemini-long"))
   assert.ok(chainFor("scout").at(-1) === "gemini-small")
+})
+
+test("the doctor names each job by its call and by who it is, with its mark or its ASCII stand-in", () => {
+  const report = doctorModels({ gateway: { checked: true, models: ["chatgpt-main", "local"] } })
+  assert.match(formatDoctor(report), /^CREW +LIVE MODEL +VIA +STRICT +CHAIN +CALL$/m)
+  assert.match(formatDoctor(report), /^▣ Builder · Max +.*@builder$/m)
+  assert.match(formatDoctor(report, { unicode: false }), /^# Builder · Max +.*@builder$/m)
+  assert.ok(!formatDoctor(report).includes("\x1b"), "no colour unless a painter is given")
+  for (const columns of [120, 100, 80, 60]) {
+    const text = formatDoctor(report, { columns })
+    assert.ok(text.split("\n").every((line) => line.length <= columns), `${columns}: ${text.split("\n").find((line) => line.length > columns)}`)
+    for (const word of ["copilot-claude-deep", "presort", "@risk-reviewer"]) assert.ok(!text.includes(word.slice(0, -2) + "\n"), `${columns}: ${word} is broken`)
+  }
+  assert.match(formatDoctor(report, { columns: 80 }), /^  first pass: local, reject only$/m)
+  assert.match(formatDoctor(report, { columns: 100 }), / \+\d+ /)
 })
