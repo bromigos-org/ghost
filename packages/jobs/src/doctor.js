@@ -1,7 +1,7 @@
 // `doctor --models`: every role with its server and model and whether that server answers now, then every
 // job (and Builder lane) with the model it would run on right now.
 
-import { MARKS } from "../../brand/src/index.js"
+import { MARKS, TONE_ROLES } from "../../brand/src/index.js"
 import { displayName, ROLES } from "./registry.js"
 import { DEFAULT_SERVER, parseRung, qualify, resolveAll, served } from "./routing.js"
 
@@ -48,13 +48,30 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
 
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
+// `text` on lines no wider than `columns`, broken only between words; the lines after the first start after
+// `indent` spaces. With colour codes in it, or no width, as it is.
+export function fit(text, columns, indent = 0) {
+  if (!columns || text.length <= columns || text.includes("\x1b")) return text
+  const lines = []
+  let current = ""
+  for (const word of text.split(/(?<= )/)) {
+    if (current && (current + word).trimEnd().length > (lines.length ? columns - indent : columns)) {
+      lines.push(current.trimEnd())
+      current = word.trimStart()
+    } else current += word
+  }
+  lines.push(current.trimEnd())
+  return lines.map((line, at) => (at ? " ".repeat(indent) + line : line)).join("\n")
+}
+
 function table(header, body) {
   const widths = header.map((_, i) => Math.max(header[i].length, ...body.map((cells) => cells[i].length)))
   return [header, ...body].map((cells) => cells.map((cell, i) => (i === cells.length - 1 ? cell : cell.padEnd(widths[i]))).join("  "))
 }
 
-// `unicode`: the marks themselves, else their ASCII stand-ins.
-export function formatDoctor(report, { unicode = true } = {}) {
+// `unicode`: the marks themselves, else their ASCII stand-ins. `paint`: brand painter() for colour, none by default.
+// `columns`: the terminal's width, which the table fits; none for the whole table.
+export function formatDoctor(report, { unicode = true, paint = (_role, text) => text, columns = null } = {}) {
   const out = []
   const g = report.gateway
   const named = (report.servers ?? []).filter((server) => server.name !== DEFAULT_SERVER)
@@ -96,20 +113,51 @@ export function formatDoctor(report, { unicode = true } = {}) {
     role.up === null ? (noGateway && role.server === DEFAULT_SERVER ? "no gateway set" : "not checked") : !role.up ? "no" : role.served === false ? "yes, but it does not list this model" : "yes"
   const roles = (report.roles ?? []).filter((role) => role.server !== null)
   if (roles.length) {
-    out.push(...table(["ROLE", "SERVER", "MODEL", "UP NOW"], roles.map((role) => [role.role, role.server, role.model, up(role)])))
+    const lines = table(["ROLE", "SERVER", "MODEL", "UP NOW"], roles.map((role) => [role.role, role.server, role.model, up(role)]))
+    const last = lines[0].indexOf("UP NOW")
+    out.push(...lines.map((text) => fit(text, columns, last)))
     out.push("")
   }
-  // Each job by its call (@builder:quick) and by who it is: its mark and "Builder · Max · quick".
-  const mark = (job) => (unicode ? MARKS[job]?.glyph : MARKS[job]?.ascii) ?? "."
-  const body = report.rows.map((row) => [
-    row.address,
-    `${mark(row.job)} ${displayName(row.job, row.lane)}`,
-    row.unavailable ? "unavailable" : qualify(row.server, row.model),
-    row.unavailable ? "-" : row.engine === "gateway" ? (row.server ?? DEFAULT_SERVER) : row.engine,
-    row.strict ? "yes" : "",
-    row.chain.map((rung) => (report.models?.[rung] ? `${rung} (${report.models[rung]})` : rung)).join(" > ") + (row.firstPass ? `  (first pass: ${row.firstPass.model}, ${row.firstPass.may} only)` : ""),
-  ])
-  out.push(...table(["JOB", "CREW", "LIVE MODEL", "VIA", "STRICT", "CHAIN"], body))
-  if (report.unavailable.length) out.push("", `unavailable now: ${report.unavailable.join(", ")}`)
+  // Each job by who it is first (its mark and "Builder · Max · quick"), and last by its call (@builder:quick), which
+  // is what you type. The table fits `columns`: chains are cut to their first two rungs and "+N" when it would not,
+  // and a first-pass note goes on a line of its own; no word is broken.
+  const mark = (job) => {
+    const found = MARKS[job]
+    const glyph = (unicode ? found?.glyph : found?.ascii) ?? "."
+    return paint(TONE_ROLES[found?.tone] ?? "code", glyph)
+  }
+  const rung = (name) => (report.models?.[name] ? `${name} (${report.models[name]})` : name)
+  const rows = report.rows.map((row) => ({
+    row,
+    cells: [
+      `${unicode ? MARKS[row.job]?.glyph ?? "." : MARKS[row.job]?.ascii ?? "."} ${displayName(row.job, row.lane)}`,
+      row.unavailable ? "unavailable" : qualify(row.server, row.model),
+      row.unavailable ? "-" : row.engine === "gateway" ? (row.server ?? DEFAULT_SERVER) : row.engine,
+      row.strict ? "yes" : "",
+      row.chain.map(rung).join(" > "),
+      row.address,
+    ],
+  }))
+  let header = ["CREW", "LIVE MODEL", "VIA", "STRICT", "CHAIN", "CALL"]
+  const widthOf = (bodies) => header.map((name, at) => Math.max(name.length, ...bodies.map((cells) => cells[at].length)))
+  const total = () => widthOf(rows.map(({ cells }) => cells)).reduce((sum, width) => sum + width, 0) + 2 * (header.length - 1)
+  const chains = (keep) => {
+    for (const { row, cells } of rows) cells[4] = row.chain.length > keep ? `${row.chain.slice(0, keep).map(rung).join(" > ")} +${row.chain.length - keep}` : row.chain.map(rung).join(" > ")
+  }
+  const drop = (name) => {
+    const at = header.indexOf(name)
+    header = header.filter((_, i) => i !== at)
+    for (const { cells } of rows) cells.splice(at, 1)
+  }
+  // Narrower, a step at a time: shorter chains, then without the call, then without STRICT.
+  for (const step of [() => chains(2), () => chains(1), () => drop("CALL"), () => drop("STRICT")]) if (columns && total() > columns) step()
+  const widths = widthOf(rows.map(({ cells }) => cells))
+  const line = (cells, first = (text) => text) => cells.map((cell, at) => (at === 0 ? first(cell) : cell) + (at === cells.length - 1 ? "" : " ".repeat(widths[at] - cell.length))).join("  ")
+  out.push(fit(line(header), columns))
+  for (const { row, cells } of rows) {
+    out.push(fit(line(cells, (cell) => `${mark(row.job)}${cell.slice(1)}`), columns))
+    if (row.firstPass) out.push(paint("muted", fit(`  first pass: ${row.firstPass.model}, ${row.firstPass.may} only`, columns, 4)))
+  }
+  if (report.unavailable.length) out.push("", fit(`unavailable now: ${report.unavailable.join(", ")}`, columns, 2))
   return out.join("\n")
 }

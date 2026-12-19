@@ -95,7 +95,7 @@ jobs:
           GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
           grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
           "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
-          grep -q '^@lead ' "$RUNNER_TEMP/doctor.log"
+          grep -q ' @lead$' "$RUNNER_TEMP/doctor.log"
           ls "$HOME/.local/share/ghost-shift/hosts/"
           sh install.sh --uninstall
           test ! -e "$HOME/.local/bin/ghost"

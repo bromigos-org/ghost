@@ -137,7 +137,7 @@ import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { handoffCommand, transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
-import { DEFAULT_SERVER, doctorModels, formatDoctor, modelCost, modelLabel, NOT_CHAT, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, doctorModels, fit, formatDoctor, modelCost, modelLabel, NOT_CHAT, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { hostArgs, serveHost } from "./serve.mjs"
 import { defaultStore, listModels, modelInfo, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
@@ -602,9 +602,9 @@ async function main(argv) {
     const user = withAccounts(withLead(userConfig()), { gateway: Boolean(gatewayUrl()), live: gatewayState?.models ?? null, claude })
     const own = Object.entries(user.servers ?? {}).filter(([, entry]) => entry.account).map(([name, entry]) => [name, { account: true, checked: true, models: entry.models }])
     const servers = named || own.length ? { ...(found ?? {}), ...Object.fromEntries(own) } : null
-    if (!check && !rest.includes("--json")) console.log("Not checked: what each server serves and whether Claude Code is signed in. ghost doctor --models --check asks them.\n")
+    if (!check && !rest.includes("--json")) console.log(`${fit("Not checked: what each server serves and whether Claude Code is signed in. ghost doctor --models --check asks them.", process.stdout.isTTY ? process.stdout.columns : null)}\n`)
     const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
-    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report, { unicode: terminal().unicode }))
+    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report, { unicode: terminal().unicode, paint: painter(terminal()), columns: process.stdout.isTTY ? process.stdout.columns : null }))
     return 0
   }
   if (command === "config") {

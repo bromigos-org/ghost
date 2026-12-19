@@ -24,9 +24,18 @@ test("ghost run shows who works and hands off by crew name, and leaves every oth
   ].join("\n"))
   const lines = out.split("\n")
   assert.match(lines[0], /^◆ Lead · VECTOR · /)
+  assert.ok(!lines.slice(1).some((text) => /Lead · VECTOR/.test(text)), "said once")
   assert.equal(lines[1], "  → ▣ Builder · Max · quick: Add a test script.")
   assert.match(lines[2], /^▣ Builder · Max · quick · /)
   assert.deepEqual(lines.slice(3), ["⚙ read src/a.js", "> someone · x", "⚙ delegate {not json}", "The answer."])
+})
+
+test("the step line in full once, then the mark alone until the job, its model or its plan changes", async () => {
+  const lines = (await view(["> lead · chatgpt-main", "one", "> lead · chatgpt-main", "two", "> lead · local", "> builder · local", "> lead · local"].join("\n"))).split("\n")
+  assert.equal(lines[2], "◆")
+  assert.match(lines[4], /^◆ Lead · VECTOR · local/)
+  assert.match(lines[5], /^▣ Builder · Max · local/)
+  assert.match(lines[6], /^◆ Lead · VECTOR · local/)
 })
 
 test("without Unicode the marks are their ASCII stand-ins, and colour comes only with a terminal for it", async () => {
