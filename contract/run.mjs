@@ -752,7 +752,12 @@ async function controlChecks({ check, project, eventsDir, runtime, api }) {
   )
   const gapless = all.every((e, i) => e.seq === i + 1 && e.id === `${session}/${i + 1}`)
   const tail = await events(session, 5)
-  check("ids are gapless and a reader resuming after a seq gets exactly the rest", gapless && tail.length === all.length - 5 && tail[0]?.seq === 6 && followed.length >= all.length - 1 && followed[0] === 1, `${all.length} events, followed ${followed.length}`)
+  // A follower reads the same log a moment later: it is given a few seconds to catch up, and then must have had
+  // every event, in order, each once.
+  await until("the follower to catch up", () => followed.length >= all.length, { timeout: 10_000, every: 100 }).catch(() => {})
+  const missed = all.map((e) => e.seq).filter((seq) => !followed.includes(seq))
+  const inOrder = followed.every((seq, i) => i === 0 || seq > followed[i - 1])
+  check("ids are gapless and a reader resuming after a seq gets exactly the rest", gapless && tail.length === all.length - 5 && tail[0]?.seq === 6 && missed.length === 0 && inOrder && followed[0] === 1, `${all.length} events, followed ${followed.length}${missed.length ? `, missed ${missed.join(", ")}` : ""}${inOrder ? "" : ", out of order"}`)
   follower.close()
 
   const deny = (await call("session.start", { folder: project, job: "builder", mode: "ask", text: "DENY-PROBE: make deny.txt" })).result?.session
