@@ -45,22 +45,25 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   if (drop && !now.accounts.some((folder) => same(folder, drop))) return error(`ghost: ${drop} is not one of your Claude sign-ins.`), 1
   let accounts = now.accounts.filter((folder) => !(drop && same(folder, drop)))
   if (add && !accounts.some((folder) => same(folder, add))) accounts = [...accounts, add]
-  const status = await claudeStatus({ ...now, accounts }, { env })
-  // Dropping one needs no sign-in to be working; anything else does.
-  if (!status.ready && !(drop && !add)) return error(`ghost: not connected: ${status.why}.`), 1
-  // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
-  const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
-  if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
-  // A plan folder added must not be the sandbox's own (or in it, or above it).
+  // The sandbox's folder and the plan folders never overlap: checked first, before any sign-in is asked about.
   const keptSandbox = sandbox === undefined && before && typeof before === "object" && typeof before.sandbox === "string" ? before.sandbox : null
-  if (keptSandbox && add) {
-    const why = sandboxFolderWhy(keptSandbox, { claude: { ...before, accounts } }, env)
-    if (why && /plan folders/.test(why)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
+  const overlap = (a, b) => {
+    const [x, y] = [accountFolder(a, env), accountFolder(b, env)]
+    return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)
   }
-  // The sandbox's own sign-in: a folder of its own, signed in to, with nothing of yours in it.
+  if (keptSandbox && add && overlap(add, keptSandbox)) return error(`ghost: ${add} not added: it is the sandbox's sign-in folder, or in it or above it.`), 1
   if (sandbox) {
     const why = sandboxFolderWhy(sandbox, { claude: { ...(before && typeof before === "object" ? before : {}), accounts } }, env)
     if (why) return error(`ghost: not set: ${why}.`), 1
+  }
+  const status = await claudeStatus({ ...now, accounts }, { env })
+  // Dropping one, or the sandbox's, needs no sign-in to be working; anything else does.
+  if (!status.ready && !(drop && !add) && !(sandbox === null && !add)) return error(`ghost: not connected: ${status.why}.`), 1
+  // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
+  const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
+  if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
+  // The sandbox's own sign-in: signed in to there.
+  if (sandbox) {
     const checked = await claudeStatus({ ...now, accounts: [sandbox] }, { env, only: true })
     const signedIn = checked.accounts?.find((one) => one.folder && same(one.folder, sandbox))
     if (!signedIn?.ready) return error(`ghost: not set: ${signedIn?.why ?? checked.why}.`), 1

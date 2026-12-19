@@ -108,6 +108,10 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.symlinkSync(path.join(install, "claude"), linkOut)
   fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${linkOut}' "$@"\n`, { mode: 0o755 })
   assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), linkOut])
+  // A name that is not plain (with ".." or ".") is not bound; nor a program in one of your Claude plan folders.
+  fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${path.join(outside, ".", "claude")}' "$@"\n`, { mode: 0o755 })
+  assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at.includes("/./")))
+  assert.throws(() => claudeProgram(path.join(install, "claude"), { home: path.join(dir, "home"), extra: [["your Claude Code sign-ins", [path.join(dir, "lib")]]] }), /keeps out/)
   // Never a folder that is your home, holds it, or holds keys: then the file alone.
   const inHome = path.join(dir, "home", "claude", "bin")
   fs.mkdirSync(inHome, { recursive: true })
@@ -434,4 +438,17 @@ test("the relay: a sign-in folder that changed since it was checked starts nothi
   // session ends. An empty message waits like any other.
   const big = JSON.stringify({ op: "say", content: "x".repeat(1500) })
   assert.match(await raw([start, JSON.stringify({ op: "say", content: "" }), big, big, big, big]), /too many messages waiting for Claude Code|too much waiting/)
+})
+
+test("in the sandbox, Claude Code is asked its version and its sign-in in a Claude box too, with that sign-in alone", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
+  const { claudeStatus } = await import("../../claude/src/index.js")
+  const { checkBox } = await import("../src/claude.js")
+  const pc = computer(t, fakeProgram())
+  // The fake says it is signed out in any folder but the sandbox's own, which is /run/claude-sign-in in the box.
+  fs.writeFileSync(pc.claude.file, fakeProgram({ FAKE_CLAUDE_SIGNED_OUT: "default" }), { mode: 0o755 })
+  const status = await claudeStatus({ command: pc.claude.file, accounts: [pc.at("sign-in")] }, { env: { PATH: process.env.PATH, HOME: pc.at("home") }, box: checkBox({ conf: pc.at("conf"), ghost: ROOT }), only: true })
+  assert.equal(status.ready, true, status.why)
+  assert.equal(status.accounts.length, 1, "the sandbox's sign-in alone, not your usual one")
+  assert.equal(status.accounts[0].path, fs.realpathSync(pc.at("sign-in")))
+  assert.equal(typeof status.chain, "string")
 })

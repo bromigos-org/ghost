@@ -374,6 +374,7 @@ test("the sandbox's Claude sign-in: a folder of its own, signed in, with nothing
   fs.writeFileSync(at(".claude", "inner", ".credentials.json"), "{}")
   fs.writeFileSync(at(".credentials.json"), "{}")
   assert.match(sandboxFolderWhy("~/", config, e), /your home folder or above it/)
+  assert.match(sandboxFolderWhy("~", config, e), /your home folder or above it/)
   assert.match(sandboxFolderWhy("/", config, e), /your home folder or above it/)
   assert.match(sandboxFolderWhy("~/.ssh", config, e), /would let in your SSH keys/)
   assert.match(sandboxFolderWhy("~/.claude/inner", config, e), /your usual Claude Code folder, or in it or above it/)

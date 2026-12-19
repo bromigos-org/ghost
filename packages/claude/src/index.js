@@ -58,7 +58,8 @@ const YOURS = ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings
 // folders, and with nothing of yours in it. Only names are looked at, never what is in the sign-in.
 export function sandboxFolderWhy(folder, config = {}, env = process.env) {
   const own = claudeConfig(config)
-  const at = accountFolder(folder, env)
+  // A bare "~" is your home too.
+  const at = accountFolder(folder === "~" ? "~/" : folder, env)
   const above = (a, b) => a === "/" || a === b || b.startsWith(`${a}/`)
   const overlaps = (a, b) => above(a, b) || above(b, a)
   const home = accountFolder("~/", env).replace(/\/+$/, "") || "/"
@@ -79,6 +80,11 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
   // that the folder is used for more.
   const { signIn, locks, scratch, hidden } = SANDBOX_FOLDER
   const allowed = (name) => name === signIn || locks.includes(name) || scratch.includes(name) || hidden.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)
+  // Each by what it must be: the sign-in's locks and Claude Code's settings file plain files of this folder alone; the
+  // box's hiding places for your files empty plain files (history.jsonl may have what signing in wrote); its other
+  // places folders (projects and Claude Code's runtime folders may have what it wrote as it ran; your settings,
+  // instructions and tools must be empty).
+  const plainAlone = (entry) => entry.isFile() && entry.nlink === 1
   const strange = []
   for (const name of names) {
     let entry
@@ -88,10 +94,18 @@ export function sandboxFolderWhy(folder, config = {}, env = process.env) {
       strange.push(name)
       continue
     }
-    if (!allowed(name) || entry.isSymbolicLink()) strange.push(name)
-    // Your own settings, instructions and tools (YOURS): only as the box leaves them, empty. What Claude Code writes
-    // as it runs, signing in there included (history, sessions, logs), may have something in it.
-    else if (YOURS.includes(name) && name !== "history.jsonl" && name !== "projects" && (entry.isDirectory() ? fs.readdirSync(path.join(at, name)).length > 0 : !(entry.isFile() && entry.size === 0))) strange.push(name)
+    let fine
+    if (name === signIn) fine = true
+    else if (locks.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)) fine = plainAlone(entry)
+    else if (hidden.includes(name)) fine = plainAlone(entry) && (entry.size === 0 || name === "history.jsonl")
+    else if (scratch.includes(name)) {
+      let empty = false
+      try {
+        empty = entry.isDirectory() && fs.readdirSync(path.join(at, name)).length === 0
+      } catch {}
+      fine = entry.isDirectory() && (!YOURS.includes(name) || name === "projects" || empty)
+    } else fine = false
+    if (!fine) strange.push(name)
   }
   if (strange.length) return `${folder} holds things that are not the sandbox's (${strange.sort().join(", ")}); the sandbox takes a folder made for it alone`
   // The sign-in itself: a plain file of this folder alone (no link, no second name elsewhere). Never read.
@@ -198,15 +212,21 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   const none = { ready: false, file, version: null, method: null }
   if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in (/login)` }
   const own = childEnv(env)
-  const versionRun = await run(file, ["--version"], own, timeoutMs)
+  // In the sandbox (box), the program is asked in a Claude box too: its version with no sign-in, each sign-in with
+  // that folder alone (packages/box claude.js checkBox's run).
+  const boxed = box ? box(file) : null
+  let target = file
+  const ask = boxed?.run ? (args, folder) => boxed.run(args, { folder, timeoutMs }) : (args, folder) => run(target, args, accountEnvAt(env, folder), timeoutMs)
+  const versionRun = boxed?.run ? await ask(["--version"], null) : await run(file, ["--version"], own, timeoutMs)
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
-  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000), box: box ? box(file) : null })
+  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000), box: boxed })
   if (!text.ok) return { ...none, version, why: text.why }
   // The program ghost asks and starts is the one that was checked: its real path, and the file as it was then
   // (`identity`, which createClaudeChild compares before each start).
   const checked = text.real
+  target = checked
   const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
   const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
   // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
@@ -215,7 +235,7 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   // Each folder is resolved once: the program is checked, and later started, in that same folder (`path`).
   const signIns = await Promise.all([...(only ? [] : [null]), ...accounts].map(async (folder) => {
     const dir = folder ? accountFolder(folder, env) : null
-    return { ...(await signIn(checked, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
+    return { ...(await signIn((args) => ask(args, dir), folder, folder ? "" : note)), path: dir }
   }))
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
@@ -224,8 +244,8 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
 }
 
 // One sign-in, from `claude auth status` with its environment: { folder, ready, method, why }.
-async function signIn(file, env, folder, timeoutMs, note = "") {
-  const statusRun = await run(file, [...NO_SETTINGS, "auth", "status"], env, timeoutMs)
+async function signIn(ask, folder, note = "") {
+  const statusRun = await ask([...NO_SETTINGS, "auth", "status"])
   const where = folder ? `CLAUDE_CONFIG_DIR=${folder} claude` : "claude"
   let status
   try {
