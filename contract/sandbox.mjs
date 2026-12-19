@@ -266,6 +266,45 @@ if (REFUSES) {
     check(!fs.existsSync(control), "the control socket is gone with it")
     await pc.close()
   }
+  // ---- a plan's refresh: OpenCode refreshes the sign-in by its own code, with only ghost's refresher and nothing of
+  // the person's settings, and writes the new tokens to ghost.db
+  if (!only || only === "refresh") {
+    const { refreshWithOpenCode } = await import("../packages/box/src/plans.js")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-refresh-"))
+    const at = (...parts) => path.join(dir, ...parts)
+    for (const sub of ["config/opencode", "state", "data/ghost-shift", "home"]) fs.mkdirSync(at(sub), { recursive: true })
+    const db = at("data/ghost-shift/ghost.db")
+    const env = { ...process.env, HOME: at("home"), XDG_CONFIG_HOME: at("config"), XDG_STATE_HOME: at("state"), XDG_DATA_HOME: at("data") }
+    // A plugin of the person's own, which must not load.
+    fs.writeFileSync(at("config/opencode/opencode.json"), JSON.stringify({ plugins: [{ package: path.join(HERE, "persons-plugin"), options: { mark: at("persons-plugin") } }] }))
+    execFileSync(host.binary, ["models", "--standalone"], { cwd: dir, env: { ...env, OPENCODE_DB: db, XDG_CONFIG_HOME: at("home"), OPENCODE_DISABLE_AUTOUPDATE: "1" }, stdio: "ignore", timeout: 60_000 })
+    const { DatabaseSync } = await import("node:sqlite")
+    const put = (value) => {
+      const handle = new DatabaseSync(db)
+      handle.prepare("DELETE FROM credential").run()
+      handle.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run("cred_plan", "openai", "Plan", JSON.stringify(value), null, "standin-oauth", 1, Date.now(), Date.now())
+      handle.close()
+    }
+    const stored = () => {
+      const handle = new DatabaseSync(db, { readOnly: true })
+      const row = handle.prepare("SELECT value FROM credential WHERE id = 'cred_plan'").get()
+      handle.close()
+      return JSON.parse(row.value)
+    }
+    const also = (fail) => [{ package: path.join(HERE, "standin-signin"), options: { asked: at("asked"), fail } }]
+    put({ type: "oauth", methodID: "standin-oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() - 1000 })
+    const ok = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", env, also: also(false) })
+    const after = stored()
+    check(ok && after.access === "old-access-fresh" && after.refresh === "old-refresh-rotated" && after.expires > Date.now(), "a plan's sign-in about to expire is refreshed by OpenCode outside, and the new tokens are in ghost.db", JSON.stringify({ ok, access: after.access, refresh: after.refresh }))
+    check(fs.readFileSync(at("asked"), "utf8") === "old-refresh\n" && !fs.existsSync(at("persons-plugin")), "OpenCode refreshed it once, and no plugin of the person's was loaded")
+    check(fs.existsSync(at("state/opencode/locks")), "the refresh took OpenCode's lock where the person's own OpenCode takes it")
+    put({ type: "oauth", methodID: "standin-oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() - 1000 })
+    const failed = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", env, also: also(true) })
+    check(!failed && stored().access === "old-access", "a refresh that fails says so, and leaves the old token in place")
+    check(fs.readdirSync(at("data/ghost-shift")).every((name) => !name.startsWith(".refresh-")), "the refresh's folder is gone afterwards")
+    if (!KEEP) fs.rmSync(dir, { recursive: true, force: true })
+  }
+
   // ---- the outside is killed half way
   if (!only || only === "kill") {
     const mark = `ghost-sandbox-job-${crypto.randomBytes(4).toString("hex")}`

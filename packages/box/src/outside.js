@@ -153,12 +153,22 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     let key = null
     let secrets = []
     if (typeof route.key === "function") {
+      // While the token is fetched (and perhaps refreshed), the box may hang up: then nothing goes out.
       request.pause()
+      let gone = false
+      const hangUp = () => (gone = true)
+      response.once("close", hangUp)
+      request.once("error", hangUp)
       try {
         ;({ token: key, secrets } = await route.key())
       } catch (error) {
-        return refuse(response, 503, `${server}: ${String(error?.message ?? "no token").slice(0, 200)}`)
+        // What went wrong is said outside; the box gets a fixed message, which carries nothing of the sign-in.
+        console.error(`ghost: ${server}: ${String(error?.message ?? "no token").slice(0, 300)}`)
+        return gone ? undefined : refuse(response, 503, `${server}: the plan's sign-in can't be used now (expired, changed, or its refresh failed); ghost says why where it runs`)
       }
+      response.off("close", hangUp)
+      request.off("error", hangUp)
+      if (gone || response.destroyed || request.destroyed) return
     } else key = route.key && route.key !== "none" ? route.key : null
     secrets = [...new Set([key, ...secrets].filter(Boolean))]
     if (key) {
@@ -172,7 +182,7 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
       const encoding = String(answer.headers["content-encoding"] ?? "identity").toLowerCase()
       if (encoding !== "identity") {
         answer.destroy()
-        return refuse(response, 502, `${server} answered in an encoding ghost does not pass on (${encoding.slice(0, 20)})`)
+        return refuse(response, 502, `${server} answered in an encoding ghost does not pass on`)
       }
       if (answer.statusCode >= 300 && answer.statusCode < 400) {
         answer.destroy()
@@ -186,6 +196,8 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     })
     // The message of a failed connection names the address, not the key.
     onward.on("error", (error) => refuse(response, 502, `${server} could not be reached (${error.code ?? "connection failed"})`))
+    // A service that goes quiet for ten minutes is given up on, so no request waits outside for ever.
+    onward.setTimeout(10 * 60_000, () => onward.destroy(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })))
     response.on("close", () => onward.destroy())
     request.on("error", () => onward.destroy())
     request.pipe(onward)

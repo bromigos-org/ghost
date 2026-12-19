@@ -635,29 +635,64 @@ test("the sender: no query rule from an object's prototype, and no answer in an 
 test("a Copilot sign-in's requests go only to Copilot's own hosts, or the Enterprise one it was made for, over https", async () => {
   const { copilotEndpoint } = await import("../src/plans.js")
   assert.deepEqual(copilotEndpoint({}), { url: "https://api.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://api.individual.githubcopilot.com" }), { url: "https://api.individual.githubcopilot.com" })
   assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://API.business.githubcopilot.com./" }), { url: "https://api.business.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://api.githubcopilot.com:443" }), { url: "https://api.githubcopilot.com" })
   assert.deepEqual(copilotEndpoint({ enterpriseUrl: "https://company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
-  assert.deepEqual(copilotEndpoint({ enterpriseUrl: "company.ghe.com", apiEndpoint: "https://copilot-api.company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
-  for (const metadata of [{ apiEndpoint: "https://api.github.com" }, { apiEndpoint: "http://api.githubcopilot.com" }, { apiEndpoint: "https://evil.example" }, { apiEndpoint: "https://api.githubcopilot.com.evil.example" }, { apiEndpoint: ["https://u:p", "api.githubcopilot.com"].join(String.fromCharCode(64)) }, { apiEndpoint: "https://api.githubcopilot.com:8443" }, { enterpriseUrl: "company.ghe.com", apiEndpoint: "https://copilot-api.other.ghe.com" }, { apiEndpoint: "not a url" }])
+  assert.deepEqual(copilotEndpoint({ enterpriseUrl: "Company.GHE.com", apiEndpoint: "https://copilot-api.company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
+  const userinfo = ["https://u:p", "api.githubcopilot.com"].join(String.fromCharCode(64))
+  for (const metadata of [{ apiEndpoint: "https://api.github.com" }, { apiEndpoint: "http://api.githubcopilot.com" }, { apiEndpoint: "https://evil.example" }, { apiEndpoint: "https://api.githubcopilot.com.evil.example" }, { apiEndpoint: userinfo }, { apiEndpoint: "https://api.githubcopilot.com:8443" }, { apiEndpoint: "https://api.githubcopilot.com/v1/files" }, { apiEndpoint: "https://api.githubcopilot.com/?x=1" }, { apiEndpoint: "https://api.githubcopilot.com/#x" }, { enterpriseUrl: "company.ghe.com", apiEndpoint: "https://copilot-api.other.ghe.com" }, { enterpriseUrl: "company.ghe.com/path" }, { enterpriseUrl: "http://company.ghe.com" }, { enterpriseUrl: "" }, { apiEndpoint: "" }, { apiEndpoint: "not a url" }, { apiEndpoint: 7 }])
     assert.ok(copilotEndpoint(metadata).why, JSON.stringify(metadata))
 })
 
-test("a plan's token: read fresh, refreshed outside once when it is about to expire, never an old one when that fails", async () => {
+test("a plan's token: its own sign-in only, refreshed by OpenCode once when about to expire, never an old one", async () => {
   const { planToken } = await import("../src/plans.js")
   let clock = 1_000_000
-  let stored = { type: "oauth", access: "old-access-token", refresh: "the-refresh-token", expires: clock + 60_000 }
+  const chatgpt = (more) => ({ type: "oauth", methodID: "chatgpt-token-sharing", access: "old-access-token", refresh: "the-refresh-token", expires: clock + 60_000, ...more })
+  let row = { id: "c1", active: true, value: chatgpt() }
   const refreshes = []
-  const get = planToken({ db: "x", id: "openai", binary: "b", now: () => clock, read: async () => stored, refresh: async ({ provider }) => (refreshes.push(provider), (stored = { ...stored, access: "new-access-token", expires: clock + 3_600_000 }), true) })
+  const get = planToken({ db: "x", plan: "openai", credential: "c1", binary: "b", now: () => clock, read: async (db, id) => (id === row.id ? row : null), refresh: async ({ integration }) => (refreshes.push(integration), (row = { ...row, value: chatgpt({ access: "new-access-token", expires: clock + 3_600_000 }) }), true) })
   const [a, b] = await Promise.all([get(), get()])
   assert.deepEqual([a.token, b.token, refreshes], ["new-access-token", "new-access-token", ["openai"]], "one refresh for two requests that waited on it")
   assert.deepEqual(a.secrets, ["new-access-token", "the-refresh-token"])
-  stored = { ...stored, expires: clock + 10_000 }
-  const failing = planToken({ db: "x", id: "openai", binary: "b", now: () => clock, read: async () => stored, refresh: async () => false })
+  // Another sign-in became the active one: the session's is not used, nor the new one.
+  row = { ...row, active: false }
+  await assert.rejects(get(), /changed since the session started/)
+  row = { id: "c2", active: true, value: chatgpt({ access: "other-account", expires: clock + 3_600_000 }) }
+  await assert.rejects(get(), /changed since the session started/)
+  // A refresh that fails, or says it worked but left the token old: no token, and not tried again within the minute.
+  row = { id: "c1", active: true, value: chatgpt({ expires: clock + 10_000 }) }
+  let tries = 0
+  const failing = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => (tries++, false) })
   await assert.rejects(failing(), /could not be refreshed/)
-  await assert.rejects(failing(), /could not be refreshed/, "and not tried again within the minute, nor an old token given")
-  const lasting = planToken({ db: "x", id: "github-copilot", use: (value) => value.refresh, now: () => clock, read: async () => ({ type: "oauth", access: "a-copilot-access", refresh: "gho_githubtoken", expires: 0 }), refresh: async () => assert.fail("a token with no expiry is never refreshed") })
-  assert.equal((await lasting()).token, "gho_githubtoken")
-  await assert.rejects(planToken({ db: "x", id: "openai", read: async () => null, refresh: async () => true })(), /could not be refreshed/)
+  await assert.rejects(failing(), /could not be refreshed/)
+  assert.equal(tries, 1)
+  const lying = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => true })
+  await assert.rejects(lying(), /could not be refreshed/)
+  const throwing = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => { throw new Error("boom") } })
+  await assert.rejects(throwing(), /could not be refreshed/)
+  // A ChatGPT sign-in has to expire; a sign-in of another kind is not a plan.
+  for (const value of [chatgpt({ expires: 0 }), chatgpt({ methodID: "api" }), chatgpt({ access: "" }), { type: "key", key: "k" }]) await assert.rejects(planToken({ db: "x", plan: "openai", credential: "c1", read: async () => ({ id: "c1", active: true, value }), refresh: async () => assert.fail("not refreshed") })(), /changed since/)
+  // Copilot: the GitHub token, no expiry, never refreshed; bound to the endpoint the session started with.
+  let copilot = { id: "g1", active: true, value: { type: "oauth", methodID: "device", access: "gho_githubtoken", refresh: "gho_githubtoken", expires: 0, metadata: { apiEndpoint: "https://api.individual.githubcopilot.com" } } }
+  const lasting = planToken({ db: "x", plan: "github-copilot", credential: "g1", endpoint: "https://api.individual.githubcopilot.com", read: async () => copilot, refresh: async () => assert.fail("a token with no expiry is never refreshed") })
+  assert.deepEqual(await lasting(), { token: "gho_githubtoken", secrets: ["gho_githubtoken"] })
+  copilot = { ...copilot, value: { ...copilot.value, metadata: { apiEndpoint: "https://api.business.githubcopilot.com" } } }
+  await assert.rejects(lasting(), /endpoint changed/)
+  // Short values are taken out too.
+  const short = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => ({ id: "c1", active: true, value: chatgpt({ access: "abc", refresh: "r", expires: clock + 3_600_000 }) }) })
+  assert.deepEqual((await short()).secrets, ["abc", "r"])
+})
+
+test("the refresh: OpenCode gets nothing of the person's but its database, state and cache folders, and only ghost's refresher", async () => {
+  const { refreshEnv } = await import("../src/plans.js")
+  const env = refreshEnv({ db: "/home/runner/.local/share/ghost-shift/ghost.db", done: "/f/done", integration: "openai", folder: "/f", env: { HOME: "/home/runner", PATH: "/usr/bin", HTTPS_PROXY: "http://proxy:3128", OPENCODE_CONFIG_CONTENT: '{"plugins":["evil"]}', OPENCODE_CONFIG_DIR: "/x", NODE_OPTIONS: "--require /x.js", LD_PRELOAD: "/x.so", GHOST_GATEWAY_KEY: "k", XDG_CONFIG_HOME: "/home/runner/.config", OPENAI_API_KEY: "sk" } })
+  assert.deepEqual(Object.keys(env).sort(), ["HOME", "HTTPS_PROXY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DB", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_PROJECT_CONFIG", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"])
+  assert.deepEqual([env.HOME, env.XDG_CONFIG_HOME, env.OPENCODE_CONFIG, env.XDG_STATE_HOME, env.XDG_DATA_HOME], ["/f", "/f", "/f/opencode.json", "/home/runner/.local/state", "/home/runner/.local/share"])
+  const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT)
+  assert.equal(config.plugins.length, 1)
+  assert.match(config.plugins[0].package, /packages\/box\/src\/refresher$/)
+  assert.deepEqual(config.plugins[0].options, { integration: "openai", done: "/f/done" })
 })
 
 test("the sender: a plan's token on each request, its fixed headers, only the box's headers that fit, and every token taken out", async (t) => {
@@ -691,6 +726,33 @@ test("the sender: a plan's token on each request, its fixed headers, only the bo
   const before = seen.length
   const refused = await ask(file, { method: "POST", path: "/m/acct-openai/responses" }, "{}")
   assert.equal(refused.status, 503)
-  assert.match(refused.text, /expired/)
+  assert.match(refused.text, /can't be used now/)
+  assert.ok(!refused.text.includes("expired\"") && !/the plan's sign-in has expired/.test(refused.text), "the box gets a fixed message")
   assert.equal(seen.length, before, "nothing went out without a fresh token")
+})
+
+test("the sender: a request whose box hangs up while the plan's token is fetched never goes out", async (t) => {
+  const seen = []
+  const upstream = http.createServer((request, response) => response.end("{}"))
+  upstream.on("connection", () => seen.push("connection"))
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  t.after(() => upstream.close())
+  const url = `http://127.0.0.1:${upstream.address().port}`
+  const file = path.join(temp(t), "s")
+  let release
+  const waiting = new Promise((resolve) => (release = resolve))
+  let asked
+  const askedFor = new Promise((resolve) => (asked = resolve))
+  const routes = { "acct-openai": { url, kind: "chatgpt", key: async () => (asked(), await waiting, { token: "an-access-token", secrets: ["an-access-token"] }) } }
+  const outside = await startOutside({ file, routes })
+  t.after(() => outside.close())
+  const request = http.request({ socketPath: file, method: "POST", path: "/m/acct-openai/responses" })
+  request.on("error", () => {})
+  request.write("{")
+  await askedFor
+  request.destroy()
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(seen, [], "nothing went out for a box that had hung up")
 })

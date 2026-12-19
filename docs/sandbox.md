@@ -57,12 +57,15 @@ generateContent and interactions, OpenRouter's chat, and listing models. Its oth
 billing) can't be reached from the box.
 
 **Plans** (a ChatGPT sign-in, GitHub Copilot) work too, and their tokens stay outside in the same way. The part outside
-reads the plan's token from ghost's database for each request. When the token is about to expire, ghost runs the
-same OpenCode you use, outside the sandbox, from an empty folder and with no settings or plugins, and OpenCode
-refreshes the token as it always does. ghost never refreshes a token itself, and if the refresh fails, the request
-gets no token at all. A Copilot sign-in's token is your GitHub sign-in, so it goes only to Copilot's own hosts
-(`api.githubcopilot.com` and its business and enterprise hosts), or to the GitHub Enterprise host the sign-in was made
-for, and never to GitHub's own API. Every value of the sign-in is taken out of what comes back.
+reads the plan's token from ghost's database for each request, and only from the sign-in that was active when the
+session started: if you switch accounts, the session's plan requests stop until you start it again. When the token is
+about to expire, ghost runs the same OpenCode you use, outside the sandbox, from an empty folder, with none of your
+settings or plugins (only ghost's small refresher, which asks OpenCode for the sign-in), and OpenCode refreshes the
+token as it always does, under its own lock. ghost never refreshes a token itself, tries at most once a minute, and if
+the refresh fails, the request gets no token at all. A ChatGPT sign-in's token is for OpenAI's API
+(`api.openai.com`). A Copilot sign-in's token is your GitHub sign-in, so it goes only to Copilot's own hosts
+(`api.githubcopilot.com` and its individual, business and enterprise hosts), or to the GitHub Enterprise host the
+sign-in was made for, and never to GitHub's own API. Every value of the sign-in is taken out of what comes back.
 
 Claude Code doesn't work in the sandbox yet: ghost says so and leaves it out.
 

@@ -174,7 +174,7 @@ import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../package
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
 import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
-import { activeSignIn, copilotEndpoint, planToken } from "../packages/box/src/plans.js"
+import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
@@ -989,21 +989,21 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   const planRoutes = {}
   const left = []
   for (const id of Object.keys(user.accounts ?? {}).filter((id) => !keys[id])) {
-    const signIn = id === "openai" || id === "github-copilot" ? await activeSignIn(db, id) : null
-    if (signIn?.type !== "oauth") {
+    const signed = Object.hasOwn(PLANS, id) ? await activeSignIn(db, id) : null
+    if (!signed || !isPlan(id, signed.value)) {
       left.push(id)
       continue
     }
     const moved = process.env.GHOST_TEST === "1" ? process.env[`GHOST_SANDBOX_ACCOUNT_URL_${id.toUpperCase().replace(/-/g, "_")}`] : null
     const test = moved && /^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(moved) ? moved.replace(/\/+$/, "") : null
-    if (id === "openai") planRoutes["acct-openai"] = { url: test ?? "https://api.openai.com/v1", kind: "chatgpt", key: planToken({ db, id, binary: host.binary }) }
+    if (id === "openai") planRoutes["acct-openai"] = { url: test ?? "https://api.openai.com/v1", kind: "chatgpt", key: planToken({ db, plan: id, credential: signed.id, binary: host.binary }) }
     else {
-      const endpoint = copilotEndpoint(signIn.metadata ?? {})
+      const endpoint = copilotEndpoint(signed.value.metadata ?? {})
       if (endpoint.why) {
         console.error(`ghost: Copilot is left out of the sandbox: ${endpoint.why}`)
         continue
       }
-      planRoutes["acct-github-copilot"] = { url: test ?? endpoint.url, kind: "copilot", key: planToken({ db, id, use: (value) => value.refresh, binary: host.binary }) }
+      planRoutes["acct-github-copilot"] = { url: test ?? endpoint.url, kind: "copilot", key: planToken({ db, plan: id, credential: signed.id, endpoint: endpoint.url, binary: host.binary }) }
     }
   }
   if (left.length && problem) console.error(`ghost: accounts left out of the sandbox (${left.join(", ")}): ${problem}`)
