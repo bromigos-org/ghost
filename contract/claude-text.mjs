@@ -111,6 +111,20 @@ fs.writeFileSync(dropper, `#!/bin/sh\nunset CLAUDE_CODE_DISABLE_ATTACHMENTS\nexe
 const dropped = await claudeStatus({ command: dropper }, { env: { PATH: process.env.PATH, HOME: at("home") } })
 check(!dropped.ready && /opens what a message names/.test(dropped.why ?? ""), "and ghost won't use one that drops the switch: it is not ready", dropped.why ?? "")
 
+// In the Claude box of ghost --sandbox (packages/box claude.js), the same check, where bubblewrap can make one.
+const { checkBox } = await import("../packages/box/src/claude.js")
+const { whyNot, writeConf } = await import("../packages/box/src/index.js")
+const conf = at("conf")
+fs.mkdirSync(conf)
+writeConf(conf)
+if (!whyNot({ conf })) {
+  const box = checkBox({ conf, ghost: path.resolve(path.dirname(new URL(import.meta.url).pathname), "..") })
+  const boxed = await textOnly(program, "under-test", { env, box: box(program) })
+  check(boxed.ok, "in the Claude box of ghost --sandbox, ghost's check passes this claude", boxed.why ?? "")
+  const boxedDropped = await textOnly(dropper, "under-test", { env, box: box(dropper) })
+  check(!boxedDropped.ok && boxedDropped.opened, "and refuses there one that drops the switch", boxedDropped.why ?? "")
+} else console.log("      (no bubblewrap box here: the Claude box's check is not tried)")
+
 // As ghost runs it.
 async function asGhost(content) {
   const events = []

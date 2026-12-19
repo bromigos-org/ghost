@@ -240,7 +240,7 @@ test("a message to Claude Code: text and pictures only, and a leading / reaches 
 test("every message to Claude Code goes through the one gate, and the program is told to open nothing a message names", () => {
   const source = fs.readFileSync(new URL("../src/child.js", import.meta.url), "utf8")
   assert.equal((source.match(/stdin\.write\(/g) ?? []).length, 1, "one place writes to Claude Code's input")
-  assert.match(source, /say: \(content\) => child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
+  assert.match(source, /say: \(content\) => drained\(child\.stdin, child\.stdin\.write\(`\$\{JSON\.stringify\(\{ type: "user", message: \{ role: "user", content: userContent\(content\) \}/)
   assert.match(source, /CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"/)
   assert.match(source, /env: \{ \.\.\.env, \.\.\.CHILD_ENV \}/, "and nothing the caller passes can turn that off")
   // The other writer is textOnly's check (index.js), which talks to a program of its own, with its own made-up text.
@@ -295,4 +295,40 @@ test("Claude Code is used only when it keeps a message to text: checked once per
   const timed = await textOnly(slow, "2.1.350", { env: env(), timeoutMs: 300 })
   assert.deepEqual([timed.ok, timed.opened], [false, false])
   assert.match(timed.why, /did not end in time|did not reach/)
+})
+
+test("the MCP side under load: requests the program sends while ghost's replies can't go out wait their turn, and all are answered in order", async (t) => {
+  const { createClaudeChild, programIdentity } = await import("../src/child.js")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-mcp-load-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  // A program that asks for the tool list 40 times at once, reads nothing for a while, then reads every answer.
+  const program = path.join(dir, "flood")
+  fs.writeFileSync(program, `#!${process.execPath}
+const fs = require("node:fs"), net = require("node:net")
+const flag = (name) => process.argv[process.argv.indexOf(name) + 1]
+const config = JSON.parse(fs.readFileSync(flag("--mcp-config"), "utf8")).mcpServers.ghost
+const socket = net.connect(config.args[1])
+socket.pause()
+socket.on("connect", () => {
+  for (let i = 0; i < 40; i++) socket.write(JSON.stringify({ jsonrpc: "2.0", id: i, method: "tools/list" }) + "\\n")
+  setTimeout(() => {
+    let text = "", ids = []
+    socket.setEncoding("utf8")
+    socket.on("data", (chunk) => {
+      text += chunk
+      let at
+      while ((at = text.indexOf("\\n")) >= 0) { ids.push(JSON.parse(text.slice(0, at)).id); text = text.slice(at + 1) }
+      if (ids.length === 40) { process.stdout.write(JSON.stringify({ type: "result", subtype: "success", result: ids.join(",") }) + "\\n"); process.exit(0) }
+    })
+    socket.resume()
+  }, 500)
+})
+`, { mode: 0o755 })
+  const tools = Array.from({ length: 50 }, (_, i) => ({ name: `tool${i}`, description: "d".repeat(19_000), inputSchema: { type: "object" } }))
+  const seen = []
+  const child = await createClaudeChild({ file: program, identity: programIdentity(program), model: "haiku-4.5", system: "s", tools, env: { PATH: process.env.PATH }, on: (event) => seen.push(event) })
+  for (let i = 0; i < 300 && !seen.some((event) => event.type === "message"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+  child.stop()
+  const result = seen.find((event) => event.type === "message")?.message
+  assert.equal(result?.result, Array.from({ length: 40 }, (_, i) => i).join(","))
 })

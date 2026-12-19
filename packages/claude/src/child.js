@@ -60,6 +60,9 @@ export const CHILD_ENV = {
 // that needs it taken out: it is the start of a message ghost sends).
 const ZWSP = "\u200b"
 export const asText = (text) => text.replace(/^(\s*)\//, `$1${ZWSP}/`)
+// A picture as the Messages API takes one: a kind it reads, in base64, at most 20 MB of it.
+export const PICTURE_KINDS = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+export const picture = (kind, data) => PICTURE_KINDS.has(kind) && typeof data === "string" && data.length <= 28_000_000 && data.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(data)
 export function userContent(content) {
   if (typeof content === "string") return asText(content)
   if (!Array.isArray(content)) throw new Error("a message to Claude Code is text or a list of blocks")
@@ -67,7 +70,7 @@ export function userContent(content) {
   const first = content.findIndex((block) => block?.type === "text" && typeof block.text === "string" && block.text.trim())
   return content.map((block, index) => {
     if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: index === first ? asText(block.text) : block.text }
-    if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string" && typeof block.source.media_type === "string") return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
+    if (block?.type === "image" && block.source?.type === "base64" && picture(block.source.media_type, block.source.data)) return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
     throw new Error(`a message to Claude Code carries text and pictures only, not ${String(block?.type ?? typeof block).slice(0, 40)}`)
   })
 }
@@ -110,16 +113,31 @@ const mcpTool = (tool) => ({
   _meta: { "anthropic/maxResultSizeChars": 500_000, "anthropic/alwaysLoad": true },
 })
 
+// Resolves at once when a write went through, else when the stream takes more or ends.
+const drained = (stream, wrote) => (wrote !== false || !stream ? Promise.resolve() : new Promise((resolve) => {
+  const done = () => (stream.off("drain", done), stream.off("close", done), stream.off("error", done), resolve())
+  stream.on("drain", done)
+  stream.on("close", done)
+  stream.on("error", done)
+}))
+
+// A line longer than this is dropped, whole: nothing Claude Code or the bridge says needs more.
+const MOST_LINE = 64 << 20
 function lines(stream, onLine) {
   let rest = ""
+  let dropping = false
   stream.setEncoding("utf8")
   stream.on("data", (chunk) => {
     const parts = (rest + chunk).split("\n")
     rest = parts.pop()
-    for (const part of parts) if (part.trim()) onLine(part)
+    for (const part of parts) {
+      if (!dropping && part.length <= MOST_LINE && part.trim()) onLine(part)
+      dropping = false
+    }
+    if (rest.length > MOST_LINE) (rest = ""), (dropping = true)
   })
   stream.on("end", () => {
-    if (rest.trim()) onLine(rest)
+    if (!dropping && rest.trim()) onLine(rest)
     rest = ""
   })
 }
@@ -166,7 +184,10 @@ export function programIdentity(file) {
 
 // identity: the program as claudeStatus checked it (programIdentity), required: a program that was not checked, or
 // is no longer that file (updated, replaced, relinked), is not started.
-export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on }) {
+// box: for `ghost --sandbox`, the box the program runs in (packages/box claude.js claudeBox): paths() says where this
+// child's folder (its MCP socket and settings), node and the bridge are inside it, and command({ file, args, env, dir })
+// gives what to start instead of the program itself.
+export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on, box = null }) {
   const model = claudeModel(asked)
   if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
   if (typeof identity !== "string") throw Object.assign(new Error("ghost starts only a Claude Code it has checked (ghost doctor --models checks it)"), { code: "program_unchecked" })
@@ -182,7 +203,27 @@ export async function createClaudeChild({ file, identity = null, node = process.
   let pipe = null // the bridge's connection
   let closed = false
 
-  const reply = (message) => pipe?.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+  // A write the bridge can't take yet stops its requests being handled, and read, until it can: requests already read
+  // wait their turn (backpressure on the MCP side too). Two reasons to hold the bridge, each let go on its own:
+  // `full` (it can't take our replies) and `held` (whoever reads what the program says can't take more).
+  const holds = { full: false, held: false }
+  const waitingRequests = []
+  const settle = () => {
+    if (!pipe) return
+    while (!holds.full && !holds.held && waitingRequests.length) rpc(waitingRequests.shift())
+    if (holds.full || holds.held) pipe.pause()
+    else pipe.resume()
+  }
+  const reply = (message) => {
+    if (!pipe) return true
+    const wrote = pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+    if (wrote === false && !holds.full) {
+      holds.full = true
+      pipe.pause()
+      pipe.once("drain", () => ((holds.full = false), settle()))
+    }
+    return wrote
+  }
   function rpc(message) {
     const { id, method, params } = message ?? {}
     if (method === "initialize") return reply({ id, result: { protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: SERVER, version: "1" } } })
@@ -194,7 +235,11 @@ export async function createClaudeChild({ file, identity = null, node = process.
   const server = net.createServer((socket) => {
     pipe = socket
     socket.on("error", () => {})
-    lines(socket, (line) => rpc(parse(line)))
+    lines(socket, (line) => {
+      waitingRequests.push(parse(line))
+      if (waitingRequests.length > 256) return socket.destroy()
+      settle()
+    })
   })
   const cleanup = () => {
     server.close()
@@ -203,14 +248,25 @@ export async function createClaudeChild({ file, identity = null, node = process.
     inUse.delete(dir)
     if (!inUse.size) process.off("exit", removeAll)
   }
-  await new Promise((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(at("s"), resolve)
-  })
-
-  const mcpFile = write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: node, args: [BRIDGE, at("s")], alwaysLoad: true } } }))
-  const systemFile = write("system.md", systemText(system, tools))
-  const child = spawn(file, claudeArgs({ model, mcpFile, systemFile }), { cwd: cwd ?? undefined, env: { ...env, ...CHILD_ENV }, stdio: ["pipe", "pipe", "pipe"] })
+  let child
+  // Anything that fails before the program runs takes this child's folder and listener with it.
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(at("s"), resolve)
+    })
+    const inBox = box ? box.paths({ dir, node, bridge: BRIDGE }) : null
+    const there = inBox ?? { dir, node, bridge: BRIDGE }
+    const thereAt = (name) => path.join(there.dir, name)
+    write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: there.node, args: [there.bridge, thereAt("s")], alwaysLoad: true } } }))
+    write("system.md", systemText(system, tools))
+    const args = claudeArgs({ model, mcpFile: thereAt("mcp.json"), systemFile: thereAt("system.md") })
+    const run = box ? box.command({ file, args, env: { ...env, ...CHILD_ENV }, dir }) : { command: file, args, env: { ...env, ...CHILD_ENV }, cwd: cwd ?? undefined }
+    child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ["pipe", "pipe", "pipe"] })
+  } catch (error) {
+    cleanup()
+    throw error
+  }
   let stderr = ""
   const ended = (code, signal, message = "") => {
     if (closed) return
@@ -232,12 +288,16 @@ export async function createClaudeChild({ file, identity = null, node = process.
     pid: child.pid,
     alive: () => !closed,
     // content: the Messages API's user content blocks.
-    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`),
-    answer: (id, content, isError = false) => reply({ id, result: { content, ...(isError ? { isError: true } : {}) } }),
+    // Each resolves when what it wrote has gone, or waits until the program takes more (backpressure).
+    say: (content) => drained(child.stdin, child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`)),
+    answer: (id, content, isError = false) => drained(pipe, reply({ id, result: { content, ...(isError ? { isError: true } : {}) } })),
+    // What the program says, held while its reader cannot take more.
+    pause: () => (child.stdout.pause(), (holds.held = true), settle()),
+    resume: () => (child.stdout.resume(), (holds.held = false), settle()),
     offer(next) {
-      if (JSON.stringify(next) === JSON.stringify(offered)) return
+      if (JSON.stringify(next) === JSON.stringify(offered)) return Promise.resolve()
       offered = next
-      reply({ method: "notifications/tools/list_changed" })
+      return drained(pipe, reply({ method: "notifications/tools/list_changed" }))
     },
     stop() {
       if (closed) return

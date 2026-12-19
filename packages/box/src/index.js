@@ -22,7 +22,7 @@ import { bringBack, CHECKOUT, COLLECT, disarm, makeTree, repositoryOf, takeBundl
 
 export { clean } from "./work.js"
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const PORT = 7070
+export const PORT = 7070
 // How long the boxes that make the copy and collect the work may take: a job's git filter could run for ever.
 const HELPER_MS = 10 * 60_000
 // Of the box's home, only the session store stays from one session to the next (ghost -c), as plain files.
@@ -59,7 +59,7 @@ export function copyPlain(from, to, { limit = STORE_LIMIT, within = null } = {})
     if (handle !== null) fs.closeSync(handle)
   }
 }
-const BOX = { home: "/home/ghost", ghost: "/opt/ghost", node: "/opt/node", host: "/opt/opencode", conf: "/run/ghost", way: "/run/ghost-out/s" }
+export const BOX = { home: "/home/ghost", ghost: "/opt/ghost", node: "/opt/node", host: "/opt/opencode", conf: "/run/ghost", way: "/run/ghost-out/s" }
 
 // `--read <folder>`: a folder let into the box read-only, at its own path. Never one that holds keys or sign-ins
 // (ghost's own folders, your settings, SSH, GnuPG, the keyring, your runtime folder) or a folder above one, nor your
@@ -142,7 +142,7 @@ const exists = (file) => fs.existsSync(file)
 const quote = (word) => `'${String(word).replace(/'/g, "'\\''")}'`
 // What every box has: its own user, processes, hostname, /tmp, /dev and /proc, no network, the system's programs to
 // read, and of /etc only what a program needs to find a library, a certificate and its own user.
-function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} }) {
+export function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} }) {
   const system = ["/usr", ...["/bin", "/sbin", "/lib", "/lib32", "/lib64"].filter((dir) => exists(dir))]
   const etc = ["ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "java", "java-openjdk"].map((name) => `/etc/${name}`).filter(exists)
   return [
