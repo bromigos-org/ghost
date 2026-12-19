@@ -47,6 +47,30 @@ const CHILD_ENV = {
   DISABLE_AUTOUPDATER: "1",
   // Memory and instructions are the host's.
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+  // No attachments: a user message that names a file or folder with "@" is sent as it is, and Claude Code reads
+  // nothing for it (plainMentions below is the fallback, for a version where this has no effect).
+  CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+}
+
+// Claude Code reads the file or folder a user message names with "@" (`@~/notes.md`) and adds it to the message
+// itself, past every permission rule of the host's, and takes a message that starts with "/" for a command. Text
+// ghost sends comes from the session (and from files its tools read), so in each user message every "@" before a
+// character gets a zero-width space after it, wherever it stands, and a "/" at the start gets one before it: the
+// model reads the same words, and Claude Code opens and runs nothing. What comes back (its text, its tool calls) has
+// those spaces taken out again (plainBack), so code the model writes keeps its "@".
+const ZWSP = "\u200b"
+export const plainMention = (text) => text.replace(/@(?=[^\s\u200b])/g, `@${ZWSP}`).replace(/^(\s*)\//, `$1${ZWSP}/`)
+export const plainBack = (text) => text.replace(/@\u200b/g, "@").replace(/^(\s*)\u200b\//, "$1/")
+export function plainBackDeep(value) {
+  if (typeof value === "string") return plainBack(value)
+  if (Array.isArray(value)) return value.map(plainBackDeep)
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plainBackDeep(item)]))
+  return value
+}
+export function plainMentions(content) {
+  if (typeof content === "string") return plainMention(content)
+  if (!Array.isArray(content)) return content
+  return content.map((block) => (block?.type === "text" && typeof block.text === "string" ? { ...block, text: plainMention(block.text) } : block))
 }
 
 export function claudeArgs({ model, mcpFile, systemFile }) {
@@ -149,7 +173,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
     const { id, method, params } = message ?? {}
     if (method === "initialize") return reply({ id, result: { protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: true } }, serverInfo: { name: SERVER, version: "1" } } })
     if (method === "tools/list") return reply({ id, result: { tools: offered.map(mcpTool) } })
-    if (method === "tools/call") return on({ type: "call", id, name: params?.name, input: params?.arguments ?? {}, toolUse: params?._meta?.["claudecode/toolUseId"] ?? null })
+    if (method === "tools/call") return on({ type: "call", id, name: params?.name, input: plainBackDeep(params?.arguments ?? {}), toolUse: params?._meta?.["claudecode/toolUseId"] ?? null })
     if (method === "ping") return reply({ id, result: {} })
     if (id !== undefined && method) reply({ id, error: { code: -32601, message: `no method ${method}` } })
   }
@@ -182,7 +206,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
   }
   child.stdin.on("error", () => {})
   lines(child.stdout, (line) => {
-    const message = parse(line)
+    const message = plainBackDeep(parse(line))
     if (message) on({ type: "message", message })
   })
   child.stderr.setEncoding("utf8")
@@ -194,7 +218,7 @@ export async function createClaudeChild({ file, node = process.execPath, model: 
     pid: child.pid,
     alive: () => !closed,
     // content: the Messages API's user content blocks.
-    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}\n`),
+    say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: plainMentions(content) }, parent_tool_use_id: null, session_id: "" })}\n`),
     answer: (id, content, isError = false) => reply({ id, result: { content, ...(isError ? { isError: true } : {}) } }),
     offer(next) {
       if (JSON.stringify(next) === JSON.stringify(offered)) return
