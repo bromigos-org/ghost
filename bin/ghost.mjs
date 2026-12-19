@@ -341,7 +341,7 @@ const enginesOf = (claude) => new Set(claude?.ready ? ["claude-code"] : [])
 // The sign-ins the CC: rungs take turns on: only those signed in now, your usual one (null) first.
 const claudeOptions = (claude) =>
   claude?.ready
-    ? { engines: ["claude-code"], claude: { file: claude.file, node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.folder) } : {}) } }
+    ? { engines: ["claude-code"], claude: { file: claude.file, node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.path) } : {}) } }
     : {}
 
 // The instruction files and skill folders ghost adds (packages/context): OpenCode's `instructions` and

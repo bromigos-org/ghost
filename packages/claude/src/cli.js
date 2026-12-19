@@ -38,7 +38,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   // Dropping one needs no sign-in to be working; anything else does.
   if (!status.ready && !(drop && !add)) return error(`ghost: not connected: ${status.why}.`), 1
   // A folder being added must be signed in itself; the ones already there are kept even when one is signed out now.
-  const added = add ? status.accounts?.find((one) => one.folder === add) : null
+  const added = add ? status.accounts?.find((one) => one.folder && same(one.folder, add)) : null
   if (added && !added.ready) return error(`ghost: ${add} not added: ${added.why}.`), 1
   const lead = flags.includes("--lead") || (now.lead && !flags.includes("--no-lead"))
   const own = { ...(before && typeof before === "object" ? before : {}) }

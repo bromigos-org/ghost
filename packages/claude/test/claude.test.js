@@ -141,6 +141,7 @@ test("more Claude sign-ins: each checked on its own folder, your usual one first
     const found = await claudeStatus({ command: FAKE, accounts }, { env: env({ HOME: "/home/me", FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_SIGNED_OUT: "/srv/claude-3", CLAUDE_CONFIG_DIR: "/pool" }) })
     assert.equal(found.ready, true)
     assert.deepEqual(found.accounts.map((one) => [one.folder, one.ready]), [[null, true], ["~/.claude-work", true], ["/srv/claude-3", false]])
+    assert.deepEqual(found.accounts.map((one) => one.path), [null, "/home/me/.claude-work", "/srv/claude-3"], "resolved once, started there")
     assert.match(found.accounts[2].why, /not signed in in \/srv\/claude-3: run CLAUDE_CONFIG_DIR=\/srv\/claude-3 claude and sign in there/)
     const asked = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).map((entry) => entry.account).sort()
     assert.deepEqual(asked, ["/home/me/.claude-work", "/srv/claude-3", null].sort(), "only ghost.json's folders reach it; the environment's never")
@@ -191,6 +192,9 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
   assert.deepEqual(saved.claude.accounts, ["~/.claude-work"], "the same folder by its full path is not added twice")
   assert.equal(await claudeSetup(["--claude", "--account", "~/.a", "--account", "~/.b"], io()), 2)
   assert.equal(await claudeSetup(["--claude", "--account", "/x"], io()), 2, "only a folder ghost.json takes")
+  saved = { claude: { command: FAKE, accounts: ["~/.claude-work", "~/.out"] } }
+  assert.equal(await claudeSetup(["--claude", "--account", "/home/me/.out"], io({ FAKE_CLAUDE_SIGNED_OUT: "/home/me/.out" })), 1, "an alias of a signed-out one is checked too")
+  saved = { claude: { command: FAKE, accounts: ["~/.claude-work"] } }
   const real = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-acct-"))
   try {
     fs.symlinkSync(real, `${real}-link`)

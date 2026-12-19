@@ -59,7 +59,12 @@ export function accountFolder(folder, env = process.env) {
 
 // The environment for one of your sign-ins: childEnv's, plus the account's own folder (null: your usual one).
 export function accountEnv(env = process.env, folder = null) {
-  return folder ? { ...childEnv(env), CLAUDE_CONFIG_DIR: accountFolder(folder, env) } : childEnv(env)
+  return accountEnvAt(env, folder ? accountFolder(folder, env) : null)
+}
+
+// The same for a folder already resolved (`accountFolder`), used as it is: the one that was checked.
+export function accountEnvAt(env = process.env, dir = null) {
+  return dir ? { ...childEnv(env), CLAUDE_CONFIG_DIR: dir } : childEnv(env)
 }
 
 // The Lead's chain with "lead": true: your Claude plan, then ChatGPT's, then Copilot's, then your own model.
@@ -140,7 +145,11 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
   // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
   const seen = new Set([accountFolder("~/.claude", env)])
   accounts = accounts.filter((folder) => !seen.has(accountFolder(folder, env)) && seen.add(accountFolder(folder, env)))
-  const signIns = await Promise.all([null, ...accounts].map((folder) => signIn(file, accountEnv(env, folder), folder, timeoutMs, folder ? "" : note)))
+  // Each folder is resolved once: the program is checked, and later started, in that same folder (`path`).
+  const signIns = await Promise.all([null, ...accounts].map(async (folder) => {
+    const dir = folder ? accountFolder(folder, env) : null
+    return { ...(await signIn(file, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
+  }))
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
   return { ready, file, version, method: usual.method, why: ready ? null : usual.why, ...(accounts.length ? { accounts: signIns } : {}) }
