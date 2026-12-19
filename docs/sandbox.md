@@ -96,6 +96,8 @@ repository.
   links (OSC 8), notifications, and every DCS, SOS, PM and APC string. With `ghost --sandbox run` it leaves out every
   control sequence but colours. On the terminal screen, the box has a terminal of its own, so a job can't type into
   yours. What the text says can still mislead you.
+- **Permission prompts are not a boundary in the sandbox.** A job can reach the sandbox's own control socket and
+  answer its session's prompts itself. The box is the boundary: what a job may do inside it, it can do.
 - **A fault in the Linux kernel or in bubblewrap** could open the box. For code nobody trusts, use a virtual
   machine.
 
@@ -110,6 +112,12 @@ sessions as they would any ghost's:
 - A session started for a folder of your repository runs in the box's copy of that folder; a folder outside the
   repository is refused. What the sessions say about their folder names your repository, not the copy.
 - The box gets a folder of its own for the socket, never the one where other ghosts keep theirs.
+- Clients can read and follow sessions, start one, steer it, answer its questions, and see its changes. Nothing
+  else gets through: hand-offs and bundles are refused, since what they carry was written by a job.
+- The box doesn't say how to attach to a session: ghost answers that itself, with a command it builds from fixed
+  parts (`ghost --sandbox <repository> --session <id>`), and no process or terminal pane.
+- Only fields that name a folder are renamed from the box's copy to your repository, and only when they're inside
+  the copy. Any other folder the box names comes back empty, and other text is passed on unchanged.
 - If another ghost already holds the control socket, `--sandbox serve` doesn't start: stop that one first.
 - When it stops (Ctrl-C), the sessions' work comes back as branches, as with `ghost --sandbox run`.
 

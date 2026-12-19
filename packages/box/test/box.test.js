@@ -401,6 +401,91 @@ test("no sequence rides inside a colour's or a string's body, and the window is 
   assert.deepEqual(window.left, ["CSI t", "CSI t", "CSI t", "CSI t"])
 })
 
+// A box's serve that answers as a job might make it: folders out of the copy, a title with a terminal command, an
+// answer to a request nobody sent, and whatever session.start was given.
+async function forwarded(t, { link = false } = {}) {
+  const { forwardControl } = await import("../src/control.js")
+  const runtime = fs.mkdtempSync("/tmp/gb-")
+  t.after(() => fs.rmSync(runtime, { recursive: true, force: true }))
+  const box = path.join(runtime, "box.sock")
+  const seen = []
+  const fake = net.createServer((socket) => {
+    socket.setEncoding("utf8")
+    let held = ""
+    socket.on("data", (chunk) => {
+      held += chunk
+      for (let at; (at = held.indexOf("\n")) !== -1; ) {
+        const request = JSON.parse(held.slice(0, at))
+        held = held.slice(at + 1)
+        seen.push(request)
+        socket.write(`${JSON.stringify({ id: "nobody-asked", ok: true, result: { folder: "/work/r" } })}\n`)
+        const result = request.method === "sessions.list"
+          ? { sessions: [{ session: "ses_a", folder: "/work/r/sub", title: "a\x1b]52;c;eA==\x07b", text: "see /work/r/../../../home/u/.ssh" }, { session: "ses_b", folder: "/work/r/../../../home/u/.ssh" }, { session: "ses_c", folder: "/etc" }] }
+          : { params: request.params }
+        socket.write(`${JSON.stringify({ id: request.id, ok: true, result })}\n`)
+      }
+    })
+  })
+  await new Promise((resolve) => fake.listen(box, resolve))
+  t.after(() => fake.close())
+  let inner = box
+  if (link) {
+    inner = path.join(runtime, "inner.sock")
+    fs.symlinkSync(box, inner)
+  }
+  const made = await forwardControl({ inner, root: "/home/u/repo", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 1000 })
+  t.after(() => made.close())
+  const ask = async (method, params = {}, id = 1) => {
+    const socket = net.connect(made.path)
+    socket.setEncoding("utf8")
+    let text = ""
+    socket.on("data", (chunk) => (text += chunk))
+    socket.write(`${JSON.stringify({ id, method, params })}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    socket.destroy()
+    return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  }
+  return { ask, seen, made, runtime }
+}
+
+test("--sandbox serve: attach.info is answered outside, with no command, process or pane of the box's", async (t) => {
+  const { ask, seen } = await forwarded(t)
+  const [answer] = await ask("attach.info", { session: "ses_abc" })
+  assert.deepEqual(answer.result, { session: "ses_abc", command: ["ghost", "--sandbox", "/home/u/repo", "--session", "ses_abc"], pid: null, herdr: null, sandbox: true })
+  assert.equal((await ask("attach.info", { session: "ses_a; rm -rf ~" }))[0].ok, false)
+  assert.deepEqual(seen, [], "the box was never asked")
+})
+
+test("--sandbox serve: only folder fields are renamed, and none that leaves the copy", async (t) => {
+  const { ask } = await forwarded(t)
+  const answers = await ask("sessions.list")
+  assert.equal(answers.length, 1, "the answer nobody asked for is dropped")
+  const [a, b, c] = answers[0].result.sessions
+  assert.equal(a.folder, "/home/u/repo/sub")
+  assert.equal(a.title, "a]52;c;eA==b")
+  assert.equal(a.text, "see /work/r/../../../home/u/.ssh", "text is not a folder, and is not rewritten")
+  assert.equal(b.folder, null)
+  assert.equal(c.folder, null)
+})
+
+test("--sandbox serve: requests in are the allowed ones, with folders in the repository and nothing more", async (t) => {
+  const { ask, seen } = await forwarded(t)
+  for (const method of ["session.handoff", "handoff.link", "sessions.continue", "anything"]) assert.match((await ask(method, { session: "ses_a" }))[0].error.message, /not one of what it answers/, method)
+  for (const folder of ["/home/u/repo/../other", "/etc", "relative/path", 7]) assert.equal((await ask("session.start", { folder, text: "x" }))[0].ok, false, String(folder))
+  assert.equal((await ask("hello", {}, null))[0].error.message, "each request has an id")
+  assert.deepEqual(seen, [])
+  await ask("session.start", { folder: "/home/u/repo/sub", text: "go", provider: { apiKey: "sk-should-stay-out" }, extra: 1 })
+  assert.deepEqual(seen.map((request) => request.params), [{ folder: "/work/r/sub", text: "go" }], "the box gets its own copy's folder, and nothing else")
+})
+
+test("--sandbox serve: a link where the box's socket should be is not followed", async (t) => {
+  const { ask, seen } = await forwarded(t, { link: true })
+  const [answer] = await ask("hello")
+  assert.equal(answer.ok, false)
+  assert.match(answer.error.message, /not there/)
+  assert.deepEqual(seen, [])
+})
+
 test("--sandbox serve does not take the control socket from a ghost that holds it", { skip: process.platform !== "linux" && "Linux only" }, async (t) => {
   const { forwardControl } = await import("../src/control.js")
   const runtime = fs.mkdtempSync("/tmp/gb-")
@@ -409,5 +494,8 @@ test("--sandbox serve does not take the control socket from a ghost that holds i
   const holder = net.createServer((socket) => socket.end())
   await new Promise((resolve) => holder.listen(path.join(runtime, "ghost-shift", "control.sock"), resolve))
   t.after(() => holder.close())
-  await assert.rejects(forwardControl({ inner: path.join(runtime, "none"), root: "/r", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 100 }), /another ghost holds the control socket/)
+  const inner = net.createServer()
+  await new Promise((resolve) => inner.listen(path.join(runtime, "inner.sock"), resolve))
+  t.after(() => inner.close())
+  await assert.rejects(forwardControl({ inner: path.join(runtime, "inner.sock"), root: "/r", inside: "/work/r", env: { XDG_RUNTIME_DIR: runtime }, waitMs: 100 }), /another ghost holds the control socket/)
 })

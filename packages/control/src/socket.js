@@ -53,7 +53,7 @@ export function isLive(file, timeout = 1000) {
   })
 }
 
-async function bindUnix(file, onConnection) {
+export async function bindUnix(file, onConnection) {
   if (Buffer.byteLength(file) > MAX_SOCKET_PATH) throw new Error(`socket path is too long for a Unix socket: ${file}`)
   const attempt = () =>
     new Promise((resolve, reject) => {

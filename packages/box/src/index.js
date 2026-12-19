@@ -327,20 +327,24 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       child.on("error", () => resolve(1))
       child.on("close", (code, signal) => resolve(code ?? (signal ? 1 : 0)))
     })
-    let forwarded = null
-    if (serving)
-      Promise.race([forwardControl({ inner: path.join(ctl, "control.sock"), root: repository.root, inside: inner, env }), ended.then(() => null)]).then(
-        (made) => {
-          forwarded = made
-          if (made) say(`ghost: the sandbox's sessions are at ${made.path}, for ghost ctl and BRODEC`)
-        },
-        (error) => {
-          say(`ghost: ${error.message}`)
-          stop("SIGTERM")
-        },
-      )
+    // A forwarder made after the box ended is closed as soon as it is made.
+    const over = new AbortController()
+    const forwarding = serving
+      ? forwardControl({ inner: path.join(ctl, "control.sock"), root: repository.root, inside: inner, env, signal: over.signal }).then(
+          (made) => {
+            if (over.signal.aborted) return made.close(), null
+            say(`ghost: the sandbox's sessions are at ${made.path}, for ghost ctl and BRODEC`)
+            return made
+          },
+          (error) => {
+            if (!over.signal.aborted) say(`ghost: ${error.message}`), stop("SIGTERM")
+            return null
+          },
+        )
+      : null
     const code = await ended
-    forwarded?.close()
+    over.abort()
+    ;(await forwarding)?.close()
     outside.close()
     if (terminal) {
       process.stdout.write(RESET)
