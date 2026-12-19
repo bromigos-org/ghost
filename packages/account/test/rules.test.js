@@ -136,12 +136,15 @@ test("a rules page in a partial list must be in the whole one too", async () => 
 })
 
 test("a huge or broken page can't hold ghost up: its HTML is cut, and an unclosed script takes the rest with it", () => {
-  const started = Date.now()
+  // This process's own CPU time, which a busy computer doesn't stretch: once through is milliseconds, once per "<"
+  // would be minutes.
+  const started = process.cpuUsage()
   const text = htmlText(`${"<li>x".repeat(100_000)}<script>${"<".repeat(100_000)}`)
   htmlText("<".repeat(200_000))
   htmlText("<a ".repeat(60_000))
   htmlText(`x${" ".repeat(150_000)}x`)
-  assert.ok(Date.now() - started < 2000, "read once, not once per <")
+  const used = process.cpuUsage(started)
+  assert.ok((used.user + used.system) / 1000 < 2000, "read once, not once per <")
   assert.ok(text.length <= 200_000)
   assert.equal(htmlText("<p>a</p><script>never closed <li>b"), "a")
 })
