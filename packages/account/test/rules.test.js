@@ -237,3 +237,29 @@ test("a table or list with a title and nothing in it has no words: the copy stay
     await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([PAGES[1], page]).fetchImpl }), /company-rules-empty has no words/)
   }
 })
+
+test("a version listed twice, a table of blank cells, and a read that another read overtook", async () => {
+  const twice = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, version: 2, declaration: PAGES[1].declaration, versions: [{ version: 2, by: { kind: "person" } }, { version: 2, by: { kind: "ghost" } }, { version: 1, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: twice }), /not one a person made/)
+  const blank = { page_id: id(14), name: "company-rules-blank", declaration: { title: "Blank", widgets: [{ kind: "table", options: { columns: ["Rule"], rows: [[" "], [""]] } }] } }
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: fakeStore([PAGES[1], blank]).fetchImpl }), /company-rules-blank has no words/)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-rules-"))
+  try {
+    const file = rulesFile(dir, "acme", STORE)
+    // A slow read that finds no rules, overtaken by a quick one that wrote them: the rules stay.
+    let release
+    const gate = new Promise((resolve) => (release = resolve))
+    const slow = async (url, init) => (await gate, fakeStore([PAGES[4]]).fetchImpl(url, init))
+    const late = refreshRules({ store: STORE, token: "tok", company: "acme", file, fetchImpl: slow })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal((await refreshRules({ store: STORE, token: "tok", company: "acme", file, fetchImpl: fakeStore(PAGES).fetchImpl })).state, "fresh")
+    release()
+    assert.equal((await late).why, "another read wrote it meanwhile")
+    assert.match(fs.readFileSync(file, "utf8"), /Merge on green/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

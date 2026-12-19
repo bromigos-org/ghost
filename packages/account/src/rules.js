@@ -56,8 +56,11 @@ export function placeholderRules(file, company) {
 const byPeople = (data) => {
   const made = data.page?.made_by ?? data.made_by ?? null
   if (made?.kind !== "person" || !Number.isInteger(data.version) || data.version < 1) return false
-  const byVersion = new Map((Array.isArray(data.versions) ? data.versions : []).filter((v) => Number.isInteger(v?.version)).map((v) => [v.version, v]))
-  for (let n = 1; n <= data.version; n++) if (byVersion.get(n)?.by?.kind !== "person") return false
+  const versions = Array.isArray(data.versions) ? data.versions : []
+  // Exactly the versions 1 to the one served, once each, every one by a person.
+  if (versions.length !== data.version || versions.some((v) => v?.by?.kind !== "person")) return false
+  const numbers = new Set(versions.map((v) => v?.version))
+  for (let n = 1; n <= data.version; n++) if (!numbers.has(n)) return false
   return true
 }
 
@@ -89,6 +92,20 @@ export function htmlText(html) {
 export const MAX_PAGE_BYTES = 400_000
 
 export class TooLong extends Error {}
+
+// Whether a page has words of its own: in a note, its HTML, a table's cells or a list's items (headings, titles and
+// column names alone are not).
+export function hasWords(declaration = {}) {
+  const words = (text) => /[\p{L}\p{N}]/u.test(String(text ?? ""))
+  return (Array.isArray(declaration.widgets) ? declaration.widgets : []).some((widget) => {
+    const options = widget?.options ?? {}
+    if (widget?.kind === "note") return words(options.text)
+    if (widget?.kind === "html") return words(htmlText(options.html).split("\n").filter((line) => !line.startsWith("### ")).join("\n"))
+    if (widget?.kind === "table") return (Array.isArray(options.rows) ? options.rows : []).some((row) => (Array.isArray(row) ? row : [row]).some(words))
+    if (widget?.kind === "checklist") return (Array.isArray(options.items) ? options.items : []).some((item) => words(item?.text ?? item?.title))
+    return false
+  })
+}
 
 export function pageText(declaration = {}) {
   const parts = []
@@ -142,9 +159,8 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
       if (error instanceof TooLong) throw new Error(`the rules page ${page.name} is longer than ghost reads`)
       throw error
     }
-    // Words beyond its headings: a table or list with a title and nothing in it has none.
-    const body = words.split("\n").filter((line) => !line.startsWith("### ")).join("\n")
-    if (!/[\p{L}\p{N}]/u.test(body)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
+    // Words of its own: a table or list with a title, or column names, and nothing in it has none.
+    if (!hasWords(data.declaration)) throw new Error(`the rules page ${page.name} has no words ghost can read`)
     // The page's own title, as people wrote it; else its name, never the shelf's copy of the title.
     const title = typeof data.declaration.title === "string" && data.declaration.title.trim() ? data.declaration.title : page.name
     return { name: page.name, text: `## ${title}\n\n${words}` }
@@ -183,6 +199,15 @@ export async function refreshRules({ store, token, company, file, maxAgeMs = RUL
   if (age(tried) < retryMs) return { file, state: "kept", why: "tried a little while ago" }
   const bearer = typeof token === "function" ? await token() : token
   if (!bearer) return { file, state: "off", why: "not signed in" }
+  // The file as it was when this read began: if another read wrote it meanwhile, this one changes nothing.
+  const mtimeOf = () => {
+    try {
+      return fs.statSync(file).mtimeMs
+    } catch {
+      return null
+    }
+  }
+  const before = mtimeOf()
   const mark = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     fs.writeFileSync(tried, "", { mode: 0o600 })
@@ -196,6 +221,7 @@ export async function refreshRules({ store, token, company, file, maxAgeMs = RUL
     return { file, state: "stale", why: error instanceof DossierError ? error.message : String(error?.message ?? error) }
   }
   if (now() > deadline) return { file, state: "stale", why: "the answer came too late" }
+  if (mtimeOf() !== before) return { file, state: "kept", why: "another read wrote it meanwhile" }
   if (!text) {
     mark()
     fs.rmSync(file, { force: true })
