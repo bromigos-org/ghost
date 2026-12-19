@@ -161,3 +161,14 @@ test("a list given in part is never used; a history that doesn't reach the versi
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a served version not given, a list with a broken entry, and words that look like tags", async () => {
+  const noVersion = async (url) =>
+    new URL(url).pathname.includes("/pages/pg_")
+      ? new Response(JSON.stringify({ page: { page_id: id(2), made_by: { kind: "person" } }, declaration: PAGES[1].declaration, versions: [{ version: 1, by: { kind: "person" } }] }))
+      : new Response(JSON.stringify({ pages: [{ page_id: id(2), name: "company-rules-security" }] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: noVersion }), /not ones a person made/)
+  const broken = async () => new Response(JSON.stringify({ pages: [null] }))
+  await assert.rejects(fetchRules({ store: STORE, token: "tok", company: "acme", fetchImpl: broken }), /not one ghost can read/)
+  assert.equal(htmlText("<p>keep x < 5 and y > 2</p>"), "keep x < 5 and y > 2")
+})

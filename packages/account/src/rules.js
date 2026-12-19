@@ -58,8 +58,7 @@ const byPeople = (data) => {
   const versions = Array.isArray(data.versions) ? data.versions.filter((v) => Number.isInteger(v?.version)) : []
   const newest = versions.reduce((best, v) => (!best || v.version > best.version ? v : best), null)
   // The newest listed must be the version served, or the history given is not the whole of it.
-  const current = Number.isInteger(data.version) ? data.version : null
-  return made?.kind === "person" && newest?.by?.kind === "person" && (current === null || newest.version === current)
+  return made?.kind === "person" && newest?.by?.kind === "person" && Number.isInteger(data.version) && newest.version === data.version
 }
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " }
@@ -73,8 +72,9 @@ export function htmlText(html) {
     .replace(/<\s*h[1-6][^<>]*>/gi, "\n\n### ")
     .replace(/<\s*li[^<>]*>/gi, "\n- ")
     .replace(/<\s*(br|\/p|\/div|\/h[1-6]|\/ul|\/ol|\/tr)[^<>]*>/gi, "\n")
-    // [^<>] stops at the next "<", so a page of unclosed tags is read once, not once per "<".
-    .replace(/<[^<>]*>/g, "")
+    // A tag starts with its name ("x < 5 and y > 2" is words, not a tag); [^<>] stops at the next "<", so a page
+    // of unclosed tags is read once, not once per "<".
+    .replace(/<\/?[a-zA-Z!][^<>]*>/g, "")
     .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, name) => ENTITIES[name])
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
     .split("\n")
@@ -109,7 +109,7 @@ export async function fetchRules({ store, token, company, fetchImpl = fetch }) {
   let pages = null
   for (const q of ["", "?q=rules"]) {
     const listed = await storeCall({ store, token, path: `/v1/t/${company}/pages${q}`, fetchImpl })
-    if (!Array.isArray(listed?.pages)) throw new Error("the store's list of pages was not one ghost can read")
+    if (!Array.isArray(listed?.pages) || listed.pages.some((page) => !page || typeof page !== "object")) throw new Error("the store's list of pages was not one ghost can read")
     if (listed.more || listed.next || listed.cursor || listed.next_cursor) continue
     pages = listed.pages.filter(isRules)
     if (pages.length) break
