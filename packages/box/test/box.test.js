@@ -346,6 +346,22 @@ test("--read never lets in a folder with keys or sign-ins, nor one above it, and
   assert.deepEqual(read("code/data"), [`ghost: --read lets ${fs.realpathSync(path.join(home, "code", "data"))} into the sandbox, read-only`])
 })
 
+test("--read: a folder kept out is refused by either reading of its name, and one that can't be placed refuses", (t) => {
+  const home = temp(t)
+  for (const dir of ["data-real/inner", "data-real/keyrings", "keyrings", "data-real/ghost-shift", "code"]) fs.mkdirSync(path.join(home, dir), { recursive: true })
+  fs.symlinkSync(path.join(home, "data-real", "inner"), path.join(home, "data-link"))
+  // As ghost joins it, data-link/../keyrings is <home>/keyrings; as the system follows it, <home>/data-real/keyrings.
+  const env = { XDG_DATA_HOME: [home, "data-link", ".."].join("/") }
+  const read = (folder, more = env) => sandboxFlags(["--sandbox", "--read", path.join(home, folder)], { home, env: more })
+  assert.throws(() => read("data-real/keyrings"), /keyring/, "as the system follows it")
+  assert.throws(() => read("keyrings"), /keyring/, "as ghost joins it")
+  assert.throws(() => read("data-real/ghost-shift"), /ghost's own folders/)
+  assert.throws(() => read("data-real"), /would let in/, "above one")
+  assert.deepEqual(read("code").reads, [fs.realpathSync(path.join(home, "code"))])
+  fs.symlinkSync(path.join(home, "gone"), path.join(home, ".docker"))
+  assert.throws(() => read("code", {}), /can't tell where .*\.docker leads/, "a link to nothing")
+})
+
 function boxHere() {
   if (process.platform !== "linux") return false
   const conf = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-box-"))

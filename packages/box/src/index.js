@@ -74,9 +74,43 @@ const real = (file) => {
     return path.resolve(file)
   }
 }
+// Where `folder` is or would be: its real path when it is there; else the real path of its nearest folder that is
+// there, with the rest of its names as written, none of them "", "." or "..". null when a name isn't plain.
+export function plannedFolder(folder, env = process.env) {
+  const written = folder.startsWith("~/") ? `${env.HOME || os.homedir()}/${folder.slice(2)}` : folder === "~" ? env.HOME || os.homedir() : folder
+  if (!path.isAbsolute(written)) return null
+  // There: its real path, as the system takes it (links first, then ".."), the same as accountFolder.
+  try {
+    return fs.realpathSync.native(written)
+  } catch (error) {
+    if (error?.code !== "ENOENT") return null
+  }
+  // Not there: plain names only, then its nearest folder that is there, by real path, and the rest as written.
+  const names = written.split("/").slice(1)
+  if (names.some((name) => name === "." || name === "..") || names.slice(0, -1).some((name) => name === "")) return null
+  const rest = []
+  let at = written.replace(/\/+$/, "") || "/"
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...rest)
+    } catch (error) {
+      if (error?.code !== "ENOENT" || at === "/") return null
+    }
+    // A name that is there but leads nowhere (a link to nothing) is not a folder that isn't there: it can't be placed.
+    try {
+      fs.lstatSync(at)
+      return null
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null
+    }
+    rest.unshift(path.basename(at))
+    at = path.dirname(at)
+  }
+}
+
 const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
 // extra: more [what, folders] to keep out (your Claude Code plan folders and the sandbox's own, from ghost.json).
-// raw: the folders as written, for a caller that places them itself (packages/claude plannedFolder).
+// raw: the folders as written, for a caller that places them itself (plannedFolder).
 export function keptOut({ home = os.homedir(), env = process.env, extra = [], raw = false } = {}) {
   // raw: names put together as written ("/" between them), with nothing taken out: a ".." stays for the caller.
   const join = raw ? (...parts) => parts.join("/").replace(/\/{2,}/g, "/") : path.join
@@ -109,7 +143,15 @@ export function readable(folder, { home = os.homedir(), env = process.env, say =
   if (!fs.statSync(at).isDirectory()) throw new Error(`--read takes a folder, and ${folder} is not one`)
   const realHome = real(home)
   if (at === "/" || realHome === at || realHome.startsWith(`${at}/`)) throw new Error(`--read ${folder} would let in your home folder`)
-  for (const [what, folders] of keptOut({ home, env, extra })) if (folders.some((kept) => overlaps(at, kept))) throw new Error(`--read ${folder} would let in ${what}`)
+  // Each folder kept out is read two ways, as ghost puts its name together and as the system follows it (links first,
+  // then ".."), and placed where it is or would be; --read is refused when either reading lands in it or above it, the
+  // same as the sandbox's sign-in folder (packages/claude sandboxFolderWhy). One that can't be placed refuses.
+  for (const [what, folders] of [...keptOut({ home, env, extra, raw: true }), ...keptOut({ home, env, extra })])
+    for (const kept of folders) {
+      const placed = plannedFolder(kept, env)
+      if (!placed) throw new Error(`--read ${folder}: ghost can't tell where ${kept} leads (a link to nothing, or a name with ".." that isn't there), so it can't keep out ${what}`)
+      if (overlaps(at, placed)) throw new Error(`--read ${folder} would let in ${what}`)
+    }
   // The box's /tmp is its own, made before what is let in, so a folder below it can still come in.
   if (at === "/tmp" || ["/home/ghost", "/opt", "/work", "/run", "/proc", "/dev", "/usr", "/etc"].some((box) => overlaps(at, box))) throw new Error(`--read ${folder}: the box has a folder of its own there`)
   if (at.startsWith(`${realHome}/`)) say(`ghost: --read lets ${at} into the sandbox, read-only`)
