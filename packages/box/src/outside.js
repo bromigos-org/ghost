@@ -16,11 +16,22 @@ import tls from "node:tls"
 import { Transform } from "node:stream"
 
 export const DEFAULT_REQUESTS = 2000
-const MODEL_PATHS = {
-  GET: new Set(["models", "model/info"]),
-  POST: new Set(["chat/completions", "completions", "responses", "messages"]),
+// What a request to each kind of server may be, and how its key goes on it. A gateway or a server of yours speaks
+// OpenAI's API; an account's service speaks its own. `query`: the only query each path may have.
+const KINDS = {
+  gateway: { auth: "bearer", GET: ["models", "model/info"], POST: ["chat/completions", "completions", "responses", "messages"] },
+  openai: { auth: "bearer", GET: ["models"], POST: ["chat/completions", "responses"] },
+  openrouter: { auth: "bearer", GET: ["models", "models/user"], POST: ["chat/completions"], query: { "models/user": /^output_modalities=[a-z,]+$/ } },
+  anthropic: { auth: "x-api-key", GET: ["models"], POST: ["messages", "messages/count_tokens"] },
+  google: {
+    auth: "x-goog-api-key",
+    GET: ["models"],
+    POST: ["interactions", /^models\/[A-Za-z0-9._-]{1,100}:(generateContent|streamGenerateContent|countTokens)$/],
+    query: { "*": /^alt=sse$/ },
+  },
 }
-const ASKED = new Set(["accept", "content-type", "content-length", "user-agent"])
+const allowed = (kind, method, what) => (KINDS[kind]?.[method] ?? []).some((path) => (typeof path === "string" ? path === what : path.test(what)))
+const ASKED = new Set(["accept", "content-type", "content-length", "user-agent", "x-goog-api-client"])
 const ANSWERED = new Set(["content-type", "retry-after", "cache-control", "x-request-id"])
 
 // Every address that is this computer, a network next to it, or no single computer of the internet.
@@ -101,17 +112,25 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
 
   function send(request, response) {
     // The path is compared as it came: no decoding, no "..", no query.
-    const [, , server, ...rest] = request.url.split("/")
+    const [raw, query = null, ...more] = request.url.split("?")
+    const [, , server, ...rest] = raw.split("/")
     const route = Object.hasOwn(routes, server ?? "") ? routes[server] : null
+    const kind = route?.kind ?? "gateway"
     const what = rest.join("/")
-    if (!route || !MODEL_PATHS[request.method]?.has(what)) return refuse(response, 403, "only model requests to the servers you connected go out with a key")
+    const queries = KINDS[kind]?.query ?? {}
+    const queryOk = query === null ? !more.length : !more.length && (queries[what] ?? queries["*"])?.test(query)
+    if (!route || !allowed(kind, request.method, what) || !queryOk) return refuse(response, 403, "only model requests to the servers you connected go out with a key")
     if (request.method === "POST" && count.models >= maxRequests) return refuse(response, 403, `this session has sent its ${maxRequests} model requests (--max-requests)`)
     if (request.method === "POST") count.models++
-    const url = new URL(`${route.url.replace(/\/+$/, "")}/${what}`)
+    const url = new URL(`${route.url.replace(/\/+$/, "")}/${what}${query === null ? "" : `?${query}`}`)
     const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => ASKED.has(name) || name.startsWith("anthropic-")))
     headers["accept-encoding"] = "identity"
     const key = route.key && route.key !== "none" ? route.key : null
-    if (key) headers.authorization = `Bearer ${key}`
+    if (key) {
+      const auth = KINDS[kind].auth
+      if (auth === "bearer") headers.authorization = `Bearer ${key}`
+      else headers[auth] = key
+    }
     const ca = route.ca ? { ca: [...tls.rootCertificates, fs.readFileSync(route.ca, "utf8")] } : {}
     const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca }, (answer) => {
       if (answer.statusCode >= 300 && answer.statusCode < 400) {

@@ -540,4 +540,54 @@ test("the session store is copied out only through plain folders, never through 
   fs.writeFileSync(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), "sessions")
   assert.ok(copyPlain(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), path.join(dir, "store", "ghost.db"), { within: home }))
   assert.equal(fs.readFileSync(path.join(dir, "store", "ghost.db"), "utf8"), "sessions")
+test("an account's key goes on its own service's model requests only, the way that service takes it", async (t) => {
+  const seen = []
+  const url = await serve(t, (request, response) => {
+    seen.push([request.method, request.url, request.headers.authorization ?? null, request.headers["x-api-key"] ?? null, request.headers["x-goog-api-key"] ?? null])
+    response.end("{}")
+  })
+  const file = path.join(temp(t), "s")
+  const routes = Object.fromEntries(["openai", "anthropic", "google", "openrouter"].map((kind) => [`acct-${kind}`, { url: `${url}/${kind}`, key: KEY, kind }]))
+  const outside = await startOutside({ file, routes })
+  t.after(() => outside.close())
+  const go = (method, at, headers = {}) => ask(file, { method, path: at, headers: { authorization: "Bearer mine", "x-api-key": "mine", "x-goog-api-key": "mine", ...headers } }, method === "POST" ? "{}" : "")
+  for (const [method, at] of [["POST", "/m/acct-openai/responses"], ["POST", "/m/acct-openai/chat/completions"], ["GET", "/m/acct-openai/models"], ["POST", "/m/acct-anthropic/messages"], ["POST", "/m/acct-google/models/gemini-x:streamGenerateContent?alt=sse"], ["POST", "/m/acct-google/interactions"], ["GET", "/m/acct-openrouter/models/user?output_modalities=all"], ["POST", "/m/acct-openrouter/chat/completions"]])
+    assert.equal((await go(method, at)).status, 200, `${method} ${at}`)
+  assert.deepEqual(seen.map(([, , ...auth]) => auth), [
+    [`Bearer ${KEY}`, null, null], [`Bearer ${KEY}`, null, null], [`Bearer ${KEY}`, null, null],
+    [null, KEY, null],
+    [null, null, KEY], [null, null, KEY],
+    [`Bearer ${KEY}`, null, null], [`Bearer ${KEY}`, null, null],
+  ], "each service's own header, and nothing from inside")
+  assert.equal(seen[4][1], "/google/models/gemini-x:streamGenerateContent?alt=sse")
+  const before = seen.length
+  for (const [method, at] of [["GET", "/m/acct-openai/files"], ["POST", "/m/acct-openai/fine_tuning/jobs"], ["POST", "/m/acct-anthropic/organizations/x"], ["POST", "/m/acct-google/models/gemini-x:streamGenerateContent?alt=sse&key=x"], ["POST", "/m/acct-google/models/../x:generateContent"], ["GET", "/m/acct-openrouter/models/user?x=1"], ["POST", "/m/acct-openai/responses?x=1"], ["GET", "/m/acct-openrouter/credits"], ["POST", "/m/acct-anthropic/chat/completions"]])
+    assert.equal((await go(method, at)).status, 403, `${method} ${at}`)
+  assert.equal(seen.length, before, "none of those left")
+})
+
+test("an account's API key is read from ghost.db outside; a plan's sign-in is not a key", async (t) => {
+  const { accountKeys, accountRoutes, SERVICES } = await import("../src/accounts.js")
+  const dir = temp(t)
+  const file = path.join(dir, "ghost.db")
+  const { DatabaseSync } = await import("node:sqlite")
+  const db = new DatabaseSync(file)
+  db.exec("CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text NOT NULL, value text NOT NULL, connector_id text, method_id text, active integer, time_created integer NOT NULL, time_updated integer NOT NULL)")
+  const add = db.prepare("INSERT INTO credential VALUES (?, ?, 'x', ?, null, null, ?, 1, ?)")
+  add.run("a", "anthropic", JSON.stringify({ type: "key", key: "old" }), 0, 1)
+  add.run("b", "anthropic", JSON.stringify({ type: "key", key: "chosen" }), 1, 0)
+  add.run("c", "openai", JSON.stringify({ type: "oauth", access: "x", refresh: "y" }), 1, 1)
+  add.run("d", "google", "not json", 1, 1)
+  db.close()
+  assert.deepEqual(await accountKeys(file, ["anthropic", "openai", "google", "github-copilot"]), { anthropic: "chosen" })
+  assert.deepEqual(await accountKeys(path.join(dir, "none.db"), ["anthropic"]), {})
+  assert.deepEqual(accountRoutes({ anthropic: "k" }, {}), { "acct-anthropic": { url: SERVICES.anthropic.url, key: "k", kind: "anthropic" } })
+  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "http://127.0.0.1:9/v1/" })["acct-anthropic"].url, "http://127.0.0.1:9/v1")
+  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "https://elsewhere.example/v1" })["acct-anthropic"].url, SERVICES.anthropic.url, "only to this computer")
+})
+
+test("the box's settings keep an account with its key outside, at the sender's address, and never the key", () => {
+  const made = innerConfig({ accounts: { anthropic: { main: "claude-x" }, openai: { main: "gpt-x" } } }, { "acct-anthropic": { url: "https://api.anthropic.com/v1", key: KEY, kind: "anthropic" } })
+  assert.deepEqual(made, { accounts: { anthropic: { main: "claude-x" } }, sandbox: { accounts: { anthropic: "http://127.0.0.1:7070/m/acct-anthropic" } }, mirror: false })
+  assert.ok(!JSON.stringify(made).includes(KEY))
 })
