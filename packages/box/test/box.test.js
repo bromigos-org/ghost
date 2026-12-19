@@ -499,6 +499,17 @@ test("--sandbox serve: a socket the box puts in place of its own later reaches n
   assert.equal(seen.length, 4, "every request reached the box's own serve")
 })
 
+test("--sandbox serve: follows a client opens and leaves are counted, so reconnecting can't pile them up in the box", async (t) => {
+  const { ask, seen } = await forwarded(t)
+  // Each ask is a new connection that closes after it: the box keeps every follow it was given.
+  for (let turn = 0; turn < 16; turn++) assert.equal((await ask("events.follow", { session: "ses_a", after: 0 }, `f${turn}`))[0].ok, true)
+  const [refused] = await ask("events.follow", { session: "ses_a", after: 0 }, "f16")
+  assert.equal(refused.ok, false)
+  assert.match(refused.error.message, /events\.read/)
+  assert.equal((await ask("events.follow", { session: "ses_b", after: 0 }, "g0"))[0].ok, true, "another session has its own count")
+  assert.equal(seen.filter((request) => request.method === "events.follow").length, 17)
+})
+
 test("--sandbox serve does not take the control socket from a ghost that holds it", { skip: process.platform !== "linux" && "Linux only" }, async (t) => {
   const { forwardControl } = await import("../src/control.js")
   const runtime = fs.mkdtempSync("/tmp/gb-")
