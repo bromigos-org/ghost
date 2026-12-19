@@ -5,6 +5,7 @@ ghost --sandbox                          # the terminal, in a sandbox
 ghost --sandbox run "fix the failing test"
 ghost --sandbox --allow-host registry.npmjs.org --allow-host '*.pythonhosted.org' run "..."
 ghost --sandbox --read ~/datasets run "..."   # one folder of yours, read-only
+ghost --sandbox serve                        # sessions started over the control socket, in the box
 ```
 
 `--sandbox` runs the whole session in a box: ghost, OpenCode, and every program a job starts, including its
@@ -95,11 +96,35 @@ repository.
   links (OSC 8), notifications, and every DCS, SOS, PM and APC string. With `ghost --sandbox run` it leaves out every
   control sequence but colours. On the terminal screen, the box has a terminal of its own, so a job can't type into
   yours. What the text says can still mislead you.
+- **Permission prompts are not a boundary in the sandbox.** A job can reach the sandbox's own control socket and
+  answer its session's prompts itself. The box is the boundary: what a job may do inside it, it can do.
 - **A fault in the Linux kernel or in bubblewrap** could open the box. For code nobody trusts, use a virtual
   machine.
 
-`ghost serve` doesn't run in a sandbox yet, and neither do repositories with no commit or folders outside a git
-repository.
+Repositories with no commit and folders outside a git repository can't run in a sandbox.
+
+## `ghost --sandbox serve`
+
+`ghost --sandbox serve` runs `ghost serve` in the box, for the repository you start it in. Its control socket is at
+the usual address (`$XDG_RUNTIME_DIR/ghost-shift/control.sock`), so `ghost ctl` and BRODEC start and follow its
+sessions as they would any ghost's:
+
+- A session started for a folder of your repository runs in the box's copy of that folder; a folder outside the
+  repository is refused. What the sessions say about their folder names your repository, not the copy.
+- The box gets a folder of its own for the socket, never the one where other ghosts keep theirs.
+- Clients can read and follow sessions, start one, steer it, answer its questions, and see its changes. Nothing
+  else gets through: hand-offs and bundles are refused, since what they carry was written by a job.
+- The box doesn't say how to attach to a session: ghost answers that itself, with a command it builds from fixed
+  parts (`ghost --sandbox <repository> --session <id>`), and no process or terminal pane.
+- Only fields that name a folder are renamed from the box's copy to your repository, and only when they're inside
+  the copy. Any other folder the box names comes back empty, and other text is passed on unchanged.
+- ghost connects to the box's serve once, when it starts and before any session runs there, and sends every
+  client's requests over that one connection. Whatever a job later puts where the box's socket was, ghost never
+  connects to it.
+- Fields a client would act on rather than show (`command`, `pid`, `herdr`, `url`, `handoff`) are always left out
+  of what the box answers.
+- If another ghost already holds the control socket, `--sandbox serve` doesn't start: stop that one first.
+- When it stops (Ctrl-C), the sessions' work comes back as branches, as with `ghost --sandbox run`.
 
 ## Where it can't run
 
@@ -147,5 +172,6 @@ when an administrator says so:
 | Hidden repositories refused, in any commit, also split over two folders, in any case | `packages/box/src/work.js` (`hiddenRepository`) | `packages/box/test` |
 | Kept files are no repository any more | `packages/box/src/work.js` (`disarm`) | `packages/box/test` |
 | Files that run something are named; text from the box is cleaned | `packages/box/src/work.js` (`whatRuns`, `clean`), `packages/box/src/index.js` (`plainer`) | `packages/box/test` |
+| `--sandbox serve`: the control socket forwarded from a folder of its own; requests mapped into the box's copy, outside folders refused | `packages/box/src/control.js` | `contract/sandbox.mjs` (serve); `packages/box/test` |
 | The terminal screen on a terminal of the box's own; only what draws gets through | `packages/box/src/screen.js` (`screenFilter`), `packages/box/src/index.js` (`script`), `packages/box/src/inside.mjs` (the window's size) | `packages/box/test` |
 | A repository's own settings never load in the sandbox | `bin/ghost.mjs` (`projectSettings`) | `contract/trust.mjs` covers the question itself |

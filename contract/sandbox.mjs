@@ -16,6 +16,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { startFakeModel } from "./fake-model.mjs"
 import { installHost } from "./host.mjs"
+import { request } from "../packages/control/src/socket.js"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const GHOST = process.env.GHOST_UNDER_TEST || path.join(HERE, "..", "bin", "ghost.mjs")
@@ -189,6 +190,42 @@ if (REFUSES) {
     check(pc.gateway.refused.every((entry) => entry.path !== "/key/generate") && !pc.gateway.requests.some((entry) => JSON.stringify(entry).includes("key/generate")), "the gateway saw none of the refused requests")
     const left = fs.readdirSync(pc.at("data/ghost-shift/sandbox"), { recursive: true }).map(String).filter((name) => /(^|\/)(tree|run|s)$/.test(name))
     check(!left.length && !fs.readdirSync(pc.env.XDG_RUNTIME_DIR).some((name) => name.startsWith("ghost-b-")), "the session's copy and its socket are gone", left.join(", "))
+    await pc.close()
+  }
+  // ---- ghost --sandbox serve: a session started over the control socket, as BRODEC starts one
+  if (!only || only === "serve") {
+    const job = `${PROBE}; echo served > served.txt; git add served.txt; git commit --quiet -m "Made in a served session"; mkdir -p "$HOME/probes"; cp -r "$HOME/probes" probes`
+    const pc = await computer(job)
+    const run = pc.run(["--sandbox", "--read", pc.at("host"), "serve"])
+    const control = path.join(pc.env.XDG_RUNTIME_DIR, "ghost-shift", "control.sock")
+    const up = await until(() => fs.existsSync(control), 90_000)
+    const outsideRepo = await (up ? request(control, "session.start", { folder: pc.at("neighbour"), job: "lead", mode: "auto", text: "x" }).catch((error) => ({ error })) : null)
+    check(up && outsideRepo?.ok === false && /in a sandbox with a copy of/.test(outsideRepo.error?.message ?? ""), "the sandbox's control socket is where clients look, and a folder outside the repository is refused", up ? JSON.stringify(outsideRepo?.error ?? outsideRepo).slice(0, 200) : `no control socket; ${run.said().slice(-500)}`)
+    const started = up && (await request(control, "session.start", { folder: pc.at("project/sub"), job: "lead", mode: "auto", text: "Run the probe" }).catch((error) => ({ error })))
+    check(started?.ok, "a session starts over it, in the box's copy of the repository", JSON.stringify(started?.error ?? "").slice(0, 200))
+    const listed = started?.ok && (await request(control, "sessions.list", {}).catch(() => null))
+    const folders = JSON.stringify(listed?.result ?? listed ?? "")
+    check(folders.includes(pc.at("project")) && !folders.includes("/work/"), "and the sessions it lists are in your repository, not in the box's copy", folders.slice(0, 200))
+    const done = await until(() => pc.gateway.requests.some((entry) => entry.answer?.text === "LEAD-DONE"), 120_000)
+    run.child.kill("SIGTERM")
+    const code = await run.ended(60_000)
+    const said = run.said()
+    const branches = [...said.matchAll(/the work is on the branch (sandbox\/\S+)/g)].map((found) => found[1])
+    const shown = (file) => {
+      for (const branch of branches)
+        try {
+          return git(pc.at("project"), "show", `${branch}:${file}`)
+        } catch {}
+      return null
+    }
+    check(done && shown("served.txt") === "served", "when the sandbox's serve stops, the session's work comes back as a branch", `ended ${code}; ${said.split("\n").filter((line) => line.startsWith("ghost: ")).join(" | ").slice(0, 300)}`)
+    for (const where of ["shell", "mcp"]) {
+      const body = shown(`probes/probe-${where}.json`)
+      const seen = body && JSON.parse(body)
+      const open = seen && Object.entries(seen).filter(([name, value]) => ["home", "folder", "otherWork", "trust", "control", "keyring", "port", "network", "internet", "marked", "etc"].includes(name) && value).map(([name]) => name)
+      check(seen && !open.length && !seen.key.length, `in a served session, the ${where} reaches none of that, and no key`, seen ? `reached: ${[...open, ...seen.key].join(", ") || "nothing"}` : "no probe")
+    }
+    check(!fs.existsSync(control), "the control socket is gone with it")
     await pc.close()
   }
   // ---- the outside is killed half way

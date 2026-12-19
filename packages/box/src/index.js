@@ -17,6 +17,7 @@ import { Transform } from "node:stream"
 import { fileURLToPath } from "node:url"
 import { DEFAULT_REQUESTS, hostList, startOutside } from "./outside.js"
 import { BEGIN, RESET, screenFilter } from "./screen.js"
+import { forwardControl } from "./control.js"
 import { bringBack, CHECKOUT, COLLECT, disarm, makeTree, repositoryOf, takeBundle } from "./work.js"
 
 export { clean } from "./work.js"
@@ -225,8 +226,9 @@ export function writeConf(conf, { name = "ghost", email = "ghost@localhost" } = 
 // One session. `routes`: { <server>: { url, key, ca } }. -> its exit code.
 export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap" }) {
   const command = argv.find((arg) => !arg.startsWith("-"))
-  const terminal = command !== "run"
-  if (terminal && argv.some((arg) => !arg.startsWith("-") && !/^ses_/.test(arg))) throw new Error("--sandbox opens the folder you are in, or takes `run`: ghost --sandbox, ghost --sandbox run \"...\"")
+  const serving = command === "serve"
+  const terminal = command !== "run" && !serving
+  if (terminal && argv.some((arg) => !arg.startsWith("-") && !/^ses_/.test(arg))) throw new Error("--sandbox opens the folder you are in, or takes `run` or `serve`: ghost --sandbox, ghost --sandbox run \"...\", ghost --sandbox serve")
   if (!Object.keys(routes).length) throw new Error("--sandbox reaches your models through a gateway or a server of yours (ghost setup), and none is connected. Plans and API keys signed in with `ghost setup accounts` don't work in the sandbox yet")
   const repository = repositoryOf(cwd)
   const name = path.basename(repository.root).replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "") || "work"
@@ -236,9 +238,11 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
   // The box's home is new for each session: nothing a job leaves there (a program on its PATH, a plugin) is there
   // the next time. The session store alone is carried over.
   const [home, conf, tree, out] = [path.join(run, "home"), path.join(run, "conf"), path.join(run, "tree"), path.join(run, "out")]
+  // `ghost --sandbox serve`: the box's control socket is made here, and ghost forwards it (control.js).
+  const ctl = path.join(run, "ctl")
   const store = path.join(place, "store")
   const inHome = path.join(home, ".local", "share", "ghost-shift")
-  for (const dir of [home, conf, out]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  for (const dir of [home, conf, out, ctl]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const write = writeConf(conf, { name: repository.name || "ghost", email: repository.email || "ghost@localhost" })
   write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes), null, 2)}\n`)
   const runtime = env.XDG_RUNTIME_DIR && env.XDG_RUNTIME_DIR.length < 70 && exists(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
@@ -275,6 +279,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       // The program alone: the folder it is in may hold other programs of yours, and what they keep.
       ["--ro-bind", fs.realpathSync(binary), `${BOX.host}/opencode`],
       ...reads.map((folder) => ["--ro-bind", folder, folder]),
+      ...(serving ? [["--bind", ctl, "/run/user/ghost-shift"]] : []),
     ]
     const proxy = `http://127.0.0.1:${PORT}`
     const direct = "127.0.0.1,localhost,::1"
@@ -318,10 +323,31 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       else outside.interrupt()
     }
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stop)
-    const code = await new Promise((resolve) => {
+    const ended = new Promise((resolve) => {
       child.on("error", () => resolve(1))
       child.on("close", (code, signal) => resolve(code ?? (signal ? 1 : 0)))
     })
+    // A forwarder made after the box ended is closed as soon as it is made.
+    const over = new AbortController()
+    const forwarding = serving
+      ? forwardControl({ inner: path.join(ctl, "control.sock"), root: repository.root, inside: inner, env, signal: over.signal }).then(
+          (made) => {
+            if (over.signal.aborted) return made.close(), null
+            say(`ghost: the sandbox's sessions are at ${made.path}, for ghost ctl and BRODEC`)
+            made.lost.then(() => {
+              if (!over.signal.aborted) say("ghost: the sandbox's serve stopped answering"), stop("SIGTERM")
+            })
+            return made
+          },
+          (error) => {
+            if (!over.signal.aborted) say(`ghost: ${error.message}`), stop("SIGTERM")
+            return null
+          },
+        )
+      : null
+    const code = await ended
+    over.abort()
+    ;(await forwarding)?.close()
     outside.close()
     if (terminal) {
       process.stdout.write(RESET)
