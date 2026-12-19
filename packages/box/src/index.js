@@ -76,7 +76,8 @@ const real = (file) => {
 }
 const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
 // extra: more [what, folders] to keep out (your Claude Code plan folders and the sandbox's own, from ghost.json).
-export function keptOut({ home = os.homedir(), env = process.env, extra = [] } = {}) {
+// raw: the folders as written, for a caller that places them itself (packages/claude plannedFolder).
+export function keptOut({ home = os.homedir(), env = process.env, extra = [], raw = false } = {}) {
   const config = env.XDG_CONFIG_HOME || path.join(home, ".config")
   const data = env.XDG_DATA_HOME || path.join(home, ".local", "share")
   const state = env.XDG_STATE_HOME || path.join(home, ".local", "state")
@@ -93,7 +94,7 @@ export function keptOut({ home = os.homedir(), env = process.env, extra = [] } =
     ["your Claude Code sign-in", [path.join(home, ".claude"), path.join(home, ".claude.json")]],
     ...extra,
     ...(env.XDG_RUNTIME_DIR ? [["your runtime folder, with your keyring's and other programs' sockets", [env.XDG_RUNTIME_DIR]]] : []),
-  ].map(([what, folders]) => [what, [...new Set(folders.map(real))]])
+  ].map(([what, folders]) => [what, [...new Set(raw ? folders : folders.map(real))]])
 }
 
 export function readable(folder, { home = os.homedir(), env = process.env, say = () => {}, extra = [] } = {}) {
