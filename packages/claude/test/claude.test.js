@@ -479,3 +479,36 @@ test("the program for anything of the sandbox's: a whole path or a bare name on 
   assert.match(trustedClaude("claude", { env, within: path.join(dir, "repo"), files: () => [path.join(dir, "repo/bin/claude")] }).why, /in this repository/, "nor one that starts one from there")
   assert.match(trustedClaude("claude", { env: { ...env, PATH: "relative/bin" }, within: null }).why, /no claude program on your PATH's whole folders/)
 })
+
+test("sandbox setup runs no program it would not take, asks nothing of your other sign-ins, and makes nothing past a link", async (t) => {
+  const { claudeSetup } = await import("../src/cli.js")
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-sandbox-setup-"))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  for (const sub of ["repo/.git", "repo/bin", ".ssh"]) fs.mkdirSync(path.join(home, sub), { recursive: true })
+  // A claude in the repository you are in, which says when it is run.
+  const ran = path.join(home, "ran")
+  const inRepo = path.join(home, "repo/bin/claude")
+  fs.writeFileSync(inRepo, `#!/bin/sh\ntouch ${JSON.stringify(ran)}\nexit 1\n`, { mode: 0o755 })
+  let started = null
+  const startClaude = (file) => ((started = file), { status: 0 })
+  let saved = { claude: { command: inRepo } }
+  const lines = []
+  const io = (more = {}) => ({ readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: home }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`), startClaude, repository: path.join(home, "repo"), ...more })
+  assert.equal(await claudeSetup(["--claude", "--sandbox-sign-in"], io()), 1)
+  assert.match(lines.at(-1), /a program in this repository/)
+  assert.equal(await claudeSetup(["--claude", "--sandbox-account", "~/.claude-sandbox"], io()), 1)
+  assert.ok(!fs.existsSync(ran) && started === null, "never run, not even to ask its version")
+  // Arguments are all read before anything happens: a bad one after it starts nothing.
+  saved = { claude: { command: FAKE } }
+  assert.equal(await claudeSetup(["--claude", "--sandbox-sign-in", "--no-such-flag"], io({ repository: home })), 2)
+  assert.equal(started, null)
+  // A folder through a link to a folder with keys, not there yet: refused, nothing made there.
+  fs.symlinkSync(path.join(home, ".ssh"), path.join(home, "keys"))
+  assert.equal(await claudeSetup(["--claude", "--sandbox-sign-in", "~/keys/claude"], io({ repository: null })), 1)
+  assert.match(lines.at(-1), /would let in your SSH keys/)
+  assert.ok(!fs.existsSync(path.join(home, ".ssh", "claude")))
+  // Nothing above it is made either.
+  assert.equal(await claudeSetup(["--claude", "--sandbox-sign-in", "~/new/deeper/claude"], io({ repository: null })), 1)
+  assert.ok(!fs.existsSync(path.join(home, "new")))
+  assert.equal(started, null)
+})
