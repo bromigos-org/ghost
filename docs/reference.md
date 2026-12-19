@@ -571,6 +571,12 @@ empty lost-case list. We use it to compare setups
 The [loop guard benchmark protocol](loop-guard-benchmark.md) describes the three-arm comparison on
 the frozen b1 cases.
 
+`node bench/adherence.mjs [--until <rev>] [--author <regex>] [--brief]` scores a repository's ghost-written commits
+against the ghosts' process rules, one rule at a time (`bench/adherence.js`): the rules a commit can show
+are proxies, scored per rule, and the rules only a run log can show are listed as unknown. Other commits are
+scored the same way as a reference group. The first report is
+[ghost-rule-adherence.md](ghost-rule-adherence.md).
+
 ## Layout
 
 ```
@@ -592,7 +598,7 @@ packages/brand       ghost's look: the colour tokens, the OpenCode theme, the gh
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts;
                      and its TUI plugin (tui.jsx): the crew, who answers and who pays, hand-off notices
 opencode-layer       reliability behaviours for unattended runs on open models (its own README)
-bench                one measured run of a task in one arm, the per-arm summary and the comparison report
+bench                one measured run of a task in one arm, the per-arm summary, the comparison report and rule adherence
 contract             the contract rig: our plugins in a real `opencode serve`, against pin, latest and dev
 bin/ghost.mjs        the `ghost` command
 docs/                plans, including the OpenCode vs Pi head-to-head
