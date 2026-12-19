@@ -1,0 +1,9 @@
+{
+  "name": "@ghost-shift/box-refresher",
+  "version": "0.1.0",
+  "private": true,
+  "description": "For ghost --sandbox, outside the box: has OpenCode refresh one plan's sign-in, and nothing else.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "server.js"
+}

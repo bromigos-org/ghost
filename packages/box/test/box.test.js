@@ -631,3 +631,227 @@ test("the sender: no query rule from an object's prototype, and no answer in an 
   assert.equal(zipped.status, 502)
   assert.match(zipped.text, /encoding/)
 })
+
+test("a Copilot sign-in's requests go only to Copilot's own hosts, or the Enterprise one it was made for, over https", async () => {
+  const { copilotEndpoint } = await import("../src/plans.js")
+  assert.deepEqual(copilotEndpoint({}), { url: "https://api.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://api.individual.githubcopilot.com" }), { url: "https://api.individual.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://API.business.githubcopilot.com./" }), { url: "https://api.business.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ apiEndpoint: "https://api.githubcopilot.com:443" }), { url: "https://api.githubcopilot.com" })
+  assert.deepEqual(copilotEndpoint({ enterpriseUrl: "https://company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
+  assert.deepEqual(copilotEndpoint({ enterpriseUrl: "Company.GHE.com", apiEndpoint: "https://copilot-api.company.ghe.com" }), { url: "https://copilot-api.company.ghe.com" })
+  const userinfo = ["https://u:p", "api.githubcopilot.com"].join(String.fromCharCode(64))
+  for (const metadata of [{ apiEndpoint: "https://api.github.com" }, { apiEndpoint: "http://api.githubcopilot.com" }, { apiEndpoint: "https://evil.example" }, { apiEndpoint: "https://api.githubcopilot.com.evil.example" }, { apiEndpoint: userinfo }, { apiEndpoint: "https://api.githubcopilot.com:8443" }, { apiEndpoint: "https://api.githubcopilot.com/v1/files" }, { apiEndpoint: "https://api.githubcopilot.com/?x=1" }, { apiEndpoint: "https://api.githubcopilot.com/#x" }, { enterpriseUrl: "company.ghe.com", apiEndpoint: "https://copilot-api.other.ghe.com" }, { enterpriseUrl: "company.ghe.com/path" }, { enterpriseUrl: "http://company.ghe.com" }, { enterpriseUrl: "" }, { apiEndpoint: "" }, { apiEndpoint: "not a url" }, { apiEndpoint: 7 }])
+    assert.ok(copilotEndpoint(metadata).why, JSON.stringify(metadata))
+})
+
+test("a plan's token: its own sign-in only, refreshed by OpenCode once when about to expire, never an old one", async () => {
+  const { planToken } = await import("../src/plans.js")
+  let clock = 1_000_000
+  const chatgpt = (more) => ({ type: "oauth", methodID: "chatgpt-token-sharing", access: "old-access-token", refresh: "the-refresh-token", expires: clock + 60_000, ...more })
+  let row = { id: "c1", active: true, value: chatgpt() }
+  const refreshes = []
+  let calledWith
+  const get = planToken({ db: "x", plan: "openai", credential: "c1", binary: "b", now: () => clock, read: async (db, id) => (id === row.id ? row : null), refresh: async ({ integration, credential }) => ((calledWith = { integration, credential }), refreshes.push(integration), (row = { ...row, value: chatgpt({ access: "new-access-token", expires: clock + 3_600_000 }) }), true) })
+  const [a, b] = await Promise.all([get(), get()])
+  assert.deepEqual([a.token, b.token, refreshes], ["new-access-token", "new-access-token", ["openai"]], "one refresh for two requests that waited on it")
+  assert.deepEqual(calledWith, { integration: "openai", credential: "c1" }, "the refresh is for the session's own sign-in")
+  assert.deepEqual(a.secrets, ["new-access-token", "the-refresh-token"])
+  // Another sign-in became the active one: the session's is not used, nor the new one.
+  row = { ...row, active: false }
+  await assert.rejects(get(), /changed since the session started/)
+  row = { id: "c2", active: true, value: chatgpt({ access: "other-account", expires: clock + 3_600_000 }) }
+  await assert.rejects(get(), /changed since the session started/)
+  // A refresh that fails, or says it worked but left the token old: no token, and not tried again within the minute.
+  row = { id: "c1", active: true, value: chatgpt({ expires: clock + 10_000 }) }
+  let tries = 0
+  const failing = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => (tries++, false) })
+  await assert.rejects(failing(), /could not be refreshed/)
+  await assert.rejects(failing(), /could not be refreshed/)
+  assert.equal(tries, 1)
+  const lying = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => true })
+  await assert.rejects(lying(), /could not be refreshed/)
+  const throwing = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => row, refresh: async () => { throw new Error("boom") } })
+  await assert.rejects(throwing(), /could not be refreshed/)
+  // A ChatGPT sign-in has to expire; a sign-in of another kind is not a plan.
+  for (const value of [chatgpt({ expires: 0 }), chatgpt({ methodID: "api" }), chatgpt({ access: "" }), chatgpt({ access: "   " }), chatgpt({ access: " padded" }), chatgpt({ access: "in side" }), chatgpt({ access: "a\u0001b" }), chatgpt({ refresh: "r\nx" }), chatgpt({ refresh: undefined }), chatgpt({ refresh: "" }), chatgpt({ expires: 1.5 }), { type: "key", key: "k" }]) await assert.rejects(planToken({ db: "x", plan: "openai", credential: "c1", read: async () => ({ id: "c1", active: true, value }), refresh: async () => assert.fail("not refreshed") })(), /changed since/)
+  // Copilot: the GitHub token, no expiry, never refreshed; bound to the endpoint the session started with.
+  let copilot = { id: "g1", active: true, value: { type: "oauth", methodID: "device", access: "gho_githubtoken", refresh: "gho_githubtoken", expires: 0, metadata: { apiEndpoint: "https://api.individual.githubcopilot.com" } } }
+  const lasting = planToken({ db: "x", plan: "github-copilot", credential: "g1", endpoint: "https://api.individual.githubcopilot.com", read: async () => copilot, refresh: async () => assert.fail("a token with no expiry is never refreshed") })
+  assert.deepEqual(await lasting(), { token: "gho_githubtoken", secrets: ["gho_githubtoken"] })
+  copilot = { ...copilot, value: { ...copilot.value, metadata: { apiEndpoint: "https://api.business.githubcopilot.com" } } }
+  await assert.rejects(lasting(), /endpoint changed/)
+  // Short values are taken out too.
+  const short = planToken({ db: "x", plan: "openai", credential: "c1", now: () => clock, read: async () => ({ id: "c1", active: true, value: chatgpt({ access: "abc", refresh: "r", expires: clock + 3_600_000 }) }) })
+  assert.deepEqual((await short()).secrets, ["abc", "r"])
+})
+
+test("the refresh: OpenCode gets nothing of the person's but its database, state and cache folders, and only ghost's refresher", async () => {
+  const { refreshEnv } = await import("../src/plans.js")
+  const env = refreshEnv({ db: "/home/runner/.local/share/ghost-shift/ghost.db", done: "/f/done", integration: "openai", credential: "c1", folder: "/f", env: { HOME: "/home/runner", PATH: "/usr/bin", HTTPS_PROXY: "http://proxy:3128", OPENCODE_CONFIG_CONTENT: '{"plugins":["evil"]}', OPENCODE_CONFIG_DIR: "/x", NODE_OPTIONS: "--require /x.js", LD_PRELOAD: "/x.so", GHOST_GATEWAY_KEY: "k", XDG_CONFIG_HOME: "/home/runner/.config", OPENAI_API_KEY: "sk" } })
+  assert.deepEqual(Object.keys(env).sort(), ["HOME", "HTTPS_PROXY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DB", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_PROJECT_CONFIG", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"])
+  assert.deepEqual([env.HOME, env.XDG_CONFIG_HOME, env.OPENCODE_CONFIG, env.XDG_STATE_HOME, env.XDG_DATA_HOME], ["/f", "/f", "/f/opencode.json", "/home/runner/.local/state", "/home/runner/.local/share"])
+  const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT)
+  assert.equal(config.plugins.length, 1)
+  assert.match(config.plugins[0].package, /packages\/box\/src\/refresher$/)
+  assert.deepEqual(config.plugins[0].options, { integration: "openai", credential: "c1", done: "/f/done" })
+})
+
+test("the sender: a plan's token on each request, its fixed headers, only the box's headers that fit, and every token taken out", async (t) => {
+  const seen = []
+  const url = await serve(t, (request, response) => {
+    seen.push({ url: request.url, headers: request.headers })
+    response.end(`echo ${request.headers.authorization} and gho_githubtoken and the-refresh-token`)
+  })
+  const file = path.join(temp(t), "s")
+  let fail = false
+  const routes = {
+    "acct-github-copilot": { url, kind: "copilot", key: async () => ({ token: "gho_githubtoken", secrets: ["a-copilot-access", "gho_githubtoken"] }) },
+    "acct-openai": { url, kind: "chatgpt", key: async () => (fail ? Promise.reject(new Error("the plan's sign-in has expired")) : { token: "an-access-token", secrets: ["an-access-token", "the-refresh-token"] }) },
+  }
+  const outside = await startOutside({ file, routes })
+  t.after(() => outside.close())
+  const copilot = await ask(file, { method: "POST", path: "/m/acct-github-copilot/chat/completions", headers: { "x-initiator": "agent", "x-interaction-type": "conversation-subagent", "x-interaction-id": "ses_1", "x-github-api-version": "1999", "openai-intent": "other", "copilot-session-token": "x", host: "api.github.com", authorization: "Bearer gho_fromthebox" } }, "{}")
+  assert.equal(copilot.status, 200)
+  assert.ok(!copilot.text.includes("gho_githubtoken"), copilot.text)
+  const sent = seen.at(-1).headers
+  assert.equal(sent.authorization, "Bearer gho_githubtoken")
+  assert.deepEqual([sent["x-initiator"], sent["x-interaction-type"], sent["x-interaction-id"], sent["x-github-api-version"], sent["openai-intent"], sent["copilot-session-token"]], ["agent", "conversation-subagent", "ses_1", "2026-08-01", "conversation-edits", undefined])
+  assert.equal(sent.host, new URL(url).host, "the box can't name the host")
+  await ask(file, { method: "POST", path: "/m/acct-github-copilot/responses", headers: { "x-initiator": "someone else", "x-interaction-id": "a b" } }, "{}")
+  assert.deepEqual([seen.at(-1).headers["x-initiator"], seen.at(-1).headers["x-interaction-id"]], [undefined, undefined], "a header that doesn't fit is left out")
+  const chatgpt = await ask(file, { method: "POST", path: "/m/acct-openai/responses", headers: { "session-id": "ses_2", "thread-id": "../x" } }, "{}")
+  assert.ok(!chatgpt.text.includes("an-access-token") && !chatgpt.text.includes("the-refresh-token"), chatgpt.text)
+  assert.deepEqual([seen.at(-1).headers.authorization, seen.at(-1).headers["session-id"], seen.at(-1).headers["thread-id"]], ["Bearer an-access-token", "ses_2", undefined])
+  for (const at of ["/m/acct-github-copilot/user", "/m/acct-github-copilot/copilot_internal/v2/token", "/m/acct-openai/files"]) assert.equal((await ask(file, { method: "POST", path: at }, "{}")).status, 403, at)
+  fail = true
+  const before = seen.length
+  const refused = await ask(file, { method: "POST", path: "/m/acct-openai/responses" }, "{}")
+  assert.equal(refused.status, 503)
+  assert.match(refused.text, /can't be used now/)
+  assert.ok(!refused.text.includes("expired\"") && !/the plan's sign-in has expired/.test(refused.text), "the box gets a fixed message")
+  assert.equal(seen.length, before, "nothing went out without a fresh token")
+})
+
+test("the sender: a request whose box hangs up while the plan's token is fetched never goes out", async (t) => {
+  const seen = []
+  const upstream = http.createServer((request, response) => response.end("{}"))
+  upstream.on("connection", () => seen.push("connection"))
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  t.after(() => upstream.close())
+  const url = `http://127.0.0.1:${upstream.address().port}`
+  const file = path.join(temp(t), "s")
+  let release
+  const waiting = new Promise((resolve) => (release = resolve))
+  let asked
+  const askedFor = new Promise((resolve) => (asked = resolve))
+  const routes = { "acct-openai": { url, kind: "chatgpt", key: async () => (asked(), await waiting, { token: "an-access-token", secrets: ["an-access-token"] }) } }
+  const outside = await startOutside({ file, routes })
+  t.after(() => outside.close())
+  const request = http.request({ socketPath: file, method: "POST", path: "/m/acct-openai/responses" })
+  request.on("error", () => {})
+  request.write("{")
+  await askedFor
+  request.destroy()
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(seen, [], "nothing went out for a box that had hung up")
+})
+
+test("the sender: no model request outlives its limit, however steadily it streams", async (t) => {
+  const upstream = http.createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" })
+    const tick = setInterval(() => response.write("data: {}\n\n"), 20)
+    response.on("close", () => clearInterval(tick))
+  })
+  let closed = 0
+  upstream.on("connection", (socket) => socket.on("close", () => closed++))
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  t.after(() => upstream.close())
+  const file = path.join(temp(t), "s")
+  const outside = await startOutside({ file, routes: { "acct-openai": { url: `http://127.0.0.1:${upstream.address().port}`, kind: "chatgpt", key: async () => ({ token: "an-access-token", secrets: ["an-access-token"] }) } }, longestMs: 300 })
+  t.after(() => outside.close())
+  const started = Date.now()
+  await new Promise((resolve) => {
+    const request = http.request({ socketPath: file, method: "POST", path: "/m/acct-openai/responses" }, (answer) => {
+      answer.resume()
+      answer.on("close", resolve)
+    })
+    request.on("error", resolve)
+    request.end("{}")
+  })
+  assert.ok(Date.now() - started < 3000, "it was cut off")
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(closed, 1, "the upstream connection was closed too")
+})
+
+test("the sender: plain http is reached directly, never through a proxy the environment names", async (t) => {
+  const seen = []
+  const upstream = http.createServer((request, response) => (seen.push("direct"), response.end("{}")))
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  t.after(() => upstream.close())
+  const proxy = http.createServer((request, response) => (seen.push("proxy"), response.end("{}")))
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve))
+  t.after(() => proxy.close())
+  const file = path.join(temp(t), "s")
+  const script = `
+    import http from "node:http"
+    import { startOutside } from ${JSON.stringify(new URL("../src/outside.js", import.meta.url).href)}
+    const outside = await startOutside({ file: ${JSON.stringify(file)}, routes: { lab: { url: "http://127.0.0.1:${upstream.address().port}", key: "a-key" } } })
+    await new Promise((resolve) => http.request({ socketPath: ${JSON.stringify(file)}, method: "POST", path: "/m/lab/chat/completions" }, (answer) => (answer.resume(), answer.on("end", resolve))).end("{}"))
+    await outside.close()
+  `
+  // Run apart, so that NODE_USE_ENV_PROXY applies from its start; not spawnSync, which would stop these servers.
+  const { spawn } = await import("node:child_process")
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("NODE_TEST"))), NODE_USE_ENV_PROXY: "1", HTTP_PROXY: `http://127.0.0.1:${proxy.address().port}`, NO_PROXY: "" }, stdio: ["ignore", "ignore", "pipe"], timeout: 20_000 })
+  let stderr = ""
+  child.stderr.on("data", (chunk) => (stderr += chunk))
+  const status = await new Promise((resolve) => child.on("exit", resolve))
+  assert.equal(status, 0, stderr)
+  assert.deepEqual(seen, ["direct"])
+})
+
+test("the refresh counts only when OpenCode ends well and the refresher said ok; a folder it can't make is a failed refresh", async (t) => {
+  const { refreshWithOpenCode } = await import("../src/plans.js")
+  const dir = temp(t)
+  const fake = (name, body) => {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    return file
+  }
+  const db = path.join(dir, "ghost.db")
+  const run = (binary, more = {}) => refreshWithOpenCode({ binary, db, integration: "openai", credential: "c1", env: { HOME: dir, PATH: process.env.PATH }, ...more })
+  assert.equal(await run(fake("good", 'printf ok > "$XDG_CONFIG_HOME/done"')), true)
+  assert.equal(await run(fake("ok-then-fails", 'printf ok > "$XDG_CONFIG_HOME/done"; exit 1')), false)
+  assert.equal(await run(fake("ok-then-killed", 'printf ok > "$XDG_CONFIG_HOME/done"; kill -9 $$')), false)
+  assert.equal(await run(fake("silent", "exit 0")), false)
+  assert.equal(await run(fake("hangs", 'printf ok > "$XDG_CONFIG_HOME/done"; sleep 30'), { timeoutMs: 300 }), false)
+  assert.equal(await run(fake("good2", 'printf ok > "$XDG_CONFIG_HOME/done"'), { under: path.join(dir, "missing") }), false)
+  assert.equal(await run(path.join(dir, "no-such-program")), false)
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith(".refresh-")), [], "no refresh folder is left behind")
+})
+
+test("the sender: the limit counts from the start, the wait for a plan's token included", async (t) => {
+  let connections = 0
+  const upstream = http.createServer((request, response) => response.end("{}"))
+  upstream.on("connection", () => connections++)
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  t.after(() => upstream.close())
+  const file = path.join(temp(t), "s")
+  let release
+  const stuck = new Promise((resolve) => (release = resolve))
+  t.after(() => release())
+  const outside = await startOutside({ file, routes: { "acct-openai": { url: `http://127.0.0.1:${upstream.address().port}`, kind: "chatgpt", key: async () => (await stuck, { token: "t", secrets: ["t"] }) } }, longestMs: 300 })
+  t.after(() => outside.close())
+  const started = Date.now()
+  await new Promise((resolve) => {
+    const request = http.request({ socketPath: file, method: "POST", path: "/m/acct-openai/responses" }, (answer) => (answer.resume(), answer.on("close", resolve)))
+    request.on("error", resolve)
+    request.end("{}")
+  })
+  assert.ok(Date.now() - started < 3000, "the box's request was closed at the limit")
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(connections, 0, "and nothing went out once the token came")
+})

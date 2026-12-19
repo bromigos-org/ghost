@@ -1,0 +1,1 @@
+{ "name": "standin-signin", "private": true, "type": "module", "main": "server.js" }

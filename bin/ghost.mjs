@@ -174,6 +174,7 @@ import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../package
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
 import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
+import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
@@ -982,12 +983,34 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   const user = userConfig()
   // Accounts with an API key: the key is read here, from ghost.db, and stays outside (packages/box/src/accounts.js).
   const { keys, problem } = await accountKeys(path.join(ROOT, "ghost.db"), Object.keys(user.accounts ?? {}))
-  const plans = Object.keys(user.accounts ?? {}).filter((id) => !keys[id])
-  if (plans.length && problem) console.error(`ghost: accounts left out of the sandbox (${plans.join(", ")}): ${problem}`)
-  else if (plans.length) console.error(`ghost: ${plans.join(", ")} ${plans.length === 1 ? "is" : "are"} signed in with a plan, which the sandbox can't use yet; ${plans.length === 1 ? "it is" : "they are"} left out`)
+  // Plans (a ChatGPT sign-in, Copilot): their tokens stay outside too, fetched fresh for each request
+  // (packages/box/src/plans.js).
+  const db = path.join(ROOT, "ghost.db")
+  const planRoutes = {}
+  const left = []
+  for (const id of Object.keys(user.accounts ?? {}).filter((id) => !keys[id])) {
+    const signed = Object.hasOwn(PLANS, id) ? await activeSignIn(db, id) : null
+    if (!signed || !isPlan(id, signed.value)) {
+      left.push(id)
+      continue
+    }
+    const moved = process.env.GHOST_TEST === "1" ? process.env[`GHOST_SANDBOX_ACCOUNT_URL_${id.toUpperCase().replace(/-/g, "_")}`] : null
+    const test = moved && /^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(moved) ? moved.replace(/\/+$/, "") : null
+    if (id === "openai") planRoutes["acct-openai"] = { url: test ?? "https://api.openai.com/v1", kind: "chatgpt", key: planToken({ db, plan: id, credential: signed.id, binary: host.binary }) }
+    else {
+      const endpoint = copilotEndpoint(signed.value.metadata ?? {})
+      if (endpoint.why) {
+        console.error(`ghost: Copilot is left out of the sandbox: ${endpoint.why}`)
+        continue
+      }
+      planRoutes["acct-github-copilot"] = { url: test ?? endpoint.url, kind: "copilot", key: planToken({ db, plan: id, credential: signed.id, endpoint: endpoint.url, binary: host.binary }) }
+    }
+  }
+  if (left.length && problem) console.error(`ghost: accounts left out of the sandbox (${left.join(", ")}): ${problem}`)
+  else if (left.length) console.error(`ghost: ${left.join(", ")} ${left.length === 1 ? "has" : "have"} no sign-in the sandbox can use; left out`)
   const taken = namedServers().find((server) => server.name.startsWith("acct-"))
   if (taken) throw new Error(`--sandbox keeps the names that start with acct- for accounts, and a server of yours is called ${taken.name}`)
-  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }]), ...Object.entries(accountRoutes(keys))])
+  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }]), ...Object.entries(accountRoutes(keys)), ...Object.entries(planRoutes)])
   return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
 }
 

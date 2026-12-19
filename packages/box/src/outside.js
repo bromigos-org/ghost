@@ -15,6 +15,12 @@ import net from "node:net"
 import tls from "node:tls"
 import { Transform } from "node:stream"
 
+// Plain http (a server on this computer or your network) is reached directly, never through a proxy the
+// environment names: a request there carries its key in the clear.
+const DIRECT = new http.Agent({ keepAlive: false })
+// The longest a model request may take from start to end, however steadily it streams.
+const LONGEST_MS = 30 * 60_000
+
 export const DEFAULT_REQUESTS = 2000
 // What a request to each kind of server may be, and how its key goes on it. A gateway or a server of yours speaks
 // OpenAI's API; an account's service speaks its own. `query`: the only query each path may have.
@@ -23,6 +29,16 @@ const KINDS = {
   openai: { auth: "bearer", GET: ["models"], POST: ["chat/completions", "responses"] },
   openrouter: { auth: "bearer", GET: ["models", "models/user"], POST: ["chat/completions"], query: { "models/user": /^output_modalities=[a-z,]+$/ } },
   anthropic: { auth: "x-api-key", GET: ["models"], POST: ["messages", "messages/count_tokens"] },
+  // A ChatGPT sign-in speaks OpenAI's API with its token; the session headers OpenCode's plugin would add may pass.
+  chatgpt: { auth: "bearer", GET: ["models"], POST: ["chat/completions", "responses"], pass: { "session-id": /^[A-Za-z0-9_-]{1,128}$/, "thread-id": /^[A-Za-z0-9_-]{1,128}$/, "x-client-request-id": /^[A-Za-z0-9_-]{1,128}$/ } },
+  // Copilot: its own fixed headers, and of the box's only those OpenCode sets, with the values it sets.
+  copilot: {
+    auth: "bearer",
+    GET: ["models"],
+    POST: ["chat/completions", "responses", "messages"],
+    fixed: { "openai-intent": "conversation-edits", "x-github-api-version": "2026-08-01" },
+    pass: { "x-initiator": /^(user|agent)$/, "x-interaction-type": /^conversation-(agent|background|compaction|subagent)$/, "x-interaction-id": /^[A-Za-z0-9_-]{1,128}$/ },
+  },
   google: {
     auth: "x-goog-api-key",
     GET: ["models"],
@@ -101,7 +117,7 @@ export function without(secret) {
 
 // `routes`: { <server>: { url, key, ca } }. `hosts`: hostList(). Listens on the Unix socket `file`.
 // -> { close, count: { models, refused } }
-export async function startOutside({ file, routes, hosts = null, maxRequests = DEFAULT_REQUESTS, note = () => {}, lookup }) {
+export async function startOutside({ file, routes, hosts = null, maxRequests = DEFAULT_REQUESTS, note = () => {}, lookup, longestMs = LONGEST_MS }) {
   const count = { models: 0, lists: 0, refused: 0 }
   const refuse = (response, status, why) => {
     count.refused++
@@ -111,7 +127,7 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     response.end(JSON.stringify({ error: { message: `ghost's sandbox: ${why}`, type: "ghost_sandbox" } }))
   }
 
-  function send(request, response) {
+  async function send(request, response) {
     // The path is compared as it came: no decoding, no "..", no query.
     const [raw, query = null, ...more] = request.url.split("?")
     const [, , server, ...rest] = raw.split("/")
@@ -137,34 +153,69 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
     const betas = String(request.headers["anthropic-beta"] ?? "").split(",").map((beta) => beta.trim()).filter((beta) => BETAS.test(beta))
     if (betas.length) headers["anthropic-beta"] = betas.join(",")
     headers["accept-encoding"] = "identity"
-    const key = route.key && route.key !== "none" ? route.key : null
+    for (const [name, rule] of Object.entries(KINDS[kind].pass ?? {})) if (typeof request.headers[name] === "string" && rule.test(request.headers[name])) headers[name] = request.headers[name]
+    Object.assign(headers, KINDS[kind].fixed ?? {})
+    // No request outlives LONGEST_MS from here, the wait for a plan's token included: both sides are closed then.
+    let onward = null
+    const deadline = setTimeout(() => {
+      onward?.destroy(Object.assign(new Error("took too long"), { code: "ETIMEDOUT" }))
+      response.destroy()
+    }, longestMs)
+    deadline.unref()
+    response.once("close", () => clearTimeout(deadline))
+    // A plan's token is fetched for each request (plans.js), and refreshed outside first when it is about to expire.
+    let key = null
+    let secrets = []
+    if (typeof route.key === "function") {
+      // While the token is fetched (and perhaps refreshed), the box may hang up: then nothing goes out.
+      request.pause()
+      let gone = false
+      const hangUp = () => (gone = true)
+      response.once("close", hangUp)
+      request.once("error", hangUp)
+      try {
+        ;({ token: key, secrets } = await route.key())
+      } catch (error) {
+        // What went wrong is said outside; the box gets a fixed message, which carries nothing of the sign-in.
+        console.error(`ghost: ${server}: ${String(error?.message ?? "no token").slice(0, 300)}`)
+        return gone ? undefined : refuse(response, 503, `${server}: the plan's sign-in can't be used now (expired, changed, or its refresh failed); ghost says why where it runs`)
+      }
+      response.off("close", hangUp)
+      request.off("error", hangUp)
+      if (gone || response.destroyed || request.destroyed) return
+    } else key = route.key && route.key !== "none" ? route.key : null
+    secrets = [...new Set([key, ...secrets].filter(Boolean))]
     if (key) {
       const auth = KINDS[kind].auth
       if (auth === "bearer") headers.authorization = `Bearer ${key}`
       else headers[auth] = key
     }
     const ca = route.ca ? { ca: [...tls.rootCertificates, fs.readFileSync(route.ca, "utf8")] } : {}
-    const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca }, (answer) => {
+    onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca, ...(url.protocol === "https:" ? {} : { agent: DIRECT }) }, (answer) => {
       // The key is taken out of what comes back as it is; a body in another encoding could hide it, so none passes.
       const encoding = String(answer.headers["content-encoding"] ?? "identity").toLowerCase()
       if (encoding !== "identity") {
         answer.destroy()
-        return refuse(response, 502, `${server} answered in an encoding ghost does not pass on (${encoding.slice(0, 20)})`)
+        return refuse(response, 502, `${server} answered in an encoding ghost does not pass on`)
       }
       if (answer.statusCode >= 300 && answer.statusCode < 400) {
         answer.destroy()
         return refuse(response, 502, `${server} answered with a redirect, which is not followed`)
       }
-      response.writeHead(answer.statusCode, Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => ANSWERED.has(name) && !(key && String(value).includes(key)))))
+      response.writeHead(answer.statusCode, Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => ANSWERED.has(name) && !secrets.some((secret) => String(value).includes(secret)))))
       answer.on("error", () => response.destroy())
       answer.on("aborted", () => response.destroy())
-      ;(key ? answer.pipe(without(key)) : answer).pipe(response)
+      // Every value of the sign-in is taken out of what comes back, not only the one that was sent.
+      secrets.reduce((stream, secret) => stream.pipe(without(secret)), answer).pipe(response)
     })
     // The message of a failed connection names the address, not the key.
     onward.on("error", (error) => refuse(response, 502, `${server} could not be reached (${error.code ?? "connection failed"})`))
+    // A service that goes quiet for ten minutes is given up on, so no request waits outside for ever.
+    onward.setTimeout(10 * 60_000, () => onward.destroy(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })))
     response.on("close", () => onward.destroy())
     request.on("error", () => onward.destroy())
     request.pipe(onward)
+    request.resume()
   }
 
   async function reach(host, port) {
@@ -204,11 +255,7 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
       return response.on("close", () => held.delete(response))
     }
     if (request.url.startsWith("/m/")) {
-      try {
-        return send(request, response)
-      } catch {
-        return refuse(response, 400, "not a request this part knows")
-      }
+      return send(request, response).catch(() => refuse(response, 400, "not a request this part knows"))
     }
     proxyPlain(request, response).catch(() => response.destroy())
   })
