@@ -300,7 +300,20 @@ test("a program kept for a session is not used again once its sign-in is passed 
   await step([user("two")], { session: "ses_a" })
   assert.equal(log().filter((entry) => entry.argv).at(-1).account, "/accounts/work")
   assert.equal(models.accounts()[0].heldUntil, reset * 1000)
-  // A third run on that sign-in with no reset given would hold it an hour; the known three hours stay.
-  await step([fake({ limit: reset - 7200, account: "/accounts/work" })], { session: "ses_c" }).catch(() => null)
+})
+
+test("two programs on one sign-in that both run out: a later answer with no reset never shortens the known one", async (t) => {
+  const clock = Date.now()
+  const { models } = rig(t, { accounts: [null, "/accounts/work"], now: () => clock })
+  const model = models.languageModel("opus-5.5")
+  const reset = Math.floor(clock / 1000) + 3 * 3600
+  const ask = async (session, steps) => {
+    const { stream } = await model.doStream({ prompt: [{ role: "system", content: "s" }, fake(...steps)], tools: TOOLS, headers: { "x-opencode-session-id": session } })
+    try {
+      for await (const _ of stream);
+    } catch {}
+  }
+  // Both start on your usual sign-in; the one with the known reset answers first, the one with none after it.
+  await Promise.all([ask("ses_known", [{ limit: reset, account: "default" }]), ask("ses_none", [{ text: "working" }, { text: "still" }, { limit: 1, account: "default" }])])
   assert.equal(models.accounts()[0].heldUntil, reset * 1000)
 })

@@ -48,12 +48,13 @@ export function claudeConfig(config = {}) {
 
 // An account's folder on disk, always absolute: "~/" is your home folder (HOME, else the system's idea of it).
 // A folder that exists is named by its real path, so a link to it is the same sign-in.
+// The real path is asked for as written, so ".." is taken after links, as the file system takes it.
 export function accountFolder(folder, env = process.env) {
-  const full = path.resolve(folder.startsWith("~/") ? path.join(env.HOME || os.homedir(), folder.slice(2)) : folder)
+  const written = folder.startsWith("~/") ? `${env.HOME || os.homedir()}/${folder.slice(2)}` : folder
   try {
-    return fs.realpathSync(full)
+    return fs.realpathSync(written)
   } catch {
-    return full
+    return path.resolve(written)
   }
 }
 

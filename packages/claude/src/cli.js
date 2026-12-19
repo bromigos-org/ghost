@@ -31,6 +31,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   const now = claudeConfig({ claude: before }) ?? claudeConfig({ claude: true })
   // Folders are compared where they are on disk, so ~/.claude-work and its full path are one sign-in.
   const same = (a, b) => accountFolder(a, env) === accountFolder(b, env)
+  if (add && same(add, "~/.claude")) return error(`ghost: ${add} is your usual Claude Code folder, which ghost uses already.`), 1
   if (drop && !now.accounts.some((folder) => same(folder, drop))) return error(`ghost: ${drop} is not one of your Claude sign-ins.`), 1
   let accounts = now.accounts.filter((folder) => !(drop && same(folder, drop)))
   if (add && !accounts.some((folder) => same(folder, add))) accounts = [...accounts, add]

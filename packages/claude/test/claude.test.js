@@ -192,6 +192,8 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
   assert.deepEqual(saved.claude.accounts, ["~/.claude-work"], "the same folder by its full path is not added twice")
   assert.equal(await claudeSetup(["--claude", "--account", "~/.a", "--account", "~/.b"], io()), 2)
   assert.equal(await claudeSetup(["--claude", "--account", "/x"], io()), 2, "only a folder ghost.json takes")
+  assert.equal(await claudeSetup(["--claude", "--account", "/home/me/.claude"], io()), 1, "your usual folder is not another sign-in")
+  assert.equal(accountFolder("/bin/../share", {}), fs.realpathSync("/bin/../share"), "\"..\" after links, as the file system takes it")
   saved = { claude: { command: FAKE, accounts: ["~/.claude-work", "~/.out"] } }
   assert.equal(await claudeSetup(["--claude", "--account", "/home/me/.out"], io({ FAKE_CLAUDE_SIGNED_OUT: "/home/me/.out" })), 1, "an alias of a signed-out one is checked too")
   saved = { claude: { command: FAKE, accounts: ["~/.claude-work"] } }
