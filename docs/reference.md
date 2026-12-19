@@ -631,8 +631,9 @@ doctor --models` and `ghost config` without `--check` read your files alone, and
   was started with.
 
 A plugin runs inside OpenCode and can reach anything OpenCode can, ghost's keys included. ghost loads a
-repository's plugins only after you [say yes to it](#a-repositorys-own-settings). For work you don't trust, run ghost as another user, or in a container or a virtual
-machine, with a key made for it that you can revoke.
+repository's plugins only after you [say yes to it](#a-repositorys-own-settings). For work you don't trust, use
+[`ghost --sandbox`](sandbox.md) on Linux: the whole session runs in a box with none of the above in it. Or run ghost
+as another user or in a virtual machine, with a key made for it that you can revoke.
 
 ## A repository's own settings
 

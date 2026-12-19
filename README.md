@@ -256,6 +256,14 @@ folders (`~/.local/share/ghost-shift` and `~/.local/state/ghost-shift`).
 </details>
 
 <details>
+<summary><b>Can I keep a session away from my files and keys?</b></summary>
+
+On Linux, yes: `ghost --sandbox` runs the whole session in a box with no home folder, no keys and no network of
+its own, and brings its work back as a branch for you to look at. See [docs/sandbox.md](docs/sandbox.md) for what
+it keeps out and what it doesn't.
+</details>
+
+<details>
 <summary><b>I already use OpenCode. Will ghost change it?</b></summary>
 
 No. ghost keeps its own OpenCode build, settings and session database. Your OpenCode keeps its own.

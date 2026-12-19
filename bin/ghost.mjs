@@ -4,6 +4,9 @@
 //
 //   ghost [folder] [opencode flags]     start a session (installs the pinned OpenCode on first use)
 //   ghost run "<message>"               send one message, print its answer, and wait for the jobs the Lead hands work to
+//   ghost --sandbox [run "<message>"]  the whole session in a box (Linux, bubblewrap): no home, no keys, no network
+//               [--allow-host <name>]... [--max-requests <n>]   but your models and the web; its work comes back as
+//               [--read <folder>]...     a branch; --read lets a folder in, read-only (docs/sandbox.md)
 //   ghost serve [--port <n>]            no screen: a host that keeps running, holds the control socket, and
 //                                       runs the sessions other programs start there (`ghost ctl session.start`)
 //   ghost setup bromigos                set up a computer of yours with your Bromigos account and nothing else:
@@ -165,6 +168,7 @@ import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
+import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
@@ -919,15 +923,27 @@ async function projectSettings(argv) {
   }
   if (state === "yes") return { load: true, folder, root: found.root }
   const what = found.does.length ? summary(found.does) : "its settings"
+  if (process.env.GHOST_SANDBOX) return (console.error(`ghost: left out this repository's own settings (${what}), as always in the sandbox`), { load: false, folder })
   console.error(`ghost: left out this repository's own settings${state === "changed" ? ", which changed since you said yes or no" : ""} (${what}). To see them and allow them: ghost trust`)
   // The terminal screen loads such a plugin by itself, whatever its server is told, so there is no safe way to open it.
   if (onScreen && found.screen) throw new Error(`this repository has a plugin for the terminal screen (${found.screen}), which can't be left out of it. ghost run works here; ghost trust --yes allows the plugin`)
   return { load: false, folder }
 }
 
+// `ghost --sandbox`: the session in a box, with the keys and the way out kept here (packages/box).
+function sandboxed({ argv, hosts, maxRequests, reads }, host) {
+  if (process.env.GHOST_SANDBOX) throw new Error("this is the sandbox already")
+  const { url, key, ca } = gatewayKey()
+  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }])])
+  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user: userConfig(), hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
+}
+
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
-async function runHost(argv, { session = true } = {}) {
+async function runHost(all, { session = true } = {}) {
+  const box = session ? sandboxFlags(all, { say: (line) => console.error(line) }) : { on: false, argv: all }
+  const argv = box.argv
   const host = opencodeHost()
+  if (box.on) return sandboxed(box, host)
   const project = await projectSettings(argv)
   if (session) splash(argv)
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
