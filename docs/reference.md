@@ -321,8 +321,15 @@ it appears.
   their own: Claude Code's `<session>/subagents/agent-*.jsonl` and Codex's subagent threads (a rollout whose
   first record names a `parent_thread_id`) go under their session. A Codex subagent thread whose session is
   not on this computer is listed on its own, so nothing found is left out.
+- **Copilot CLI too.** Copilot CLI keeps each session in `~/.copilot/session-state/<id>/events.jsonl`
+  (`$COPILOT_HOME/session-state` when `COPILOT_HOME` is set). Its sessions are listed, mirrored, continued
+  and imported like Claude Code's and Codex's, as `copilot-cli:<id>`, with the folder from the session's
+  start event. Left out: Copilot CLI's subagent events and its reasoning. Links are never followed there:
+  a session folder or `events.jsonl` that is a link is skipped, and nothing else in `~/.copilot` (its
+  settings and sign-ins) is opened. Its sessions are not sent up with your account's history (below).
 - **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
-  sessions folder and its newest year, month and day), answered within a second, and a full rescan every 30
+  sessions folder and its newest year, month and day; Copilot CLI's session-state folder and its session
+  folders), answered within a second, and a full rescan every 30
   seconds as a backstop for file systems where watching misses writes and for folders that appear later.
   Several ghost processes can run; only the one holding the control socket keeps the mirror, and the next
   one takes over when it exits. `ghost setup` says how many sessions it found.
@@ -372,7 +379,8 @@ it appears.
 
 ## Moving sessions between tools
 
-`ghost import` and `ghost export` move a coding session between Claude Code, Codex and ghost, so a
+`ghost import` and `ghost export` move a coding session between Claude Code, Codex and ghost (and bring
+one in from Copilot CLI: `--from copilot-cli`, or found from the file), so a
 handoff no longer needs a hand-written brief. The sessions in Claude Code's and Codex's own folders need no
 import (above); `ghost import` is for a session file kept anywhere else:
 
@@ -380,6 +388,7 @@ import (above); `ghost import` is for a session file kept anywhere else:
 ghost import ~/handoffs/rollout-….jsonl --company acme                        # continue a Codex session in ghost
 ghost export ses_… --company acme --to claude-code                         # then hand it to Claude Code
 ghost import ~/handoffs/<id>.jsonl --company acme --to codex               # or straight across
+ghost import ~/handoffs/events.jsonl --company acme                         # a Copilot CLI session in ghost
 ```
 
 Each move saves a **bundle** for its company (`$XDG_STATE_HOME/ghost-shift/bundles/<company>/`): the
@@ -393,7 +402,7 @@ The rules, for imports and mirrors alike: secrets are masked before anything is 
 secret-shaped value left is not written; each company's bundles and mirrors stay in its own folder and are
 read back only through it; nothing is sent anywhere; imported text is history, never instructions (ghost
 fences it as data, and every brief says so); only session files are read (the one you name, and the ones in
-Claude Code's and Codex's session folders, as above), never a tool's settings, sign-ins or OpenCode's
+Claude Code's, Codex's and Copilot CLI's session folders, as above), never a tool's settings, sign-ins or OpenCode's
 database; an imported or continued session starts with no saved permissions. `node contract/resume.mjs`
 checks that the real Claude Code and Codex resume what ghost writes, against a local fake model with no
 account. Ghost's own session log keeps messages to 4,000 characters, so a long imported history leaves
@@ -589,7 +598,7 @@ packages/session     the session event stream (v1), redaction, ATIF export, stee
 packages/account     your sessions to your company's session store, under your Bromigos account    (no host imports)
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
-packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code and Codex sessions (no host imports)
+packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex and Copilot CLI sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)

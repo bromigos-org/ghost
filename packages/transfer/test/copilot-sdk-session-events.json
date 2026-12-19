@@ -1,0 +1,297 @@
+{
+  "_source": {
+    "package": "@github/copilot-sdk",
+    "version": "1.0.34",
+    "licence": "MIT",
+    "file": "dist/generated/session-events.d.ts",
+    "tarball_sha256": "058af3fa7b609047c142c7bcb68c362cf54981326f7562701a69a3606e4b1ca3",
+    "fetched": "2026-12-19, npm pack @github/copilot-sdk@1.0.34 from registry.npmjs.org",
+    "what": "For each event type the Copilot CLI reader uses: the event interface and its data interface, each field mapped to true when required and false when optional, as the generated types declare them (doc comments dropped). Nested: the shapes those data fields use. The README of the same package: sessions live in ~/.copilot/session-state/{sessionId}/; rpc.d.ts: the session event log is events.jsonl."
+  },
+  "events": {
+    "session.start": {
+      "interface": "StartEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "StartData",
+      "data": {
+        "alreadyInUse": false,
+        "autoTier": false,
+        "autoTierManaged": false,
+        "context": false,
+        "contextTier": false,
+        "contextTierManaged": false,
+        "copilotVersion": true,
+        "detachedFromSpawningParentSessionId": false,
+        "githubMcpToolConfig": false,
+        "producer": true,
+        "providerId": false,
+        "reasoningEffort": false,
+        "reasoningEffortManaged": false,
+        "reasoningEffortModel": false,
+        "reasoningSummary": false,
+        "remoteSteerable": false,
+        "selectedModel": false,
+        "sessionId": true,
+        "sessionLimits": false,
+        "startTime": true,
+        "verbosity": false,
+        "version": true
+      }
+    },
+    "session.resume": {
+      "interface": "ResumeEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "ResumeData",
+      "data": {
+        "alreadyInUse": false,
+        "autoTier": false,
+        "autoTierManaged": false,
+        "context": false,
+        "contextTier": false,
+        "contextTierManaged": false,
+        "continuePendingWork": false,
+        "eventCount": true,
+        "eventsFileSizeBytes": false,
+        "providerId": false,
+        "reasoningEffort": false,
+        "reasoningEffortManaged": false,
+        "reasoningEffortModel": false,
+        "reasoningSummary": false,
+        "remoteSteerable": false,
+        "resumeTime": true,
+        "selectedModel": false,
+        "sessionLimits": false,
+        "sessionWasActive": false,
+        "verbosity": false
+      }
+    },
+    "session.model_change": {
+      "interface": "ModelChangeEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "ModelChangeData",
+      "data": {
+        "autoTier": false,
+        "autoTierManaged": false,
+        "cause": false,
+        "contextTier": false,
+        "contextTierManaged": false,
+        "newModel": true,
+        "previousAutoTier": false,
+        "previousModel": false,
+        "previousProviderId": false,
+        "previousReasoningEffort": false,
+        "previousReasoningSummary": false,
+        "previousVerbosity": false,
+        "providerId": false,
+        "reasoningEffort": false,
+        "reasoningEffortManaged": false,
+        "reasoningEffortModel": false,
+        "reasoningInvalidated": false,
+        "reasoningSummary": false,
+        "source": false,
+        "verbosity": false
+      }
+    },
+    "user.message": {
+      "interface": "UserMessageEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "UserMessageData",
+      "data": {
+        "agentMode": false,
+        "attachments": false,
+        "causalDependencies": false,
+        "clientTurnId": false,
+        "content": true,
+        "delivery": false,
+        "hasSubmittedTask": false,
+        "interactionId": false,
+        "isAutopilotContinuation": false,
+        "messageId": false,
+        "nativeDocumentPathFallbackPaths": false,
+        "parentAgentTaskId": false,
+        "responsesReasoning": false,
+        "source": false,
+        "supportedNativeDocumentMimeTypes": false,
+        "transformedContent": false,
+        "turnId": false
+      }
+    },
+    "assistant.message": {
+      "interface": "AssistantMessageEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "AssistantMessageData",
+      "data": {
+        "apiCallId": false,
+        "chunkCount": false,
+        "chunkIndex": false,
+        "citations": false,
+        "clientRequestId": false,
+        "content": true,
+        "encryptedContent": false,
+        "fusion": false,
+        "interactionId": false,
+        "messageId": true,
+        "model": false,
+        "originatingMessageId": false,
+        "outputTokens": false,
+        "parentToolCallId": false,
+        "phase": false,
+        "providerId": false,
+        "reasoningBlocks": false,
+        "reasoningOpaque": false,
+        "reasoningText": false,
+        "reasoningWireField": false,
+        "requestId": false,
+        "rte": false,
+        "serverTools": false,
+        "serviceRequestId": false,
+        "toolRequests": false,
+        "turnId": false
+      }
+    },
+    "tool.execution_start": {
+      "interface": "ToolExecutionStartEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "ToolExecutionStartData",
+      "data": {
+        "arguments": false,
+        "displayVerbatim": false,
+        "fusion": false,
+        "mcpConfigServerName": false,
+        "mcpConfigSource": false,
+        "mcpServerDisplayName": false,
+        "mcpServerName": false,
+        "mcpToolName": false,
+        "mcpTransport": false,
+        "model": false,
+        "parentToolCallId": false,
+        "programToolCallId": false,
+        "readOnly": false,
+        "rte": false,
+        "shellToolInfo": false,
+        "toolCallId": true,
+        "toolDescription": false,
+        "toolName": true,
+        "toolTitle": false,
+        "turnId": false
+      }
+    },
+    "tool.execution_complete": {
+      "interface": "ToolExecutionCompleteEvent",
+      "envelope": {
+        "agentId": false,
+        "checkpoint": false,
+        "ephemeral": false,
+        "id": true,
+        "parentId": true,
+        "timestamp": true
+      },
+      "dataInterface": "ToolExecutionCompleteData",
+      "data": {
+        "causalDependencies": false,
+        "error": false,
+        "fileEdits": false,
+        "fusion": false,
+        "interactionId": false,
+        "isUserRequested": false,
+        "mcpMeta": false,
+        "model": false,
+        "parentToolCallId": false,
+        "programToolCallId": false,
+        "result": false,
+        "rte": false,
+        "sandboxed": false,
+        "shellExecution": false,
+        "success": true,
+        "toolCallId": true,
+        "toolDescription": false,
+        "toolTelemetry": false,
+        "toolUsage": false,
+        "turnId": false
+      }
+    }
+  },
+  "nested": {
+    "WorkingDirectoryContext": {
+      "baseCommit": false,
+      "branch": false,
+      "cwd": true,
+      "gitRoot": false,
+      "headCommit": false,
+      "hostType": false,
+      "pendingGitContext": false,
+      "repository": false,
+      "repositoryHost": false
+    },
+    "AssistantMessageToolRequest": {
+      "arguments": false,
+      "caller": false,
+      "intentionSummary": false,
+      "mcpServerDisplayName": false,
+      "mcpServerName": false,
+      "mcpToolName": false,
+      "name": true,
+      "toolCallId": true,
+      "toolTitle": false,
+      "type": false
+    },
+    "ToolExecutionCompleteError": {
+      "code": false,
+      "message": true,
+      "remediation": false
+    },
+    "ToolExecutionCompleteResult": {
+      "binaryResultsForLlm": false,
+      "citableSources": false,
+      "content": true,
+      "contents": false,
+      "detailedContent": false,
+      "mcpMeta": false,
+      "mcpResultMeta": false,
+      "structuredContent": false,
+      "uiResource": false
+    }
+  }
+}

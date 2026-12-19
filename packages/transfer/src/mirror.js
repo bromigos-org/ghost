@@ -1,4 +1,4 @@
-// ghost finds your Claude Code and Codex sessions by itself and keeps them current: each one this computer has
+// ghost finds your Claude Code, Codex and Copilot CLI sessions by itself and keeps them current: each one this computer has
 // is a mirror, listed with ghost's own sessions, updated as more work happens in it, and continued in ghost
 // as a fork that keeps its link to the source.
 //
@@ -574,8 +574,10 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
         codex = newest
       }
     }
+    const copilot = roots["copilot-cli"]
+    if (copilot && fs.existsSync(copilot)) list.push(copilot, ...sub(copilot).slice(-500))
     // Before a folder exists, watch where it will appear.
-    for (const root of Object.values(roots)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
+    for (const root of Object.values(roots).filter(Boolean)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
     return [...new Set(list)]
   }
   const rewatch = () => {

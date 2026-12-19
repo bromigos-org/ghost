@@ -12,7 +12,7 @@
 import fs from "node:fs"
 import { readEvents } from "../../session/src/index.js"
 
-export const TOOLS = ["claude-code", "codex", "ghost"]
+export const TOOLS = ["claude-code", "codex", "copilot-cli", "ghost"]
 
 // A session file's records from byte `start` to `end` (default: its size), read in 8 MB pieces so a file of
 // any size works. Only whole lines count: a last line still being written is left for the next read.
@@ -157,7 +157,44 @@ export function codexReader({ seed = [], meta: known = {} } = {}) {
   }
 }
 
-export const READERS = { "claude-code": claudeCodeReader, codex: codexReader }
+// Copilot CLI: <COPILOT_HOME or ~/.copilot>/session-state/<id>/events.jsonl, one event per line:
+// { type, data, id, parentId, timestamp } (the event types of @github/copilot-sdk's generated
+// session-events.d.ts). The conversation is user.message, assistant.message (its toolRequests are the
+// calls) and tool.execution_complete (the results). Events of its subagents (they carry an agentId, or a
+// parentToolCallId) and its reasoning are left out.
+export function copilotCliReader({ seed = [], meta: known = {} } = {}) {
+  const h = history("copilot-cli", seed)
+  let meta = { ...known }
+  const calls = new Set(seed.flatMap((turn) => turn.tools.map((entry) => entry.call)))
+  const call = (id, name, input, at) => {
+    if (!id || calls.has(id)) return
+    calls.add(id)
+    h.call(id, name ?? "tool", input, at)
+  }
+  return {
+    push(record) {
+      const data = record?.data
+      if (!data || typeof data !== "object") return
+      if (record.type === "session.start" || record.type === "session.resume") {
+        meta = { ...meta, id: meta.id ?? data.sessionId, cwd: data.context?.cwd ?? meta.cwd, version: data.copilotVersion ?? meta.version, started: meta.started ?? data.startTime ?? record.timestamp ?? null, model: data.selectedModel ?? meta.model }
+        return
+      }
+      if (record.type === "session.model_change" && data.newModel) meta.model = data.newModel
+      if (record.agentId || data.parentToolCallId) return
+      if (record.type === "user.message") h.user(String(data.content ?? ""), record.timestamp)
+      else if (record.type === "assistant.message") {
+        if (data.model) meta.model = data.model
+        if (typeof data.content === "string" && data.content.trim()) h.assistant(data.content, record.timestamp)
+        for (const request of Array.isArray(data.toolRequests) ? data.toolRequests : []) call(request.toolCallId, request.name, request.arguments, record.timestamp)
+      } else if (record.type === "tool.execution_start") call(data.toolCallId, data.toolName, data.arguments, record.timestamp)
+      else if (record.type === "tool.execution_complete") h.result(data.toolCallId, data.success ? (data.result?.content ?? "") : `error: ${data.error?.message ?? data.result?.content ?? ""}`, Boolean(data.success))
+    },
+    done: () => h.done({ id: meta.id ?? null, cwd: meta.cwd ?? null, version: meta.version ?? null, model: meta.model ?? null, started: meta.started ?? null }),
+    prune: (head, tail) => h.prune(head, tail),
+  }
+}
+
+export const READERS = { "claude-code": claudeCodeReader, codex: codexReader, "copilot-cli": copilotCliReader }
 
 export function readClaudeCode(file) {
   const reader = claudeCodeReader()
@@ -167,6 +204,12 @@ export function readClaudeCode(file) {
 
 export function readCodex(file) {
   const reader = codexReader()
+  readRecords(file, (record) => reader.push(record))
+  return reader.done()
+}
+
+export function readCopilotCli(file) {
+  const reader = copilotCliReader()
   readRecords(file, (record) => reader.push(record))
   return reader.done()
 }
@@ -204,6 +247,7 @@ export function detectTool(file) {
   for (const record of first.slice(0, 20)) {
     if (record.type === "session_meta" || record.type === "response_item") return "codex"
     if ((record.type === "user" || record.type === "assistant") && record.sessionId) return "claude-code"
+    if (/^(session|user|assistant|tool)\./.test(record.type ?? "") && record.data && typeof record.data === "object" && typeof record.id === "string") return "copilot-cli"
   }
   return null
 }
@@ -211,5 +255,6 @@ export function detectTool(file) {
 export function readSession(file, tool = detectTool(file)) {
   if (tool === "claude-code") return readClaudeCode(file)
   if (tool === "codex") return readCodex(file)
+  if (tool === "copilot-cli") return readCopilotCli(file)
   throw new Error(`can't tell which tool wrote ${file}; name it (${TOOLS.join(", ")})`)
 }
