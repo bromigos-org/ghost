@@ -59,6 +59,8 @@ export function copyPlain(from, to, { limit = STORE_LIMIT, within = null } = {})
     if (handle !== null) fs.closeSync(handle)
   }
 }
+// Where the box's ghost finds the relay to its Claude boxes (packages/box claude.js): beside its way out.
+export const CLAUDE_RELAY = "/run/ghost-out/c"
 export const BOX = { home: "/home/ghost", ghost: "/opt/ghost", node: "/opt/node", host: "/opt/opencode", conf: "/run/ghost", way: "/run/ghost-out/s" }
 
 // `--read <folder>`: a folder let into the box read-only, at its own path. Never one that holds keys or sign-ins
@@ -73,7 +75,8 @@ const real = (file) => {
   }
 }
 const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
-export function keptOut({ home = os.homedir(), env = process.env } = {}) {
+// extra: more [what, folders] to keep out (your Claude Code plan folders and the sandbox's own, from ghost.json).
+export function keptOut({ home = os.homedir(), env = process.env, extra = [] } = {}) {
   const config = env.XDG_CONFIG_HOME || path.join(home, ".config")
   const data = env.XDG_DATA_HOME || path.join(home, ".local", "share")
   const state = env.XDG_STATE_HOME || path.join(home, ".local", "state")
@@ -87,11 +90,13 @@ export function keptOut({ home = os.homedir(), env = process.env } = {}) {
     ["your browsers' and mail's profiles", [".mozilla", ".thunderbird", ".var", ".pki", "snap"].map((name) => path.join(home, name)).concat(["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera"].map((name) => path.join(config, name)))],
     ["your cloud and cluster sign-ins", [".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".terraform.d"].map((name) => path.join(home, name))],
     ["your password store", [path.join(home, ".password-store")]],
+    ["your Claude Code sign-in", [path.join(home, ".claude"), path.join(home, ".claude.json")]],
+    ...extra,
     ...(env.XDG_RUNTIME_DIR ? [["your runtime folder, with your keyring's and other programs' sockets", [env.XDG_RUNTIME_DIR]]] : []),
   ].map(([what, folders]) => [what, [...new Set(folders.map(real))]])
 }
 
-export function readable(folder, { home = os.homedir(), env = process.env, say = () => {} } = {}) {
+export function readable(folder, { home = os.homedir(), env = process.env, say = () => {}, extra = [] } = {}) {
   let at
   try {
     at = fs.realpathSync(folder)
@@ -101,7 +106,7 @@ export function readable(folder, { home = os.homedir(), env = process.env, say =
   if (!fs.statSync(at).isDirectory()) throw new Error(`--read takes a folder, and ${folder} is not one`)
   const realHome = real(home)
   if (at === "/" || realHome === at || realHome.startsWith(`${at}/`)) throw new Error(`--read ${folder} would let in your home folder`)
-  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, kept))) throw new Error(`--read ${folder} would let in ${what}`)
+  for (const [what, folders] of keptOut({ home, env, extra })) if (folders.some((kept) => overlaps(at, kept))) throw new Error(`--read ${folder} would let in ${what}`)
   // The box's /tmp is its own, made before what is let in, so a folder below it can still come in.
   if (at === "/tmp" || ["/home/ghost", "/opt", "/work", "/run", "/proc", "/dev", "/usr", "/etc"].some((box) => overlaps(at, box))) throw new Error(`--read ${folder}: the box has a folder of its own there`)
   if (at.startsWith(`${realHome}/`)) say(`ghost: --read lets ${at} into the sandbox, read-only`)
@@ -109,7 +114,7 @@ export function readable(folder, { home = os.homedir(), env = process.env, say =
 }
 
 // The flags of `ghost --sandbox`, taken out of `argv`: { on, argv, hosts, maxRequests, reads }.
-export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say = () => {} } = {}) {
+export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say = () => {}, extra = [] } = {}) {
   const rest = []
   const hosts = []
   const reads = []
@@ -134,7 +139,7 @@ export function sandboxFlags(argv, { home = os.homedir(), env = process.env, say
     } else rest.push(argv[at])
   }
   if (given && !on) throw new Error(`${given} belongs to --sandbox`)
-  return { on, argv: rest, hosts: on ? hostList(hosts) : null, maxRequests, reads: on ? reads.map((folder) => readable(folder, { home, env, say })) : [] }
+  return { on, argv: rest, hosts: on ? hostList(hosts) : null, maxRequests, reads: on ? reads.map((folder) => readable(folder, { home, env, say, extra })) : [] }
 }
 
 const exists = (file) => fs.existsSync(file)
@@ -142,9 +147,24 @@ const exists = (file) => fs.existsSync(file)
 const quote = (word) => `'${String(word).replace(/'/g, "'\\''")}'`
 // What every box has: its own user, processes, hostname, /tmp, /dev and /proc, no network, the system's programs to
 // read, and of /etc only what a program needs to find a library, a certificate and its own user.
+// The first of `signIns` (Claude sign-in folders) that is, is in, or holds one of `given` (what a box gets), or null.
+// By real paths; "/" itself is not counted as holding them.
+export function signInExposed(signIns, given) {
+  const near = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+  const places = given.map((at) => real(at)).filter((at) => at !== "/")
+  return signIns.map((folder) => real(folder)).find((folder) => places.some((at) => near(at, folder))) ?? null
+}
+
+export const SYSTEM_DIRS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64"]
+const ETC = ["ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "java", "java-openjdk"]
+// What every box gets from this computer whatever it is for: the system's folders and a few of /etc (as their real
+// paths). No Claude sign-in folder may be in or hold one of these.
+export function automaticMounts() {
+  return [...SYSTEM_DIRS.filter(exists), ...ETC.map((name) => `/etc/${name}`).filter(exists)].map((at) => real(at))
+}
 export function boxArgs({ conf, terminal = false, network = null, binds = [], env = {} }) {
-  const system = ["/usr", ...["/bin", "/sbin", "/lib", "/lib32", "/lib64"].filter((dir) => exists(dir))]
-  const etc = ["ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "java", "java-openjdk"].map((name) => `/etc/${name}`).filter(exists)
+  const system = ["/usr", ...SYSTEM_DIRS.slice(1).filter((dir) => exists(dir))]
+  const etc = ETC.map((name) => `/etc/${name}`).filter(exists)
   return [
     "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net", "--unshare-cgroup-try",
     "--disable-userns", "--die-with-parent", "--cap-drop", "ALL", "--hostname", "ghost",
@@ -205,7 +225,9 @@ export function plainer() {
 
 // Your ghost.json for the inside: the same models, chains and limits, with each server's address leading to the
 // sender and no key. What could carry a secret or lead outside (accounts, tickets, MCP servers, plugins) stays out.
-export function innerConfig(user, routes) {
+// claude: whether the CC: rungs run here, on a Claude box of their own (packages/box claude.js): the box's ghost.json
+// then keeps "claude" with its lead only (no program, folder or sign-in), and says the relay is there.
+export function innerConfig(user, routes, { claude = false } = {}) {
   const at = (name) => ({ url: `http://127.0.0.1:${PORT}/m/${name}`, key: "none" })
   const kept = Object.fromEntries(["models", "fallover", "delegation", "tasks", "guard", "jobs"].filter((name) => name in user).map((name) => [name, user[name]]))
   const servers = Object.keys(routes).filter((name) => name !== "gateway" && !name.startsWith("acct-"))
@@ -217,7 +239,9 @@ export function innerConfig(user, routes) {
     ...kept,
     ...(routes.gateway ? { gateway: at("gateway") } : {}),
     ...(servers.length ? { servers: Object.fromEntries(servers.map((name) => [name, at(name)])) } : {}),
-    ...(Object.keys(own).length ? { accounts: own, sandbox: { accounts: Object.fromEntries(Object.keys(own).map((id) => [id, at(`acct-${id}`).url])) } } : {}),
+    ...(Object.keys(own).length ? { accounts: own } : {}),
+    ...(claude ? { claude: user.claude?.lead === true ? { lead: true } : true } : {}),
+    ...(Object.keys(own).length || claude ? { sandbox: { ...(Object.keys(own).length ? { accounts: Object.fromEntries(Object.keys(own).map((id) => [id, at(`acct-${id}`).url])) } : {}), ...(claude ? { claude: CLAUDE_RELAY } : {}) } } : {}),
     mirror: false,
   }
 }
@@ -242,12 +266,15 @@ export function writeConf(conf, { name = "ghost", email = "ghost@localhost" } = 
 }
 
 // One session. `routes`: { <server>: { url, key, ca } }. -> its exit code.
-export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap" }) {
+// claude: for the CC: rungs, async ({ conf, ghost }) -> null or what startClaudeRelay takes (packages/box claude.js),
+// asked once the box's settings folder is made, so that the check of Claude Code runs in a Claude box like a session's.
+// signIns: folders of Claude sign-ins (your usual one, your plans', the sandbox's): none may be in what the box gets.
+export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts, maxRequests, reads = [], ghost, binary, env = process.env, say = (line) => console.error(line), bwrap = "bwrap", claude = null, signIns = [] }) {
   const command = argv.find((arg) => !arg.startsWith("-"))
   const serving = command === "serve"
   const terminal = command !== "run" && !serving
   if (terminal && argv.some((arg) => !arg.startsWith("-") && !/^ses_/.test(arg))) throw new Error("--sandbox opens the folder you are in, or takes `run` or `serve`: ghost --sandbox, ghost --sandbox run \"...\", ghost --sandbox serve")
-  if (!Object.keys(routes).length) throw new Error("--sandbox reaches your models through a gateway or a server of yours (ghost setup), and none is connected. Plans and API keys signed in with `ghost setup accounts` don't work in the sandbox yet")
+  if (!Object.keys(routes).length) throw new Error("--sandbox reaches your models through a gateway or a server of yours (ghost setup), and none is connected. Plans and API keys connected with `ghost setup accounts` work in the sandbox too")
   const repository = repositoryOf(cwd)
   const name = path.basename(repository.root).replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "") || "work"
   const id = `${new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}-${crypto.randomBytes(2).toString("hex")}`
@@ -262,11 +289,13 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
   const inHome = path.join(home, ".local", "share", "ghost-shift")
   for (const dir of [home, conf, out, ctl]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const write = writeConf(conf, { name: repository.name || "ghost", email: repository.email || "ghost@localhost" })
-  write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes), null, 2)}\n`)
+  const cc = claude ? await claude({ conf, ghost, repository: repository.root }).catch((error) => (say(`ghost: the CC: rungs are left out of the sandbox: ${error.message}`), null)) : null
+  write("config/ghost-shift/ghost.json", `${JSON.stringify(innerConfig(user, routes, { claude: Boolean(cc) }), null, 2)}\n`)
   const runtime = env.XDG_RUNTIME_DIR && env.XDG_RUNTIME_DIR.length < 70 && exists(env.XDG_RUNTIME_DIR) ? env.XDG_RUNTIME_DIR : os.tmpdir()
   const way = fs.mkdtempSync(path.join(runtime, "ghost-b-"))
   const inner = `/work/${name}`
   let outside = null
+  let relay = null
   let keep = false
   try {
     const no = whyNot({ terminal, conf, bwrap })
@@ -288,6 +317,8 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
     if (repository.dirty) say("ghost: what you have not committed is not in the sandbox")
 
     outside = await startOutside({ file: path.join(way, "s"), routes, hosts, maxRequests })
+    // claude.js needs this file's box: it is loaded here, after both are.
+    if (cc) relay = await (await import("./claude.js")).startClaudeRelay({ file: path.join(way, "c"), claude: cc, conf, ghost, bwrap, note: (line) => say(`ghost: ${line}`) })
     const node = fs.realpathSync(process.execPath)
     const binds = [
       ["--bind", home, BOX.home],
@@ -299,6 +330,9 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
       ...reads.map((folder) => ["--ro-bind", folder, folder]),
       ...(serving ? [["--bind", ctl, "/run/user/ghost-shift"]] : []),
     ]
+    // No Claude sign-in folder is in, or is, anything the box gets: its system folders, ghost's, the repository's copy.
+    const exposed = signInExposed(signIns, [...automaticMounts(), ...binds.map((bind) => bind[1])])
+    if (exposed) throw new Error(`a Claude sign-in folder (${exposed}) is in what the sandbox would see; move it, or the sandbox can't start`)
     const proxy = `http://127.0.0.1:${PORT}`
     const direct = "127.0.0.1,localhost,::1"
     const boxEnv = {
@@ -397,6 +431,7 @@ export async function runSandboxed({ argv, cwd, root: data, routes, user, hosts,
     return code
   } finally {
     outside?.close()
+    relay?.close()
     fs.rmSync(way, { recursive: true, force: true })
     if (keep) {
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 2 })

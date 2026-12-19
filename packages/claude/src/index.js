@@ -29,6 +29,8 @@ import os from "node:os"
 import path from "node:path"
 
 import { CHILD_ENV, claudeArgs, NO_SETTINGS, programIdentity } from "./child.js"
+import { keptOut } from "../../box/src/index.js"
+import { SANDBOX_FOLDER } from "../../box/src/claude.js"
 import { isKeyName } from "../../keys/src/index.js"
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
@@ -44,8 +46,93 @@ const METHOD_WORDS = { api_key: "an API key", api_key_helper: "an API key helper
 export function claudeConfig(config = {}) {
   const own = config.claude
   if (own === undefined || own === null || own === false) return null
-  if (own === true) return { command: "claude", lead: false, accounts: [] }
-  return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [] }
+  if (own === true) return { command: "claude", lead: false, accounts: [], sandbox: null }
+  return { command: own.command ?? "claude", lead: own.lead === true, accounts: Array.isArray(own.accounts) ? own.accounts : [], sandbox: typeof own.sandbox === "string" ? own.sandbox : null }
+}
+
+// A settings.json that holds only how Claude Code looks (its first start asks for a theme and writes it there).
+const LOOKS = new Set(["theme", "$schema"])
+function onlyLooks(file) {
+  try {
+    if (fs.statSync(file).size > 4096) return false
+    const settings = JSON.parse(fs.readFileSync(file, "utf8"))
+    return settings && typeof settings === "object" && !Array.isArray(settings) && Object.keys(settings).every((key) => LOOKS.has(key))
+  } catch {
+    return false
+  }
+}
+
+// Claude Code's runtime folders: logs, caches, its own backups and plugin cache. The only ones of a sandbox folder that
+// may hold anything; the rest (sessions, projects, history, todos, your settings and tools) must be empty.
+const RUNTIME = ["debug", "telemetry", "statsig", "cache", "backups", "ide", "plugins"]
+// What a Claude Code folder made for the sandbox must not hold: things of yours, a sign that it is one you use.
+const YOURS = ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings.json", "agents", "commands", "skills", "hooks", "output-styles", "projects", "history.jsonl"]
+
+// Why `folder` can't be the sandbox's Claude sign-in (ghost.json "claude": { "sandbox": "~/.claude-sandbox" }), or
+// null. It must be a folder of its own, signed in to for the sandbox alone: not your usual one, not one of your plan
+// folders, and with nothing of yours in it. Only names are looked at, never what is in the sign-in.
+// allowUnsigned: a folder with no sign-in in it yet passes (ghost setup --sandbox-sign-in, before signing in).
+// allowMissing: a folder that isn't there yet passes the rules of where it may be (before it is made).
+export function sandboxFolderWhy(folder, config = {}, env = process.env, { allowUnsigned = false, allowMissing = false } = {}) {
+  const own = claudeConfig(config)
+  // A bare "~" is your home too.
+  const at = accountFolder(folder === "~" ? "~/" : folder, env)
+  const above = (a, b) => a === "/" || a === b || b.startsWith(`${a}/`)
+  const overlaps = (a, b) => above(a, b) || above(b, a)
+  const home = accountFolder("~/", env).replace(/\/+$/, "") || "/"
+  if (above(at, home)) return `${folder} is your home folder or above it; the sandbox takes a folder made for it alone`
+  if (overlaps(at, accountFolder("~/.claude", env))) return `${folder} is your usual Claude Code folder, or in it or above it; the sandbox takes one made for it alone`
+  if ((own?.accounts ?? []).some((one) => overlaps(at, accountFolder(one, env)))) return `${folder} is one of your Claude plan folders, or in one or above one; the sandbox takes one made for it alone`
+  // Never a folder that holds keys or sign-ins, nor one in such a folder or above it (packages/box keptOut).
+  for (const [what, folders] of keptOut({ home, env })) if (folders.some((kept) => overlaps(at, kept))) return `${folder} would let in ${what}; the sandbox takes a folder made for it alone`
+  let names
+  try {
+    const stat = fs.lstatSync(at)
+    if (!stat.isDirectory()) return `${folder} is not a folder`
+    names = fs.readdirSync(at)
+  } catch {
+    return allowMissing && !fs.existsSync(at) ? null : `there is no folder ${folder}`
+  }
+  // Only what Claude Code and the Claude box put there: anything else, or anything that can't be looked at, is a sign
+  // that the folder is used for more.
+  const { signIn, locks, scratch, hidden } = SANDBOX_FOLDER
+  const allowed = (name) => name === signIn || locks.includes(name) || scratch.includes(name) || hidden.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)
+  // Each by what it must be: the sign-in's locks and Claude Code's settings file plain files of this folder alone; the
+  // box's hiding places for your files (history, settings, instructions) empty plain files; its other places folders.
+  const plainAlone = (entry) => entry.isFile() && entry.nlink === 1
+  const strange = []
+  for (const name of names) {
+    let entry
+    try {
+      entry = fs.lstatSync(path.join(at, name))
+    } catch {
+      strange.push(name)
+      continue
+    }
+    let fine
+    if (name === signIn) fine = true
+    else if (locks.includes(name) || /^\.claude\.json(\.backup.*)?$/.test(name)) fine = plainAlone(entry)
+    // settings.json may hold what Claude Code's first start writes there (its look: the theme), and nothing more.
+    else if (name === "settings.json" && plainAlone(entry) && entry.size > 0) fine = onlyLooks(path.join(at, name))
+    else if (hidden.includes(name)) fine = plainAlone(entry) && entry.size === 0
+    else if (scratch.includes(name)) {
+      // Claude Code's own runtime folders (logs, caches) may hold what it wrote; your settings, instructions, tools
+      // and sessions (YOURS, projects among them) only as the box leaves them, empty. A folder that can't be looked
+      // into is not accepted.
+      let inside = null
+      try {
+        inside = entry.isDirectory() ? fs.readdirSync(path.join(at, name)) : null
+      } catch {}
+      fine = Array.isArray(inside) && (RUNTIME.includes(name) || inside.length === 0)
+    } else fine = false
+    if (!fine) strange.push(name)
+  }
+  if (strange.length) return `${folder} holds things that are not the sandbox's (${strange.sort().join(", ")}); the sandbox takes a folder made for it alone`
+  // The sign-in itself: a plain file of this folder alone (no link, no second name elsewhere). Never read.
+  const sign = fs.lstatSync(path.join(at, signIn), { throwIfNoEntry: false })
+  if (!sign) return allowUnsigned ? null : `nothing is signed in in ${folder}: run ghost setup --claude --sandbox-sign-in ${folder}`
+  if (!sign.isFile() || sign.nlink !== 1) return `the sign-in in ${folder} is not a plain file of that folder alone`
+  return null
 }
 
 // An account's folder on disk, always absolute: "~/" is your home folder (HOME, else the system's idea of it).
@@ -85,13 +172,50 @@ export function withLead(config = {}) {
 
 // Problems with ghost.json's "claude" ([] when sound).
 export function validateClaude(own) {
-  const shape = '"claude" is true, false or { "command": "claude", "lead": false, "accounts": ["~/.claude-work"] }'
+  const shape = '"claude" is true, false or { "command": "claude", "lead": false, "accounts": ["~/.claude-work"], "sandbox": "~/.claude-sandbox" }'
   if (own === undefined || own === null || typeof own === "boolean") return []
   if (typeof own !== "object" || Array.isArray(own)) return [shape]
   const folder = (v) => typeof v === "string" && (v.startsWith("/") || v.startsWith("~/")) && v.length > 2
   const accounts = (v) => Array.isArray(v) && v.every(folder) && new Set(v).size === v.length
-  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean", accounts }
+  const known = { command: (v) => typeof v === "string" && v.trim() !== "", lead: (v) => typeof v === "boolean", accounts, sandbox: folder }
   return Object.entries(own).some(([key, value]) => !known[key]?.(value)) ? [shape] : []
+}
+
+// The program for anything of the sandbox's (its sign-in, its check, its sessions): named by a whole path or ~/..., or a
+// bare name found on the whole (absolute) folders of PATH; never one in the repository `within` (or the one you are in),
+// nor one that starts a program from there (`files`: every file it starts, if known). -> { file } or { why }.
+export function trustedClaude(command = "claude", { env = process.env, within = repositoryAround(process.cwd()), files = (file) => [file] } = {}) {
+  if (command.includes("/") && !command.startsWith("/") && !command.startsWith("~/")) return { why: `Claude Code is named ${command}; for the sandbox, name it by a whole path (/...) or ~/...` }
+  const PATH = (env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir)).join(path.delimiter)
+  const file = findClaude(command, { ...env, PATH })
+  if (!file) return { why: `there is no ${command} program on your PATH's whole folders` }
+  if (within) {
+    const root = (() => {
+      try {
+        return fs.realpathSync(within)
+      } catch {
+        return within
+      }
+    })()
+    const inside = (one) => {
+      try {
+        const at = fs.realpathSync(one)
+        return at === root || at.startsWith(`${root}/`)
+      } catch {
+        return false
+      }
+    }
+    if (inside(file) || files(file).some(inside)) return { why: "Claude Code would be a program in this repository; the sandbox doesn't run one from there" }
+  }
+  return { file: fs.realpathSync(file) }
+}
+
+// The repository a folder is in (the folder with .git, going up), or null.
+export function repositoryAround(folder) {
+  for (let at = path.resolve(folder); ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, ".git"))) return at
+    if (path.dirname(at) === at) return null
+  }
 }
 
 // The program on disk: a path as it is, a name from PATH. null when there is none.
@@ -124,8 +248,9 @@ export function childEnv(env = process.env) {
   return out
 }
 
+// Run where nothing is: not in a repository, whose settings Claude Code might otherwise look at.
 const run = (file, args, env, timeout) =>
-  new Promise((resolve) => execFile(file, args, { env, timeout, encoding: "utf8" }, (error, stdout) => resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: stdout ?? "" })))
+  new Promise((resolve) => execFile(file, args, { env, timeout, killSignal: "SIGKILL", cwd: os.tmpdir(), encoding: "utf8" }, (error, stdout) => resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: stdout ?? "" })))
 
 const older = (a, b) => {
   const [x, y] = [a, b].map((v) => v.split(".").map(Number))
@@ -137,29 +262,37 @@ const older = (a, b) => {
 // { ready, file, version, method, why } (why: plain words when it is not ready). With accounts in ghost.json, also
 // `accounts`: [{ folder, ready, method, why }], your usual sign-in first (folder null); ready when any one is.
 // box: for `ghost --sandbox`, the check runs in the Claude box (packages/box claude.js checkBox).
-export async function claudeStatus({ command = "claude", accounts = [] } = {}, { env = process.env, timeoutMs = 10_000, box = null } = {}) {
+// only: ask about these sign-in folders alone, not your usual one (the sandbox's: claudeStatus({ accounts: [it] },
+// { only: true })).
+export async function claudeStatus({ command = "claude", accounts = [] } = {}, { env = process.env, timeoutMs = 10_000, box = null, only = false } = {}) {
   const file = findClaude(command, env)
   const none = { ready: false, file, version: null, method: null }
   if (!file) return { ...none, why: `there is no ${command} program here: install Claude Code, then run it once and sign in (/login)` }
   const own = childEnv(env)
-  const versionRun = await run(file, ["--version"], own, timeoutMs)
+  // In the sandbox (box), the program is asked in a Claude box too: its version with no sign-in, each sign-in with
+  // that folder alone (packages/box claude.js checkBox's run).
+  const boxed = box ? box(file) : null
+  let target = file
+  const ask = boxed?.run ? (args, folder) => boxed.run(args, { folder, timeoutMs }) : (args, folder) => run(target, args, accountEnvAt(env, folder), timeoutMs)
+  const versionRun = boxed?.run ? await ask(["--version"], null) : await run(file, ["--version"], own, timeoutMs)
   const version = versionRun.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null
   if (!version) return { ...none, why: `${file} did not say its version` }
   if (older(version, MIN_VERSION)) return { ...none, version, why: `Claude Code ${version} is too old (needs ${MIN_VERSION} or later): run claude update` }
-  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000), box: box ? box(file) : null })
+  const text = await textOnly(file, version, { env, timeoutMs: Math.max(timeoutMs, 30_000), box: boxed })
   if (!text.ok) return { ...none, version, why: text.why }
   // The program ghost asks and starts is the one that was checked: its real path, and the file as it was then
   // (`identity`, which createClaudeChild compares before each start).
   const checked = text.real
+  target = checked
   const ignored = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"].filter((name) => env[name])
   const note = ignored.length ? ` (${ignored.join(", ")} in the environment ${ignored.length === 1 ? "is" : "are"} not used: ghost uses only your own sign-in on this computer)` : ""
   // One sign-in per folder on disk: your usual folder, and a folder named twice, count once.
   const seen = new Set([accountFolder("~/.claude", env)])
   accounts = accounts.filter((folder) => !seen.has(accountFolder(folder, env)) && seen.add(accountFolder(folder, env)))
   // Each folder is resolved once: the program is checked, and later started, in that same folder (`path`).
-  const signIns = await Promise.all([null, ...accounts].map(async (folder) => {
+  const signIns = await Promise.all([...(only ? [] : [null]), ...accounts].map(async (folder) => {
     const dir = folder ? accountFolder(folder, env) : null
-    return { ...(await signIn(checked, accountEnvAt(env, dir), folder, timeoutMs, folder ? "" : note)), path: dir }
+    return { ...(await signIn((args) => ask(args, dir), folder, folder ? "" : note)), path: dir }
   }))
   const [usual] = signIns
   const ready = signIns.some((one) => one.ready)
@@ -168,8 +301,8 @@ export async function claudeStatus({ command = "claude", accounts = [] } = {}, {
 }
 
 // One sign-in, from `claude auth status` with its environment: { folder, ready, method, why }.
-async function signIn(file, env, folder, timeoutMs, note = "") {
-  const statusRun = await run(file, [...NO_SETTINGS, "auth", "status"], env, timeoutMs)
+async function signIn(ask, folder, note = "") {
+  const statusRun = await ask([...NO_SETTINGS, "auth", "status"])
   const where = folder ? `CLAUDE_CONFIG_DIR=${folder} claude` : "claude"
   let status
   try {

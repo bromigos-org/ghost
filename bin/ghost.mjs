@@ -149,7 +149,7 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
-import { claudeConfig, claudeStatus, validateClaude, withLead } from "../packages/claude/src/index.js"
+import { accountFolder, claudeConfig, claudeStatus, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
 import { accountsCommand } from "../packages/providers/src/cli.js"
 import { validateAccounts, withAccounts } from "../packages/providers/src/index.js"
 import { openHost } from "../adapters/opencode/lib/private.js"
@@ -172,7 +172,8 @@ import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
-import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
+import { automaticMounts, runSandboxed, sandboxFlags, signInExposed } from "../packages/box/src/index.js"
+import { checkBox, claudeProgram } from "../packages/box/src/claude.js"
 import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
@@ -353,12 +354,17 @@ function byName(listed, routes) {
 
 // Your own Claude Code (ghost.json "claude", packages/claude), asked whether it is signed in: null when it is
 // not connected.
-const claudeNow = async (user = userConfig()) => (claudeConfig(user) ? claudeStatus(claudeConfig(user)) : null)
+// In the sandbox, Claude Code is outside it: the CC: rungs go to the relay (packages/box claude.js), which the part of
+// ghost outside started only after it checked the program and its sign-in for the sandbox.
+const claudeNow = async (user = userConfig()) => {
+  if (process.env.GHOST_SANDBOX) return user.sandbox?.claude ? { ready: true, file: "claude-box", relay: user.sandbox.claude, version: null, method: "claude.ai", why: null } : null
+  return claudeConfig(user) ? claudeStatus(claudeConfig(user)) : null
+}
 const enginesOf = (claude) => new Set(claude?.ready ? ["claude-code"] : [])
 // The sign-ins the CC: rungs take turns on: only those signed in now, your usual one (null) first.
 const claudeOptions = (claude) =>
   claude?.ready
-    ? { engines: ["claude-code"], claude: { file: claude.file, identity: claude.identity, node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.path) } : {}) } }
+    ? { engines: ["claude-code"], claude: { file: claude.file, identity: claude.identity, ...(claude.relay ? { relay: claude.relay } : {}), node: process.execPath, ...(claude.accounts ? { accounts: claude.accounts.filter((one) => one.ready).map((one) => one.path) } : {}) } }
     : {}
 
 // The instruction files and skill folders ghost adds (packages/context): OpenCode's `instructions` and
@@ -1011,12 +1017,72 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   const taken = namedServers().find((server) => server.name.startsWith("acct-"))
   if (taken) throw new Error(`--sandbox keeps the names that start with acct- for accounts, and a server of yours is called ${taken.name}`)
   const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }]), ...Object.entries(accountRoutes(keys)), ...Object.entries(planRoutes)])
-  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
+  // The CC: rungs: on the sign-in made for the sandbox alone, in a Claude box of their own, checked in one first.
+  const claude = async ({ conf, ghost, repository }) => {
+    const own = claudeConfig(user)
+    if (!own) return null
+    // The program: named by a whole path, ~/..., or a bare name found on the absolute folders of PATH; never one from
+    // the repository the session is for.
+    if (own.command.includes("/") && !own.command.startsWith("/") && !own.command.startsWith("~/")) throw new Error(`ghost.json names Claude Code as ${own.command}; the sandbox takes a whole path (/...) or ~/...`)
+    const trustedPath = (process.env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir)).join(path.delimiter)
+    if (!own.sandbox) {
+      console.error("ghost: the CC: rungs are left out of the sandbox: it needs a Claude sign-in of its own (ghost setup --claude --sandbox-sign-in)")
+      return null
+    }
+    // The folder as it is now, held to: the same folder (by where it is and what it is on disk) at every start, and
+    // still one made for the sandbox alone.
+    const folder = accountFolder(own.sandbox)
+    const why = sandboxFolderWhy(own.sandbox, user)
+    if (why) throw new Error(why)
+    const stamp = (() => {
+      const stat = fs.statSync(folder)
+      return `${stat.dev}:${stat.ino}`
+    })()
+    // Your other Claude folders (your usual one is kept out always): never part of the program's files in a box.
+    const kept = [["your Claude Code sign-ins", [...own.accounts.map((one) => accountFolder(one)), folder]]]
+    // Before anything is run: the program, and every file it starts, is not one of the repository's.
+    const inRepository = (file) => {
+      const at = fs.realpathSync(file)
+      const root = fs.realpathSync(repository)
+      return at === root || at.startsWith(`${root}/`)
+    }
+    const chosen = trustedClaude(own.command, { within: repository, files: (file) => claudeProgram(file, { extra: kept }).files })
+    if (chosen.why) throw new Error(chosen.why)
+    // Before any Claude box: none of your Claude sign-ins is in what it would get from the computer.
+    const signInsHere = [accountFolder("~/.claude"), ...own.accounts.map((one) => accountFolder(one)), folder].filter((one) => fs.existsSync(one))
+    const exposed = signInExposed(signInsHere, [...automaticMounts(), ...claudeProgram(chosen.file, { extra: kept }).binds.map((bind) => bind[1])])
+    if (exposed) throw new Error(`a Claude sign-in folder (${exposed}) is in what a Claude box would get`)
+    const status = await claudeStatus({ command: chosen.file, accounts: [folder] }, { env: { ...process.env, PATH: trustedPath }, box: checkBox({ conf, ghost, extra: kept }), only: true })
+    if (status.file && inRepository(status.file)) throw new Error("Claude Code would be a program in this repository; the sandbox doesn't run one from there")
+    const signed = status.accounts?.find((one) => one.path === folder)
+    if (!status.file || !status.chain) throw new Error(status.why ?? "Claude Code could not be checked")
+    if (!signed?.ready) throw new Error(signed?.why ?? status.why ?? "the sandbox's sign-in does not work now")
+    const recheck = () => {
+      if (accountFolder(own.sandbox) !== folder) return "the sandbox's sign-in folder moved"
+      try {
+        const stat = fs.statSync(folder)
+        if (`${stat.dev}:${stat.ino}` !== stamp) return "the sandbox's sign-in folder changed"
+      } catch {
+        return "the sandbox's sign-in folder is gone"
+      }
+      return sandboxFolderWhy(own.sandbox, user)
+    }
+    return { file: status.file, identity: status.identity, chain: status.chain, folders: [folder], recheck, kept }
+  }
+  // Every Claude sign-in folder of yours, kept out of what the sandbox sees, whether or not the CC: rungs run there.
+  const own = claudeConfig(user)
+  const signIns = [accountFolder("~/.claude"), ...(own?.accounts ?? []).map((one) => accountFolder(one)), ...(own?.sandbox ? [accountFolder(own.sandbox)] : [])].filter((folder) => fs.existsSync(folder))
+  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary, claude, signIns })
 }
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).
 async function runHost(all, { session = true } = {}) {
-  const box = session ? sandboxFlags(all, { say: (line) => console.error(line) }) : { on: false, argv: all }
+  // Your Claude Code folders of ghost.json (plans, the sandbox's own) are kept out of --read like ~/.claude.
+  const claudeFolders = (() => {
+    const own = claudeConfig(userConfig())
+    return own ? [["your Claude Code sign-ins", [...own.accounts, ...(own.sandbox ? [own.sandbox] : [])].map((folder) => accountFolder(folder))]] : []
+  })()
+  const box = session ? sandboxFlags(all, { say: (line) => console.error(line), extra: claudeFolders }) : { on: false, argv: all }
   const argv = box.argv
   const host = opencodeHost()
   if (box.on) return sandboxed(box, host)

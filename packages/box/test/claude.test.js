@@ -99,7 +99,22 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.symlinkSync(path.join(install, "claude"), link)
   const viaLink = path.join(dir, "wrapper", "via-link")
   fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${link}' "$@"\n`, { mode: 0o755 })
-  assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), link])
+  // Here that name is in /tmp, one of the box's own places: it is not laid over them.
+  assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at === link))
+  // Elsewhere it is.
+  const outside = fs.mkdtempSync(path.join(ROOT, ".claude-link-test-"))
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }))
+  const linkOut = path.join(outside, "claude")
+  fs.symlinkSync(path.join(install, "claude"), linkOut)
+  fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${linkOut}' "$@"\n`, { mode: 0o755 })
+  assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), linkOut])
+  // A name that is not plain (with ".." or ".") is not bound; nor a program in one of your Claude plan folders.
+  // The spelling as the script has it, not tidied up: with "." and with "..".
+  for (const spelled of [`${outside}/./claude`, `${outside}/../${path.basename(outside)}/claude`, `${outside}//claude`]) {
+    fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${spelled}' "$@"\n`, { mode: 0o755 })
+    assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at === spelled), spelled)
+  }
+  assert.throws(() => claudeProgram(path.join(install, "claude"), { home: path.join(dir, "home"), extra: [["your Claude Code sign-ins", [path.join(dir, "lib")]]] }), /keeps out/)
   // Never a folder that is your home, holds it, or holds keys: then the file alone.
   const inHome = path.join(dir, "home", "claude", "bin")
   fs.mkdirSync(inHome, { recursive: true })
@@ -348,9 +363,18 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
   const quick = { before: 1 << 20, line: 1 << 20, waiting: 64, waitingBytes: 4096, startMs: 5000, turnMs: 300, lifeMs: 60_000 }
   const socket = pc.at("relay")
   let slow = null
+  let answering = false
+  const heard = []
   const relay = await startClaudeRelay({ file: socket, claude: pc.claude, conf: pc.at("conf"), ghost: ROOT, hosts: [], limits: quick, makeChild: async ({ on }) => {
     setTimeout(() => on({ type: "message", message: { type: "system", subtype: "init", model: "claude-haiku-4-5" } }), 10)
-    return { say: () => (slow ? slow : Promise.resolve()), answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
+    // When `answering`, it answers its first message at once, and nothing after.
+    return { say: (content) => {
+      if (answering) {
+        heard.push(content)
+        if (heard.length === 1) setTimeout(() => (heard.push("result"), on({ type: "message", message: { type: "result", subtype: "success", result: "one" } })), 20)
+      }
+      return slow ? slow : Promise.resolve()
+    }, answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
   } })
   t.after(() => relay.close())
   const raw = (lines, ms = 3000) => new Promise((resolve) => {
@@ -364,12 +388,15 @@ test("the relay: a turn that hears nothing from Claude Code in time ends it; too
   })
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
   assert.match(await raw([start, JSON.stringify({ op: "say", content: "hi" })]), /stopped answering/)
-  // More messages while the turn is under way don't give it more time.
-  const says = Array.from({ length: 5 }, () => JSON.stringify({ op: "say", content: "again" }))
+  // A second message while a turn is under way waits for its result and starts the next turn, which has its own
+  // deadline: a program that answers the first and then says nothing more is ended all the same.
+  answering = true
   const started = Date.now()
-  const many = await raw([start, says[0]])
-  assert.match(many, /stopped answering/)
-  assert.ok(Date.now() - started < 2000)
+  const two = await raw([start, JSON.stringify({ op: "say", content: "first" }), JSON.stringify({ op: "say", content: "second" })], 5000)
+  assert.match(two, /"result".*stopped answering/s)
+  assert.deepEqual(heard, ["first", "result", "second"], "the second went to Claude Code only after the first's result")
+  assert.ok(Date.now() - started < 3000)
+  answering = false
   // Claude Code takes nothing more: the messages wait, and past the bytes allowed the session ends.
   slow = new Promise(() => {})
   const said = JSON.stringify({ op: "say", content: "x".repeat(1000) })
@@ -385,4 +412,47 @@ test("a tool's streamed input goes back whole, read as JSON and scrubbed as such
   assert.equal(end.length, 2)
   assert.deepEqual(JSON.parse(end[0].event.delta.partial_json), { command: "ls", note: { access_token: "[removed]", other: "key [removed]" } })
   assert.equal(end[0].event.delta.type, "input_json_delta")
+})
+
+test("the relay: a sign-in folder that changed since it was checked starts nothing; messages waiting for a turn count against the bytes allowed", async (t) => {
+  const pc = computer(t, fakeProgram())
+  const socket = pc.at("relay")
+  let why = null
+  const quick = { before: 1 << 20, line: 1 << 20, waiting: 64, waitingBytes: 4096, startMs: 5000, turnMs: 60_000, lifeMs: 60_000 }
+  const relay = await startClaudeRelay({ file: socket, claude: { ...pc.claude, recheck: () => why }, conf: pc.at("conf"), ghost: ROOT, hosts: [], limits: quick, makeChild: async ({ on }) => {
+    setTimeout(() => on({ type: "message", message: { type: "system", subtype: "init", model: "claude-haiku-4-5" } }), 10)
+    return { say: () => Promise.resolve(), answer: () => Promise.resolve(), offer: () => Promise.resolve(), stop() {}, pause() {}, resume() {}, alive: () => true }
+  } })
+  t.after(() => relay.close())
+  const raw = (lines, ms = 3000) => new Promise((resolve) => {
+    const said = []
+    const client = net.connect(socket, () => client.write(lines.map((line) => `${line}\n`).join("")))
+    client.setEncoding("utf8")
+    client.on("data", (chunk) => said.push(chunk))
+    client.on("close", () => resolve(said.join("")))
+    client.on("error", () => resolve(said.join("")))
+    setTimeout(() => client.destroy(), ms)
+  })
+  const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
+  why = "the sandbox's sign-in folder changed"
+  assert.match(await raw([start]), /sign-in folder changed since ghost checked it/)
+  why = null
+  // The first message starts a turn that never ends here; the ones after it wait, and past the bytes allowed the
+  // session ends. An empty message waits like any other.
+  const big = JSON.stringify({ op: "say", content: "x".repeat(1500) })
+  assert.match(await raw([start, JSON.stringify({ op: "say", content: "" }), big, big, big, big]), /too many messages waiting for Claude Code|too much waiting/)
+})
+
+test("in the sandbox, Claude Code is asked its version and its sign-in in a Claude box too, with that sign-in alone", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
+  const { claudeStatus } = await import("../../claude/src/index.js")
+  const { checkBox } = await import("../src/claude.js")
+  const pc = computer(t, fakeProgram())
+  // The fake answers its version and its sign-in only as in a Claude box (its home, work and sign-in folders there,
+  // the sign-in in that folder): asked on the computer, it would say nothing, and the status would not be ready.
+  fs.writeFileSync(pc.claude.file, fakeProgram({ FAKE_CLAUDE_IN_BOX: "1" }), { mode: 0o755 })
+  const status = await claudeStatus({ command: pc.claude.file, accounts: [pc.at("sign-in")] }, { env: { PATH: process.env.PATH, HOME: pc.at("home") }, box: checkBox({ conf: pc.at("conf"), ghost: ROOT }), only: true })
+  assert.equal(status.ready, true, status.why)
+  assert.equal(status.accounts.length, 1, "the sandbox's sign-in alone, not your usual one")
+  assert.equal(status.accounts[0].path, fs.realpathSync(pc.at("sign-in")))
+  assert.equal(typeof status.chain, "string")
 })

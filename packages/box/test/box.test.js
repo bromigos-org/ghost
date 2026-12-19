@@ -8,7 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { screenFilter } from "../src/screen.js"
-import { copyPlain, helperBox, innerConfig, plainer, sandboxFlags, whyNot, writeConf } from "../src/index.js"
+import { automaticMounts, copyPlain, helperBox, innerConfig, plainer, sandboxFlags, signInExposed, whyNot, writeConf } from "../src/index.js"
 import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
 import { bringBack, clean, COLLECT, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
 
@@ -315,6 +315,16 @@ test("--read never lets in browser profiles, cloud and cluster sign-ins or a pas
   fs.mkdirSync(path.join(env.XDG_CONFIG_HOME, "google-chrome"), { recursive: true })
   for (const folder of folders) assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(home, folder)], { home, env }), /would let in/, folder)
   assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(env.XDG_CONFIG_HOME, "google-chrome")], { home, env }), /would let in/)
+})
+
+test("--read never lets in a Claude Code sign-in: your usual folder, your plan folders and the sandbox's own", (t) => {
+  const home = temp(t)
+  for (const dir of [".claude/projects", "work-claude", "sandbox-claude", "code"]) fs.mkdirSync(path.join(home, dir), { recursive: true })
+  const extra = [["your Claude Code sign-ins", [path.join(home, "work-claude"), path.join(home, "sandbox-claude")]]]
+  for (const folder of [".claude", ".claude/projects", "work-claude", "sandbox-claude"]) assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(home, folder)], { home, env: {}, extra }), /would let in your Claude Code sign-in/, folder)
+  fs.symlinkSync(path.join(home, "sandbox-claude"), path.join(home, "alias"))
+  assert.throws(() => sandboxFlags(["--sandbox", "--read", path.join(home, "alias")], { home, env: {}, extra }), /would let in your Claude Code sign-ins/, "by another name too")
+  assert.deepEqual(sandboxFlags(["--sandbox", "--read", path.join(home, "code")], { home, env: {}, extra }).reads, [fs.realpathSync(path.join(home, "code"))])
 })
 
 test("--read never lets in a folder with keys or sign-ins, nor one above it, and says when it lets in one of your home", (t) => {
@@ -854,4 +864,26 @@ test("the sender: the limit counts from the start, the wait for a plan's token i
   release()
   await new Promise((resolve) => setTimeout(resolve, 200))
   assert.equal(connections, 0, "and nothing went out once the token came")
+})
+
+test("no Claude sign-in folder is in, or holds, anything the box gets", (t) => {
+  const dir = temp(t)
+  for (const sub of ["ghost/packages", "ghost/packages/claude-sign-in", "elsewhere/.claude-sandbox", "usr-like/share"]) fs.mkdirSync(path.join(dir, sub), { recursive: true })
+  const given = [path.join(dir, "ghost/packages"), path.join(dir, "usr-like")]
+  assert.equal(signInExposed([path.join(dir, "elsewhere/.claude-sandbox")], given), null)
+  assert.equal(signInExposed([path.join(dir, "ghost/packages/claude-sign-in")], given), fs.realpathSync(path.join(dir, "ghost/packages/claude-sign-in")), "in a folder the box gets")
+  assert.equal(signInExposed([path.join(dir, "usr-like")], given), fs.realpathSync(path.join(dir, "usr-like")), "is one")
+  fs.symlinkSync(path.join(dir, "ghost/packages/claude-sign-in"), path.join(dir, "alias"))
+  assert.ok(signInExposed([path.join(dir, "alias")], given), "by another name")
+  assert.equal(signInExposed([path.join(dir, "elsewhere/.claude-sandbox")], ["/"]), null, "the root alone holds everything and counts for nothing")
+})
+
+test("what every box gets from the computer is one list, /etc's pieces included, and a sign-in in it is found", { skip: process.platform !== "linux" && "Linux only" }, () => {
+  const mounts = automaticMounts()
+  assert.ok(mounts.includes(fs.realpathSync("/usr")))
+  const etc = ["/etc/ssl", "/etc/ca-certificates", "/etc/pki"].find((one) => fs.existsSync(one))
+  if (etc) {
+    assert.ok(mounts.includes(fs.realpathSync(etc)))
+    assert.equal(signInExposed([etc], mounts), fs.realpathSync(etc))
+  }
 })

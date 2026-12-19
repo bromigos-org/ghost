@@ -67,7 +67,42 @@ the refresh fails, the request gets no token at all. A ChatGPT sign-in's token i
 (`api.githubcopilot.com` and its individual, business and enterprise hosts), or to the GitHub Enterprise host the
 sign-in was made for, and never to GitHub's own API. Every value of the sign-in is taken out of what comes back.
 
-Claude Code doesn't work in the sandbox yet: ghost says so and leaves it out.
+**Your own Claude Code (the CC: rungs)** runs outside the sandbox, in a box of its own, on a sign-in made for the
+sandbox alone. Sign in once more, in a folder of its own:
+
+```sh
+ghost setup --claude --sandbox-sign-in          # Claude Code starts in ~/.claude-sandbox: type /login, sign in, quit
+```
+
+ghost starts Claude Code in that folder from an empty working folder, with none of your `ANTHROPIC_*` or `CLAUDE*`
+settings, and afterwards takes out what signing in leaves that the folder must not hold (`history.jsonl` and
+`projects/`), and nothing else. A folder you signed in to yourself the same way can be named with
+`ghost setup --claude --sandbox-account FOLDER`.
+
+This is a second sign-in of your Claude account, for the sandbox alone. Sign it out at claude.ai (Settings, sessions)
+if you stop using it; `ghost setup --claude --no-sandbox-account` stops using it. ghost refuses your usual
+`~/.claude`, your other plan folders, and a folder with things of yours in it (`CLAUDE.md`, settings, skills and
+such: only Claude Code's own logs and caches, and its settings with nothing but a theme). Without one, the CC: rungs
+are left out of the sandbox and each chain goes on to its next model; ghost says so. The `claude` program is named by
+a whole path or found on your PATH's whole folders, and never one from the repository the session is for. No Claude
+sign-in folder may be in anything the sandbox gets (its system folders, ghost's own); the sandbox doesn't start if one
+is.
+
+How it works:
+
+- **Claude's box.** The `claude` program runs in a box of its own beside the sandbox. That box holds only its own
+  files, the sign-in folder above, an empty home, and a network that reaches only Anthropic's API and sign-in hosts.
+  Of the sign-in folder, only the sign-in file is seen as it is. Its settings file is an empty one of the box's own, and
+  the folders Claude Code writes into are given empty. Those empty folders and files stay in the folder afterwards:
+  they are where the box hides such things.
+- **Talking to Claude.** The sandbox never talks to Claude Code directly. It asks the part of ghost outside, which
+  writes each message to Claude Code itself: text and pictures, the tools, the model. Nothing else is sent: no
+  setting, MCP server, hook or command. What comes back is rebuilt from what the sandbox needs, and anything shaped
+  like a Claude sign-in token is taken out. Tool calls come back to the sandbox and run there, under its rules.
+- **The same checks as outside.** Claude Code runs with its file mentions off. Before a session, ghost checks in a
+  box just like this one that the program keeps a message to text, and starts only the program it checked.
+- **Its sign-in stays its own.** ghost never reads the sign-in; Claude Code refreshes it in that folder as it does
+  outside the sandbox.
 
 ### The internet
 
