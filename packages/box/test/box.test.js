@@ -561,7 +561,7 @@ test("an account's key goes on its own service's model requests only, the way th
   ], "each service's own header, and nothing from inside")
   assert.equal(seen[4][1], "/google/models/gemini-x:streamGenerateContent?alt=sse")
   const before = seen.length
-  for (const [method, at] of [["GET", "/m/acct-openai/files"], ["POST", "/m/acct-openai/fine_tuning/jobs"], ["POST", "/m/acct-anthropic/organizations/x"], ["POST", "/m/acct-google/models/gemini-x:streamGenerateContent?alt=sse&key=x"], ["POST", "/m/acct-google/models/../x:generateContent"], ["GET", "/m/acct-openrouter/models/user?x=1"], ["POST", "/m/acct-openai/responses?x=1"], ["GET", "/m/acct-openrouter/credits"], ["POST", "/m/acct-anthropic/chat/completions"]])
+  for (const [method, at] of [["GET", "/m/acct-openai/files"], ["POST", "/m/acct-openai/fine_tuning/jobs"], ["POST", "/m/acct-anthropic/organizations/x"], ["POST", "/m/acct-google/models/gemini-x:streamGenerateContent?alt=sse&key=x"], ["POST", "/m/acct-google/models/../x:generateContent"], ["POST", "/m/acct-google/models/..:generateContent"], ["POST", "/m/acct-google/models/.x:generateContent"], ["GET", "/m/acct-openrouter/models/user?x=1"], ["POST", "/m/acct-openai/responses?x=1"], ["GET", "/m/acct-openrouter/credits"], ["POST", "/m/acct-anthropic/chat/completions"]])
     assert.equal((await go(method, at)).status, 403, `${method} ${at}`)
   assert.equal(seen.length, before, "none of those left")
 })

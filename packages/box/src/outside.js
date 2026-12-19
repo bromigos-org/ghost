@@ -26,7 +26,7 @@ const KINDS = {
   google: {
     auth: "x-goog-api-key",
     GET: ["models"],
-    POST: ["interactions", /^models\/[A-Za-z0-9._-]{1,100}:(generateContent|streamGenerateContent|countTokens)$/],
+    POST: ["interactions", /^models\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}:(generateContent|streamGenerateContent|countTokens)$/],
     query: { "*": /^alt=sse$/ },
   },
 }
