@@ -29,9 +29,11 @@ import os from "node:os"
 import path from "node:path"
 
 import { CHILD_ENV, claudeArgs, NO_SETTINGS, programIdentity } from "./child.js"
-import { keptOut } from "../../box/src/index.js"
+import { keptOut, plannedFolder } from "../../box/src/index.js"
 import { claudeProgram, SANDBOX_FOLDER } from "../../box/src/claude.js"
 import { isKeyName } from "../../keys/src/index.js"
+
+export { plannedFolder }
 
 export { createClaudeChild, systemText, TOOL_PREFIX } from "./child.js"
 export { claudeModel } from "../../jobs/src/registry.js"
@@ -222,40 +224,6 @@ export function trustedClaude(command = "claude", { env = process.env, within = 
     if (inside(file) || started.some(inside)) return { why: "Claude Code would be a program in this repository; the sandbox doesn't run one from there" }
   }
   return { file: fs.realpathSync(file) }
-}
-
-// Where `folder` is or would be: its real path when it is there; else the real path of its nearest folder that is
-// there, with the rest of its names as written, none of them "", "." or "..". null when a name isn't plain.
-export function plannedFolder(folder, env = process.env) {
-  const written = folder.startsWith("~/") ? `${env.HOME || os.homedir()}/${folder.slice(2)}` : folder === "~" ? env.HOME || os.homedir() : folder
-  if (!path.isAbsolute(written)) return null
-  // There: its real path, as the system takes it (links first, then ".."), the same as accountFolder.
-  try {
-    return fs.realpathSync.native(written)
-  } catch (error) {
-    if (error?.code !== "ENOENT") return null
-  }
-  // Not there: plain names only, then its nearest folder that is there, by real path, and the rest as written.
-  const names = written.split("/").slice(1)
-  if (names.some((name) => name === "." || name === "..") || names.slice(0, -1).some((name) => name === "")) return null
-  const rest = []
-  let at = written.replace(/\/+$/, "") || "/"
-  for (;;) {
-    try {
-      return path.join(fs.realpathSync.native(at), ...rest)
-    } catch (error) {
-      if (error?.code !== "ENOENT" || at === "/") return null
-    }
-    // A name that is there but leads nowhere (a link to nothing) is not a folder that isn't there: it can't be placed.
-    try {
-      fs.lstatSync(at)
-      return null
-    } catch (error) {
-      if (error?.code !== "ENOENT") return null
-    }
-    rest.unshift(path.basename(at))
-    at = path.dirname(at)
-  }
 }
 
 // Whether two folders are, or would be, one in the other (or the same), each placed by plannedFolder; one that can't
