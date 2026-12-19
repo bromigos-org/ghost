@@ -6,21 +6,25 @@
 //     a Unix socket, and gets back Claude Code's messages and tool calls. Tools still run here, under its rules.
 //   outside: startClaudeRelay() checks each of those and builds every line Claude Code reads itself (createClaudeChild
 //     in packages/claude, with the same rules as without the sandbox). Nothing the session box sends reaches Claude
-//     Code as it was sent: no control request, no settings, no MCP server, no hook. What comes back is read, only the
-//     kinds of message the adapter uses pass, and anything shaped like a Claude sign-in token is taken out.
-//   Claude box: the `claude` program, read-only; the one sign-in folder of the account the session is on, of which
-//     only the sign-in files are seen (the rest is hidden); an empty home and work folder; ghost's MCP bridge, which
-//     leads to the relay; and a network that reaches only Anthropic's API and sign-in hosts (CLAUDE_HOSTS), through a
-//     proxy of ghost's. The same hardening as the session box (boxArgs). One Claude box per session.
+//     Code as it was sent: no control request, no settings, no MCP server, no hook. What comes back is rebuilt from the
+//     fields the adapter reads, and anything shaped like a Claude sign-in token is taken out, in streamed text too.
+//   Claude box: the `claude` program's own files, read-only; of the sign-in folder of the session's account, only its
+//     sign-in file (the rest hidden, its settings file replaced by an empty one); an empty home and work folder; node
+//     and ghost's two small programs there (the network's end and the MCP bridge); and a network that reaches only
+//     Anthropic's API and sign-in hosts (CLAUDE_HOSTS), through a proxy of ghost's. The session box's hardening.
 //
-// Two sessions on the same account refresh its sign-in as two Claude Code programs outside a sandbox would, under
-// Claude Code's own locks in that folder.
+// What keeps the sign-in from the model is that Claude Code adds no file to a message (CLAUDE_CODE_DISABLE_ATTACHMENTS,
+// checked before use by packages/claude textOnly, here in the same box as a session's); taking token shapes out of
+// what comes back is a second line, not the first. The sign-in folder is bound whole and writable because Claude Code
+// locks and rewrites its sign-in there when it refreshes it, as it does outside a sandbox: two sessions on one account
+// refresh under Claude Code's own locks. A name Claude Code adds to that folder that the box did not hide is said in
+// ghost's log when the box ends, so that the list here can follow Claude Code.
 
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { createClaudeChild } from "../../claude/src/child.js"
+import { createClaudeChild, picture, programIdentity } from "../../claude/src/child.js"
 import { claudeModel } from "../../jobs/src/registry.js"
 import { BOX, boxArgs, keptOut, PORT } from "./index.js"
 import { hostList, startOutside } from "./outside.js"
@@ -28,29 +32,75 @@ import { hostList, startOutside } from "./outside.js"
 // Where Claude Code 2.1.353 goes with a claude.ai sign-in: the API, and its sign-in host for a refresh. Recorded
 // through a proxy that answered nothing; anything else is refused, and said outside.
 export const CLAUDE_HOSTS = ["api.anthropic.com:443", "platform.claude.com:443"]
-// What Claude Code needs of a sign-in folder; every other thing in it is hidden in the Claude box.
-const SIGN_IN_FILES = new Set([".credentials.json", ".claude.json"])
+// Of a sign-in folder, what the Claude box sees as it is: the sign-in file, and the locks Claude Code takes on it.
+const SIGN_IN_FILE = ".credentials.json"
+const LOCKS = new Set([".oauth_refresh.lock", ".storage-write.lock", ".credentials.json.lock"])
 // Folders Claude Code writes into as it runs: given to it empty, so nothing of it lands in your folder.
-const SCRATCH = ["debug", "telemetry", "sessions", "projects", "plans", "plugins", "backups", "shell-snapshots", "todos", "file-history", "statsig", "ide"]
-const IN_BOX = { signIn: "/run/claude-sign-in", child: "/run/ghost-cc", work: "/home/ghost/work" }
-// The kinds of Claude Code's message the adapter reads (adapters/opencode/lib/claude.js hear()); nothing else passes.
-const PASSED = new Set(["system", "rate_limit_event", "stream_event", "assistant", "result"])
+const SCRATCH = ["debug", "telemetry", "sessions", "projects", "plans", "plugins", "backups", "shell-snapshots", "todos", "file-history", "statsig", "ide", "cache"]
+const IN_BOX = { signIn: "/run/claude-sign-in", child: "/run/ghost-cc", work: `${BOX.home}/work`, inside: `${BOX.ghost}/packages/box/src/inside.mjs`, bridge: `${BOX.ghost}/packages/claude/src/bridge.mjs` }
 const TOKEN = /sk-ant-(?:oat|ort|api|sid|admin)\d{2}-[A-Za-z0-9_-]{20,}/g
+// The end of a text that may be the start of a token, held back until the text goes on.
+const TOKEN_START = /(?:s|sk|sk-|sk-a|sk-an|sk-ant|sk-ant-[A-Za-z0-9_-]*)$/
 const TOKEN_KEYS = /^(access_?token|refresh_?token|id_?token|api_?key|authorization)$/i
-const MOST_LINE = 48 << 20
+// Limits of the relay: lines from the session box before and after "start", lines waiting, how long a start may take,
+// and how long a Claude box may live (a tool call may wait for a person, so a long time).
+const LIMITS = { before: 1 << 20, line: 32 << 20, waiting: 64, startMs: 120_000, lifeMs: 24 * 3600_000 }
 
-// Anything shaped like a Claude sign-in token, and the value of any key that names one, taken out.
+// Anything shaped like a Claude sign-in token, and the value of any key that names one, taken out; keys too.
 export function scrub(value) {
   if (typeof value === "string") return value.replace(TOKEN, "[removed]")
   if (Array.isArray(value)) return value.map(scrub)
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, TOKEN_KEYS.test(key) && typeof item === "string" ? "[removed]" : scrub(item)]))
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), TOKEN_KEYS.test(key) && typeof item === "string" ? "[removed]" : scrub(item)]))
   return value
 }
 
-// The `claude` program and what the Claude box needs to run it: { command, binds }. Only Claude Code's own files: the
-// program file, and the folder it was installed in when that is an install of Claude Code's (/opt/claude-code,
-// .../node_modules/@anthropic-ai/claude-code, ~/.local/share/claude/versions), never your home, a folder above it, or
-// one that holds keys or sign-ins. A script that starts another program (`exec /opt/claude-code/bin/claude "$@"`) brings that one the same way.
+// Streamed text, scrubbed across its pieces: a piece's end that may be the start of a token waits for the next.
+// { push(key, text) -> text to send now, flush(key) -> what was held }
+export function streamScrubber() {
+  const held = new Map()
+  return {
+    push(key, text) {
+      const all = (held.get(key) ?? "") + text
+      const tail = TOKEN_START.exec(all)
+      const keep = tail && tail[0].length <= 400 ? tail[0] : ""
+      held.set(key, keep)
+      return scrub(all.slice(0, all.length - keep.length))
+    },
+    flush(key) {
+      const rest = held.get(key) ?? ""
+      held.delete(key)
+      return scrub(rest)
+    },
+  }
+}
+
+// The first bytes of a file, read as such.
+function headOf(file) {
+  let fd
+  try {
+    fd = fs.openSync(file, "r")
+    const buffer = Buffer.alloc(4096)
+    return buffer.subarray(0, fs.readSync(fd, buffer, 0, 4096, 0)).toString("latin1")
+  } catch {
+    return ""
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
+}
+const regularProgram = (file) => {
+  try {
+    const stat = fs.statSync(file)
+    return stat.isFile() && (stat.mode & 0o111) !== 0
+  } catch {
+    return false
+  }
+}
+
+// The `claude` program and what the Claude box needs to run it: { command, files, binds }. Only Claude Code's own
+// files: each program file (a script that starts another, `exec /opt/claude-code/bin/claude "$@"`, brings that one, a
+// few steps deep), and the folder it was installed in when that is an install of Claude Code's (/opt/claude*, an npm
+// package @anthropic-ai/claude-code); never your home or a folder above it, nor one that holds keys or sign-ins. A
+// program in such a place is refused. `files`: every program file, for the identity the session is held to.
 export function claudeProgram(file, { home = os.homedir(), env = process.env } = {}) {
   const command = fs.realpathSync(file)
   const realHome = (() => {
@@ -61,86 +111,92 @@ export function claudeProgram(file, { home = os.homedir(), env = process.env } =
     }
   })()
   const system = (at) => ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"].some((top) => at.startsWith(top))
-  const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+  const above = (a, b) => a === b || b.startsWith(`${a}/`)
+  const overlaps = (a, b) => above(a, b) || above(b, a)
   const kept = keptOut({ home, env }).flatMap(([, folders]) => folders)
+  const refused = (at) => above(at, realHome) || kept.some((one) => overlaps(at, one))
   const installOf = (binary) => {
     const folder = path.basename(path.dirname(binary)) === "bin" ? path.dirname(path.dirname(binary)) : path.dirname(binary)
-    // An install of Claude Code's own: a folder named for it under /opt or /usr/local, its npm package, or its own
-    // installer's versions folder.
-    const install = (/^\/(opt|usr\/local)\/[^/]*claude[^/]*$/i.test(folder) || /\/node_modules\/@anthropic-ai\/claude-code$/.test(folder) || /\/\.local\/share\/claude\/versions$/.test(folder))
-    const own = install && !overlaps(folder, realHome) && !kept.some((one) => overlaps(folder, one))
-    return own ? folder : binary
+    const install = /^\/opt\/claude[A-Za-z0-9._-]*$/.test(folder) || /\/node_modules\/@anthropic-ai\/claude-code$/.test(folder)
+    return install && !refused(folder) ? folder : null
   }
   const binds = []
+  const files = []
   const bring = (binary) => {
+    files.push(binary)
     if (system(binary)) return
-    const what = installOf(binary)
-    if (!binds.some(([, at]) => at === what)) binds.push(["--ro-bind", what, what])
+    if (refused(binary)) throw new Error(`Claude Code at ${binary} is in a folder the sandbox keeps out`)
+    const what = installOf(binary) ?? binary
+    if (!binds.some(([, at]) => at === what || binary.startsWith(`${at}/`))) binds.push(["--ro-bind", what, what])
   }
-  // A script that starts another, which may be a script too: three steps at most.
-  const seen = new Set()
   const follow = (binary, depth) => {
-    if (seen.has(binary) || depth > 3) return
-    seen.add(binary)
+    if (files.includes(binary) || depth > 3 || !regularProgram(binary)) return
     bring(binary)
-    let head = ""
-    try {
-      head = fs.readFileSync(binary, { encoding: "latin1" }).slice(0, 4096)
-    } catch {}
+    const head = headOf(binary)
     if (!head.startsWith("#!")) return
-    for (const [, target] of head.matchAll(/\bexec\s+["']?(\/[^\s"']+)/g)) {
+    // Only a line that is an exec of an absolute path, not a comment.
+    for (const [, target] of head.matchAll(/^\s*exec\s+["']?(\/[^\s"']+)/gm)) {
       try {
         follow(fs.realpathSync(target), depth + 1)
       } catch {}
     }
   }
+  if (!regularProgram(command)) throw new Error(`${command} is not a program`)
   follow(command, 0)
-  return { command, binds }
+  return { command, files, binds }
 }
 
-// The sign-in folder in the Claude box: all of it bound (Claude Code locks and rewrites its files there), with each
-// thing in it but the sign-in files hidden, and the folders it writes into given empty.
-export function signInBinds(folder) {
+// The identity a session's Claude Code is held to: every file of the program as it is on disk.
+export const programChain = (program) => program.files.map((file) => programIdentity(file)).join("\n")
+
+// The sign-in folder in the Claude box: all of it bound (Claude Code locks and rewrites its sign-in there), with each
+// thing in it but the sign-in file and its locks hidden, its settings file (.claude.json: your projects, servers and
+// such) given as an empty one of the box's own, and the folders it writes into given empty.
+export function signInBinds(folder, { settings }) {
+  const sign = path.join(folder, SIGN_IN_FILE)
+  const stat = fs.lstatSync(sign, { throwIfNoEntry: false })
+  if (!stat?.isFile()) throw new Error(`there is no sign-in file in ${folder}`)
   const binds = [["--bind", folder, IN_BOX.signIn]]
-  const names = new Set([...fs.readdirSync(folder), ...SCRATCH])
+  const names = new Set([...fs.readdirSync(folder), ...SCRATCH, ".claude.json"])
   for (const name of [...names].sort()) {
-    if (SIGN_IN_FILES.has(name) || /\.lock$/.test(name)) continue
-    let stat = null
-    try {
-      stat = fs.lstatSync(path.join(folder, name))
-    } catch {}
-    if (!stat || stat.isDirectory()) binds.push(["--tmpfs", path.posix.join(IN_BOX.signIn, name)])
-    else binds.push(["--ro-bind", "/dev/null", path.posix.join(IN_BOX.signIn, name)])
+    if (name === SIGN_IN_FILE || LOCKS.has(name)) continue
+    const at = path.posix.join(IN_BOX.signIn, name)
+    if (name === ".claude.json") {
+      binds.push(["--bind", settings, at])
+      continue
+    }
+    const entry = fs.lstatSync(path.join(folder, name), { throwIfNoEntry: false })
+    binds.push(!entry || entry.isDirectory() ? ["--tmpfs", at] : ["--ro-bind", "/dev/null", at])
   }
   return binds
 }
 
-// The box createClaudeChild starts the program in (its `box` option), for one session on one sign-in folder.
-export function claudeBox({ bwrap = "bwrap", conf, program, folder, way, node = path.dirname(process.execPath), ghost }) {
+// Of an environment, only Claude Code's own switches: none of yours.
+const ownSwitches = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => /^(CLAUDE_CODE_|DISABLE_|ENABLE_TOOL_SEARCH$|MCP_TOOL_TIMEOUT$|MAX_MCP_OUTPUT_TOKENS$)/.test(name)))
+
+// The one way a Claude box is made, for a session and for the check: { command, args, env }.
+function claudeBoxRun({ bwrap, conf, program, way, binds, env, args, ghost, node }) {
+  const own = [["--ro-bind", node, `${BOX.node}/node`], ["--ro-bind", path.join(ghost, "packages/box/src/inside.mjs"), IN_BOX.inside], ["--ro-bind", path.join(ghost, "packages/claude/src/bridge.mjs"), IN_BOX.bridge]]
   return {
-    paths: () => ({ dir: IN_BOX.child, node: `${BOX.node}/node`, bridge: `${BOX.ghost}/packages/claude/src/bridge.mjs` }),
-    command: ({ args, env, dir }) => {
-      // Of the environment, only Claude Code's own switches: none of yours.
-      const own = ownSwitches(env)
-      const boxEnv = { ...own, HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" }
-      const binds = [["--ro-bind", node, BOX.node], ["--ro-bind", ghost, BOX.ghost], ["--bind", dir, IN_BOX.child], ...program.binds, ...signInBinds(folder), ["--dir", BOX.home], ["--dir", IN_BOX.work]]
-      return {
-        command: bwrap,
-        args: [...boxArgs({ conf, network: way, binds, env: boxEnv }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, `${BOX.ghost}/packages/box/src/inside.mjs`, BOX.way, String(PORT), "here", program.command, ...args],
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
-      }
-    },
+    command: bwrap,
+    args: [...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
   }
 }
 
-// What only Claude Code's own switches are, of an environment: none of yours.
-const ownSwitches = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => /^(CLAUDE_CODE_|DISABLE_|ENABLE_TOOL_SEARCH$|MCP_TOOL_TIMEOUT$|MAX_MCP_OUTPUT_TOKENS$)/.test(name)))
+// The box createClaudeChild starts the program in (its `box` option), for one session on one sign-in folder.
+export function claudeBox({ bwrap = "bwrap", conf, program, folder, way, settings, ghost, node = fs.realpathSync(process.execPath) }) {
+  return {
+    paths: () => ({ dir: IN_BOX.child, node: `${BOX.node}/node`, bridge: IN_BOX.bridge }),
+    command: ({ args, env, dir }) => claudeBoxRun({ bwrap, conf, program, way, ghost, node, args, binds: [["--bind", dir, IN_BOX.child], ...signInBinds(folder, { settings }), ["--dir", BOX.home], ["--dir", IN_BOX.work]], env: { ...env, box: { HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}` } } }),
+  }
+}
 
-// The check of packages/claude (textOnly) in the Claude box, as a session's would be: the same box, binds and
-// switches, with the check's own folders in the places of a session's (a made-up sign-in, no sign-in of yours) and its
-// stand-in model service where the box's network leads. For claudeStatus's `box` option: (file) -> box.
-export function checkBox({ bwrap = "bwrap", conf, ghost, node = path.dirname(process.execPath) }) {
-  return (file) => ({ dir, env }) => {
+// The check of packages/claude (textOnly) in the Claude box, as a session's would be: made the same way
+// (claudeBoxRun), with the check's own folders in the places of a session's (a made-up sign-in, none of yours) and
+// its stand-in model service where the box's network leads. For claudeStatus's `box` option: (file) -> box.
+export function checkBox({ bwrap = "bwrap", conf, ghost, node = fs.realpathSync(process.execPath) }) {
+  return (file) => ({ dir }) => {
     const program = claudeProgram(file)
     const way = path.join(dir, "net")
     fs.mkdirSync(way, { mode: 0o700 })
@@ -148,11 +204,7 @@ export function checkBox({ bwrap = "bwrap", conf, ghost, node = path.dirname(pro
       listen: path.join(way, "s"),
       baseUrl: `http://127.0.0.1:${PORT}`,
       places: { home: BOX.home, work: IN_BOX.work, config: IN_BOX.signIn, settings: IN_BOX.child },
-      start: ({ args, env: given }) => {
-        const boxEnv = { ...ownSwitches(given), HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, ANTHROPIC_BASE_URL: given.ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY: given.ANTHROPIC_API_KEY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" }
-        const binds = [["--ro-bind", node, BOX.node], ["--ro-bind", ghost, BOX.ghost], ["--bind", dir, IN_BOX.child], ...program.binds, ["--bind", path.join(dir, "config"), IN_BOX.signIn], ["--bind", path.join(dir, "home"), BOX.home], ["--bind", path.join(dir, "work"), IN_BOX.work]]
-        return { command: bwrap, args: [...boxArgs({ conf, network: way, binds, env: boxEnv }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, `${BOX.ghost}/packages/box/src/inside.mjs`, BOX.way, String(PORT), "here", program.command, ...args], env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } }
-      },
+      start: ({ args, env }) => claudeBoxRun({ bwrap, conf, program, way, ghost, node, args, binds: [["--bind", dir, IN_BOX.child], ["--bind", path.join(dir, "config"), IN_BOX.signIn], ["--bind", path.join(dir, "home"), BOX.home], ["--bind", path.join(dir, "work"), IN_BOX.work]], env: { ...env, box: { ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY } } }),
     }
   }
 }
@@ -161,13 +213,15 @@ export function checkBox({ bwrap = "bwrap", conf, ghost, node = path.dirname(pro
 const fail = (why) => {
   throw new Error(why)
 }
+const depthOf = (value, depth = 0) => (depth > 32 ? depth : value && typeof value === "object" ? Math.max(depth, ...Object.values(value).map((item) => depthOf(item, depth + 1))) : depth)
 function toolsOf(tools) {
   if (!Array.isArray(tools) || tools.length > 200) fail("tools: a list of at most 200")
   return tools.map((tool) => {
     if (typeof tool?.name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(tool.name)) fail("a tool's name")
     const description = typeof tool.description === "string" ? tool.description.slice(0, 20_000) : ""
-    const inputSchema = tool.inputSchema && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema) ? tool.inputSchema : { type: "object" }
-    if (JSON.stringify(inputSchema).length > 64_000) fail("a tool's input schema is too long")
+    const inputSchema = tool.inputSchema ?? { type: "object" }
+    if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema) || inputSchema.type !== "object") fail("a tool's input schema is an object schema")
+    if (JSON.stringify(inputSchema).length > 64_000 || depthOf(inputSchema) > 24) fail("a tool's input schema is too big")
     return { name: tool.name, description, inputSchema }
   })
 }
@@ -175,42 +229,119 @@ function resultOf(content) {
   if (!Array.isArray(content) || content.length > 100) fail("a tool result: a list of blocks")
   return content.map((block) => {
     if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: block.text }
-    if (block?.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string" && /^image\/[a-z0-9.+-]{1,40}$/.test(block.mimeType)) return { type: "image", data: block.data, mimeType: block.mimeType }
+    if (block?.type === "image" && picture(block.mimeType, block.data)) return { type: "image", data: block.data, mimeType: block.mimeType }
     return fail("a tool result carries text and pictures only")
   })
 }
 
+// What goes back to the session box: rebuilt from the fields the adapter reads (hear(), streamed(), whole(),
+// finished() in adapters/opencode/lib/claude.js), short and scrubbed.
+const word = (value, most = 200) => (typeof value === "string" ? scrub(value).slice(0, most) : undefined)
+const counts = (usage) => (usage && typeof usage === "object" ? Object.fromEntries(Object.entries(usage).filter(([, value]) => typeof value === "number")) : undefined)
+function blockOut(block) {
+  if (block?.type === "text") return { type: "text", text: scrub(String(block.text ?? "")) }
+  if (block?.type === "thinking") return { type: "thinking", thinking: scrub(String(block.thinking ?? "")) }
+  if (block?.type === "tool_use") return { type: "tool_use", id: word(block.id), name: word(block.name), input: scrub(block.input ?? {}) }
+  return { type: word(block?.type, 40) }
+}
+export function messageOut(message, stream) {
+  const parent = message.parent_tool_use_id ? word(message.parent_tool_use_id) : null
+  if (message.type === "system") return { type: "system", subtype: word(message.subtype, 40), model: word(message.model), fallback_model: word(message.fallback_model), apiKeySource: word(message.apiKeySource, 40) }
+  if (message.type === "rate_limit_event") return { type: "rate_limit_event", rate_limit_info: { status: word(message.rate_limit_info?.status, 40), resetsAt: typeof message.rate_limit_info?.resetsAt === "number" ? message.rate_limit_info.resetsAt : undefined } }
+  if (message.type === "assistant") {
+    const inner = message.message ?? {}
+    return { type: "assistant", parent_tool_use_id: parent, error: word(message.error, 80), message: { id: word(inner.id), model: word(inner.model), usage: counts(inner.usage), content: Array.isArray(inner.content) ? inner.content.slice(0, 500).map(blockOut) : [] } }
+  }
+  if (message.type === "result") return { type: "result", subtype: word(message.subtype, 40), is_error: message.is_error === true, result: word(message.result, 20_000), errors: Array.isArray(message.errors) ? message.errors.slice(0, 20).map((one) => word(one, 2000)) : undefined, usage: counts(message.usage) }
+  if (message.type === "stream_event") {
+    const event = message.event ?? {}
+    const index = Number.isInteger(event.index) ? event.index : undefined
+    const out = { type: word(event.type, 40), index, usage: counts(event.usage) }
+    if (event.message) out.message = { id: word(event.message.id), model: word(event.message.model), usage: counts(event.message.usage) }
+    if (event.content_block) out.content_block = blockOut(event.content_block)
+    if (event.delta) {
+      const delta = event.delta
+      const key = `${index}`
+      out.delta = { type: word(delta.type, 40), stop_reason: word(delta.stop_reason, 40) }
+      if (typeof delta.text === "string") out.delta.text = stream.push(key, delta.text)
+      if (typeof delta.thinking === "string") out.delta.thinking = stream.push(`${key}:thinking`, delta.thinking)
+      if (typeof delta.partial_json === "string") out.delta.partial_json = stream.push(`${key}:json`, delta.partial_json)
+    }
+    // A block's end sends what its last piece held back, as one more piece before it.
+    if (event.type === "content_block_stop") {
+      const rest = { text: stream.flush(`${index}`), thinking: stream.flush(`${index}:thinking`), partial_json: stream.flush(`${index}:json`) }
+      const before = Object.entries(rest).filter(([, text]) => text).map(([kind, text]) => ({ type: "stream_event", parent_tool_use_id: parent, event: { type: "content_block_delta", index, delta: { type: { text: "text_delta", thinking: "thinking_delta", partial_json: "input_json_delta" }[kind], [kind]: text } } }))
+      return [...before, { type: "stream_event", parent_tool_use_id: parent, event: out }]
+    }
+    return { type: "stream_event", parent_tool_use_id: parent, event: out }
+  }
+  return null
+}
+
 // The relay, outside: one Claude box per connection from the session box. claude: { file, identity, folders }, as
-// claudeStatus found them (folders: each sign-in's folder, your usual one first). Returns { close }.
-export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwrap", note = () => {}, makeChild = createClaudeChild }) {
+// claudeStatus found them (folders: each sign-in's folder, your usual one first). At most `most` connections and
+// Claude boxes at once, and `perMinute` started in a minute: each starts Claude Code on your sign-in. `hosts`: where
+// the Claude boxes may go (CLAUDE_HOSTS; a check of the relay itself gives none). Returns { close }.
+export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwrap", note = () => {}, makeChild = createClaudeChild, most = 3, perMinute = 6, hosts = CLAUDE_HOSTS, limits = LIMITS, now = Date.now }) {
   const program = claudeProgram(claude.file)
+  // Held to what was there when the relay started (after claudeStatus checked it): every file of the program.
+  const chain = programChain(program)
   const live = new Set()
+  const running = new Set()
+  const starts = []
   const server = net.createServer((socket) => {
-    let child = null
-    let network = null
+    if (live.size >= most) return socket.end(`${JSON.stringify({ ev: "refused", why: `this session has ${most} Claude Code connections already` })}\n`)
+    live.add(socket)
+    const state = { child: null, network: null, folder: null, before: null, settings: null, ended: false }
     let held = ""
+    let waiting = 0
     let queue = Promise.resolve()
-    const send = (value) => !socket.destroyed && socket.write(`${JSON.stringify(value)}\n`)
-    const end = () => {
-      child?.stop()
-      network?.close()
-      if (network) fs.rmSync(network.dir, { recursive: true, force: true })
+    const open = new Set()
+    const offered = new Set()
+    const stream = streamScrubber()
+    const send = (value) => {
+      if (socket.destroyed) return
+      if (!socket.write(`${JSON.stringify(value)}\n`)) state.child?.pause?.()
+    }
+    socket.on("drain", () => state.child?.resume?.())
+    const life = setTimeout(() => end("lived its longest"), limits.lifeMs)
+    life.unref()
+    const end = (why = null) => {
+      if (state.ended) return
+      state.ended = true
+      clearTimeout(life)
+      if (why) send({ ev: "refused", why })
+      state.child?.stop()
+      state.network?.close()
+      if (state.network) fs.rmSync(state.network.dir, { recursive: true, force: true })
+      running.delete(socket)
       live.delete(socket)
       socket.destroy()
+      // Anything Claude Code made in the sign-in folder that the box did not hide is said, so the list can follow.
+      if (state.folder && state.before) {
+        try {
+          const added = fs.readdirSync(state.folder).filter((name) => !state.before.has(name) && name !== SIGN_IN_FILE && !LOCKS.has(name) && !SCRATCH.includes(name) && name !== ".claude.json")
+          if (added.length) note(`Claude Code made ${added.join(", ")} in ${state.folder}, which the Claude box did not hide`)
+        } catch {}
+      }
     }
-    live.add(socket)
     socket.setEncoding("utf8")
-    socket.on("error", end)
-    socket.on("close", end)
+    socket.on("error", () => end())
+    socket.on("close", () => end())
     socket.on("data", (chunk) => {
       held += chunk
-      if (held.length > MOST_LINE) return send({ ev: "refused", why: "a message too long" }), end()
+      if (held.length > (state.child ? limits.line : limits.before)) return end("a message too long")
       let at
       while ((at = held.indexOf("\n")) >= 0) {
         const line = held.slice(0, at)
         held = held.slice(at + 1)
-        // One at a time, in order: a message after "start" waits for the box to be made.
-        queue = queue.then(() => (socket.destroyed ? undefined : hear(line))).catch((error) => (send({ ev: "refused", why: String(error?.message ?? error).slice(0, 200) }), end()))
+        // One at a time, in order: a message after "start" waits for the box to be made. Not too many waiting.
+        if (++waiting > limits.waiting) return end("too many messages waiting")
+        if (waiting > limits.waiting / 2) socket.pause()
+        queue = queue
+          .then(() => (state.ended ? undefined : hear(line)))
+          .catch((error) => end(String(error?.message ?? error).slice(0, 200)))
+          .finally(() => (--waiting <= limits.waiting / 2 && !state.ended && socket.resume()))
       }
     })
     async function hear(line) {
@@ -220,18 +351,51 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
       } catch {
         return fail("not a message")
       }
-      if (ask?.op === "start") {
-        if (child) fail("started already")
-        const model = claudeModel(ask.model)
-        if (!model) fail("that model is not run on Claude Code")
-        if (!Number.isInteger(ask.account) || ask.account < 0 || ask.account >= claude.folders.length) fail("no such sign-in")
-        if (typeof ask.system !== "string" || ask.system.length > 1_000_000) fail("the instructions")
+      if (ask?.op === "start") return start(ask)
+      if (!state.child) fail("not started")
+      if (ask?.op === "say") return state.child.say(ask.content)
+      if (ask?.op === "answer") {
+        if (!open.has(ask.id)) fail("no call is waiting with that id")
+        const content = resultOf(ask.content)
+        open.delete(ask.id)
+        return state.child.answer(ask.id, content, ask.isError === true)
+      }
+      if (ask?.op === "offer") {
         const tools = toolsOf(ask.tools)
+        offered.clear()
+        for (const tool of tools) offered.add(tool.name)
+        return state.child.offer(tools)
+      }
+      if (ask?.op === "stop") return end()
+      return fail("not a message the relay takes")
+    }
+    async function start(ask) {
+      if (state.child || state.network) fail("started already")
+      if (!claudeModel(ask.model)) fail("that model is not run on Claude Code")
+      if (!Number.isInteger(ask.account) || ask.account < 0 || ask.account >= claude.folders.length) fail("no such sign-in")
+      if (typeof ask.system !== "string" || ask.system.length > 1_000_000) fail("the instructions")
+      const tools = toolsOf(ask.tools)
+      for (const tool of tools) offered.add(tool.name)
+      if (running.size >= most) fail(`this session has ${most} Claude Code programs running already`)
+      while (starts.length && now() - starts[0] > 60_000) starts.shift()
+      if (starts.length >= perMinute) fail(`this session started ${perMinute} Claude Code programs in a minute already`)
+      if (programChain(claudeProgram(claude.file)) !== chain) fail("Claude Code changed since ghost checked it: start the session again")
+      starts.push(now())
+      running.add(socket)
+      const deadline = setTimeout(() => end("Claude Code did not start in time"), limits.startMs)
+      try {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-net-"))
-        network = await startOutside({ file: path.join(dir, "s"), routes: {}, hosts: hostList(CLAUDE_HOSTS), note: (why) => note(`the Claude box: ${why}`) })
-        network.dir = dir
-        const box = claudeBox({ bwrap, conf, program, folder: claude.folders[ask.account], way: dir, ghost })
-        child = await makeChild({
+        state.network = { dir, close: () => {} }
+        const network = await startOutside({ file: path.join(dir, "s"), routes: {}, hosts: hostList(hosts), note: (why) => note(`the Claude box: ${why}`) })
+        // Each await may find the session gone: what came late is let go at once.
+        if (state.ended) return network.close()
+        state.network = { dir, close: () => network.close() }
+        state.folder = claude.folders[ask.account]
+        state.before = new Set(fs.readdirSync(state.folder))
+        state.settings = path.join(dir, "settings.json")
+        fs.writeFileSync(state.settings, "{}\n", { mode: 0o600 })
+        const box = claudeBox({ bwrap, conf, program, folder: state.folder, way: dir, settings: state.settings, ghost })
+        const child = await makeChild({
           file: claude.file,
           identity: claude.identity,
           model: ask.model,
@@ -240,22 +404,30 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
           env: {},
           box,
           on: (event) => {
-            if (event.type === "message") return PASSED.has(event.message?.type) && send({ ev: "message", message: scrub(event.message) })
-            if (event.type === "call") return send({ ev: "call", id: event.id, name: event.name, input: scrub(event.input), toolUse: event.toolUse })
-            if (event.type === "exit") return send({ ev: "exit", code: event.code, signal: event.signal, stderr: scrub(String(event.stderr ?? "")).slice(-4000) }), end()
+            if (event.type === "message") {
+              const out = event.message && typeof event.message === "object" ? messageOut(event.message, stream) : null
+              for (const message of [out].flat()) if (message) send({ ev: "message", message })
+              return
+            }
+            if (event.type === "call") {
+              if (!offered.has(event.name)) return end("Claude Code called a tool it was not offered")
+              open.add(event.id)
+              return send({ ev: "call", id: event.id, name: event.name, input: scrub(event.input ?? {}), toolUse: word(event.toolUse) ?? null })
+            }
+            // Why it ended is said outside; the session box is told it ended.
+            if (event.type === "exit") {
+              if (event.stderr) note(`Claude Code ended (${event.code ?? event.signal}): ${scrub(String(event.stderr)).slice(-400)}`)
+              send({ ev: "exit", code: Number.isInteger(event.code) ? event.code : null, signal: word(event.signal, 20) ?? null, stderr: "" })
+              return end()
+            }
           },
         })
-        return send({ ev: "started" })
+        if (state.ended) return child.stop()
+        state.child = child
+        send({ ev: "started" })
+      } finally {
+        clearTimeout(deadline)
       }
-      if (!child) fail("not started")
-      if (ask?.op === "say") return child.say(ask.content)
-      if (ask?.op === "answer") {
-        if (!(Number.isInteger(ask.id) || (typeof ask.id === "string" && ask.id.length < 200))) fail("a call's id")
-        return child.answer(ask.id, resultOf(ask.content), ask.isError === true)
-      }
-      if (ask?.op === "offer") return child.offer(toolsOf(ask.tools))
-      if (ask?.op === "stop") return end()
-      return fail("not a message the relay takes")
     }
   })
   await new Promise((resolve, reject) => (server.once("error", reject), server.listen(file, resolve)))

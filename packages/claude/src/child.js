@@ -60,6 +60,9 @@ export const CHILD_ENV = {
 // that needs it taken out: it is the start of a message ghost sends).
 const ZWSP = "\u200b"
 export const asText = (text) => text.replace(/^(\s*)\//, `$1${ZWSP}/`)
+// A picture as the Messages API takes one: a kind it reads, in base64, at most 20 MB of it.
+export const PICTURE_KINDS = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+export const picture = (kind, data) => PICTURE_KINDS.has(kind) && typeof data === "string" && data.length <= 28_000_000 && data.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(data)
 export function userContent(content) {
   if (typeof content === "string") return asText(content)
   if (!Array.isArray(content)) throw new Error("a message to Claude Code is text or a list of blocks")
@@ -67,7 +70,7 @@ export function userContent(content) {
   const first = content.findIndex((block) => block?.type === "text" && typeof block.text === "string" && block.text.trim())
   return content.map((block, index) => {
     if (block?.type === "text" && typeof block.text === "string") return { type: "text", text: index === first ? asText(block.text) : block.text }
-    if (block?.type === "image" && block.source?.type === "base64" && typeof block.source.data === "string" && typeof block.source.media_type === "string") return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
+    if (block?.type === "image" && block.source?.type === "base64" && picture(block.source.media_type, block.source.data)) return { type: "image", source: { type: "base64", media_type: block.source.media_type, data: block.source.data } }
     throw new Error(`a message to Claude Code carries text and pictures only, not ${String(block?.type ?? typeof block).slice(0, 40)}`)
   })
 }
@@ -110,13 +113,20 @@ const mcpTool = (tool) => ({
   _meta: { "anthropic/maxResultSizeChars": 500_000, "anthropic/alwaysLoad": true },
 })
 
+// A line longer than this is dropped, whole: nothing Claude Code or the bridge says needs more.
+const MOST_LINE = 64 << 20
 function lines(stream, onLine) {
   let rest = ""
+  let dropping = false
   stream.setEncoding("utf8")
   stream.on("data", (chunk) => {
     const parts = (rest + chunk).split("\n")
     rest = parts.pop()
-    for (const part of parts) if (part.trim()) onLine(part)
+    for (const part of parts) {
+      if (!dropping && part.trim()) onLine(part)
+      dropping = false
+    }
+    if (rest.length > MOST_LINE) (rest = ""), (dropping = true)
   })
   stream.on("end", () => {
     if (rest.trim()) onLine(rest)

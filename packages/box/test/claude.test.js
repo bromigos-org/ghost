@@ -8,8 +8,8 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { programIdentity } from "../../claude/src/child.js"
-import { CLAUDE_HOSTS, claudeClient, claudeProgram, scrub, signInBinds, startClaudeRelay } from "../src/claude.js"
-import { whyNot, writeConf } from "../src/index.js"
+import { CLAUDE_HOSTS, claudeClient, claudeProgram, messageOut, scrub, signInBinds, startClaudeRelay, streamScrubber } from "../src/claude.js"
+import { BOX, whyNot, writeConf } from "../src/index.js"
 import { hostAllowed, hostList } from "../src/outside.js"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
@@ -29,11 +29,40 @@ function boxHere() {
   }
 }
 const canBox = boxHere()
-const TOKEN = "sk-ant-oat01-MADEUPMADEUPMADEUPMADEUPMADEUP"
+// The fake claude as one program file run by the box's node, with `vars` set in it.
+const FAKE = fs.readFileSync(path.join(ROOT, "packages/claude/test/fake-claude.mjs"), "utf8").replace(/^#!.*\n/, "")
+const fakeProgram = (vars = {}) => `#!/opt/node/node\n${Object.entries(vars).map(([name, value]) => `process.env.${name} = ${JSON.stringify(value)}\n`).join("")}${FAKE}`
+// Made-up tokens, put together so that they are not written whole here.
+const shaped = (kind) => ["sk", "ant", `${kind}01`, "MADEUPMADEUPMADEUPMADEUPMADEUP"].join("-")
+const TOKEN = shaped("oat")
 
 test("tokens shaped like a Claude sign-in, and the values of keys that name one, are taken out of what comes back", () => {
   assert.deepEqual(scrub({ text: `here ${TOKEN} and sk-ant-ort01-${"x".repeat(24)}`, accessToken: "anything", deep: [{ refresh_token: "r", api_key: "k", other: "kept" }], n: 3 }), { text: "here [removed] and [removed]", accessToken: "[removed]", deep: [{ refresh_token: "[removed]", api_key: "[removed]", other: "kept" }], n: 3 })
   assert.equal(scrub("sk-ant-oat01-short"), "sk-ant-oat01-short", "only whole token shapes")
+})
+
+test("a token split across streamed pieces is taken out too; what goes back is rebuilt from the fields the adapter reads", () => {
+  const token = "sk-ant-oat01-" + "A".repeat(40)
+  for (const cut of [1, 2, 3, 7, 12, 13, 20, 30]) {
+    const stream = streamScrubber()
+    const text = `before ${token} after`
+    const parts = [text.slice(0, 7 + cut), text.slice(7 + cut, 7 + cut + 9), text.slice(7 + cut + 9)]
+    const out = parts.map((part) => stream.push("0", part)).join("") + stream.flush("0")
+    assert.equal(out, "before [removed] after", `cut at ${cut}`)
+  }
+  const stream = streamScrubber()
+  const pieces = [
+    messageOut({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "key: sk-ant-o" } } }, stream),
+    messageOut({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "at01-" + "B".repeat(30) } } }, stream),
+    messageOut({ type: "stream_event", event: { type: "content_block_stop", index: 0 } }, stream),
+  ].flat()
+  const said = pieces.map((one) => one.event.delta?.text ?? "").join("")
+  assert.equal(said, "key: [removed]")
+  assert.equal(pieces.at(-1).event.type, "content_block_stop")
+  // Only the fields the adapter reads, and nothing it doesn't.
+  assert.deepEqual(messageOut({ type: "result", subtype: "success", is_error: false, result: "done", usage: { input_tokens: 3, note: "x" }, permission_denials: ["/work/x/.ssh"], session_id: "s" }), { type: "result", subtype: "success", is_error: false, result: "done", errors: undefined, usage: { input_tokens: 3 } })
+  assert.deepEqual(messageOut({ type: "system", subtype: "init", model: "claude-haiku-4-5", apiKeySource: "none", cwd: `${BOX.home}/work`, tools: ["x"], mcp_servers: [{ name: "ghost" }] }), { type: "system", subtype: "init", model: "claude-haiku-4-5", fallback_model: undefined, apiKeySource: "none" })
+  assert.equal(messageOut({ type: "control_request", request: {} }), null)
 })
 
 test("the Claude box reaches only Anthropic's API and sign-in hosts", () => {
@@ -52,7 +81,9 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.mkdirSync(path.dirname(script))
   fs.writeFileSync(script, `#!/bin/sh\nexport DISABLE_UPDATES=1\nexec ${path.join(install, "claude")} "$@"\n`, { mode: 0o755 })
   // The script alone (its folder is not Claude Code's), and the folder Claude Code was installed in.
-  assert.deepEqual(claudeProgram(script, { home: path.join(dir, "home") }), { command: script, binds: [["--ro-bind", script, script], ["--ro-bind", path.join(dir, "lib", "node_modules", "@anthropic-ai", "claude-code"), path.join(dir, "lib", "node_modules", "@anthropic-ai", "claude-code")]] })
+  const found = claudeProgram(script, { home: path.join(dir, "home") })
+  assert.deepEqual(found.files, [script, path.join(install, "claude")], "both program files, for the identity")
+  assert.deepEqual({ command: found.command, binds: found.binds }, { command: script, binds: [["--ro-bind", script, script], ["--ro-bind", path.join(dir, "lib", "node_modules", "@anthropic-ai", "claude-code"), path.join(dir, "lib", "node_modules", "@anthropic-ai", "claude-code")]] })
   // A folder only named like it is not an install: the file alone.
   const named = path.join(dir, "my-claude-things")
   fs.mkdirSync(named)
@@ -66,15 +97,17 @@ test("the program: a script that starts another brings that one's folder; a sign
   const keys = path.join(dir, "home", ".config", "claude-tools")
   fs.mkdirSync(keys, { recursive: true })
   fs.writeFileSync(path.join(keys, "claude"), "binary", { mode: 0o755 })
-  assert.deepEqual(claudeProgram(path.join(keys, "claude"), { home: path.join(dir, "home") }).binds, [["--ro-bind", path.join(keys, "claude"), path.join(keys, "claude")]])
+  assert.throws(() => claudeProgram(path.join(keys, "claude"), { home: path.join(dir, "home") }), /a folder the sandbox keeps out/)
   const folder = path.join(dir, "sign-in")
   fs.mkdirSync(path.join(folder, "projects"), { recursive: true })
   for (const name of [".credentials.json", ".claude.json", "history.jsonl", "settings.json", ".oauth_refresh.lock"]) fs.writeFileSync(path.join(folder, name), "x")
-  const binds = signInBinds(folder)
+  const binds = signInBinds(folder, { settings: path.join(dir, "empty.json") })
   assert.deepEqual(binds[0], ["--bind", folder, "/run/claude-sign-in"])
   const hidden = binds.slice(1).map((bind) => bind.at(-1).split("/").pop())
-  for (const name of ["history.jsonl", "settings.json", "projects", "debug", "sessions"]) assert.ok(hidden.includes(name), name)
-  for (const name of [".credentials.json", ".claude.json", ".oauth_refresh.lock"]) assert.ok(!hidden.includes(name), name)
+  for (const name of ["history.jsonl", "settings.json", "projects", "debug", "sessions", ".claude.json"]) assert.ok(hidden.includes(name), name)
+  for (const name of [".credentials.json", ".oauth_refresh.lock"]) assert.ok(!hidden.includes(name), name)
+  assert.deepEqual(binds.find((bind) => bind.at(-1).endsWith("/.claude.json")), ["--bind", path.join(dir, "empty.json"), "/run/claude-sign-in/.claude.json"], "its settings file is an empty one of the box's own")
+  assert.throws(() => signInBinds(path.join(dir, "wrapper"), { settings: "x" }), /no sign-in file/)
 })
 
 // A person's computer for the relay: a home with things of theirs, one sign-in folder, a stand-in program.
@@ -84,7 +117,7 @@ function computer(t, program) {
   for (const sub of ["conf", "home/.ssh", "sign-in/projects", "bin"]) fs.mkdirSync(at(sub), { recursive: true })
   writeConf(at("conf"))
   fs.writeFileSync(at("home", ".ssh", "id_test"), "PERSONS-OWN-KEY")
-  fs.writeFileSync(at("sign-in", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, refreshToken: "sk-ant-ort01-MADEUPMADEUPMADEUPMADEUPMADEUP", expiresAt: Date.now() + 3_600_000 } }))
+  fs.writeFileSync(at("sign-in", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, refreshToken: shaped("ort"), expiresAt: Date.now() + 3_600_000 } }))
   fs.writeFileSync(at("sign-in", "history.jsonl"), "PERSONS-OTHER-WORK")
   fs.writeFileSync(at("sign-in", "projects", "p.jsonl"), "PERSONS-OTHER-WORK")
   const file = at("bin", "claude")
@@ -92,9 +125,9 @@ function computer(t, program) {
   return { dir, at, claude: { file, identity: programIdentity(file), folders: [at("sign-in")] } }
 }
 
-async function relayFor(t, pc) {
+async function relayFor(t, pc, more = {}) {
   const socket = pc.at("relay")
-  const relay = await startClaudeRelay({ file: socket, claude: pc.claude, conf: pc.at("conf"), ghost: ROOT })
+  const relay = await startClaudeRelay({ file: socket, claude: pc.claude, conf: pc.at("conf"), ghost: ROOT, ...more })
   t.after(() => relay.close())
   return socket
 }
@@ -114,7 +147,7 @@ function session(socket, { model = "haiku-4.5", account = 0, tools = [{ name: "s
 
 test("a CC: turn in the Claude box: messages, a tool call answered from the session box, and the end", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
   // The fake claude, run by the box's own node: it calls the session's tool over the bridge, then says the result.
-  const pc = computer(t, `#!/bin/sh\nexec /opt/node/node /opt/ghost/packages/claude/test/fake-claude.mjs "$@"\n`)
+  const pc = computer(t, fakeProgram())
   const socket = await relayFor(t, pc)
   const one = session(socket)
   const child = await one.start()
@@ -139,7 +172,7 @@ test("in the Claude box the program sees its sign-in files and nothing else of y
     const proxy = new URL(process.env.HTTPS_PROXY)
     const connect = (target) => new Promise((resolve) => { const ask = http.request({ host: proxy.hostname, port: proxy.port, method: "CONNECT", path: target }); ask.on("connect", (answer, socket) => (socket.destroy(), resolve(answer.statusCode))); ask.on("error", () => resolve("error")); ask.end() })
     Promise.all([connect("example.com:443"), connect("127.0.0.1:22")]).then(([web, local]) => {
-      report.example = web; report.local = local
+      report.example = web; report.loopback = local
       const say = (message) => process.stdout.write(JSON.stringify(message) + "\\n")
       say({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "REPORT " + JSON.stringify(report) + " ${TOKEN}" }] } })
       say({ type: "control_request", request: { subtype: "anything" } })
@@ -158,19 +191,19 @@ test("in the Claude box the program sees its sign-in files and nothing else of y
   assert.deepEqual(messages.map((message) => message.type), ["assistant", "result"], "a control request does not pass")
   const text = messages[0].message.content[0].text
   assert.ok(!text.includes(TOKEN) && text.endsWith("[removed]"), "a token shape is taken out")
-  assert.equal(messages[1].accessToken, "[removed]")
+  assert.equal(messages[1].accessToken, undefined, "what goes back is rebuilt from the fields the adapter reads")
   const report = JSON.parse(text.slice("REPORT ".length, text.lastIndexOf(" ")))
   assert.equal(report.credentials, true, "the sign-in file is there for the program")
   assert.ok(!report.history && Array.isArray(report.projects) && !report.projects.length, "the rest of the sign-in folder is hidden")
   assert.equal(report.personsKey, null, "nothing else of yours")
   assert.deepEqual(report.home, ["work"], "an empty home, with the empty work folder")
-  assert.equal(report.cwd, "/home/ghost/work")
-  assert.deepEqual([report.example, report.local], [403, 403], "no host but Anthropic's")
+  assert.equal(report.cwd, `${BOX.home}/work`)
+  assert.deepEqual([report.example, report.loopback], [403, 403], "no host but Anthropic's")
   for (const name of report.env) assert.match(name, /^(CLAUDE_CODE_|DISABLE_|ENABLE_TOOL_SEARCH$|MCP_TOOL_TIMEOUT$|MAX_MCP_OUTPUT_TOKENS$|HOME$|PATH$|LANG$|GIT_CONFIG_|CLAUDE_CONFIG_DIR$|HTTPS?_PROXY$|PWD$|SHLVL$|_$)/, name)
 })
 
 test("the relay builds what Claude Code reads: a raw line, a control request, another sign-in or a tool result as a message are refused", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
-  const pc = computer(t, `#!/bin/sh\nexec /opt/node/node /opt/ghost/packages/claude/test/fake-claude.mjs "$@"\n`)
+  const pc = computer(t, fakeProgram())
   const socket = await relayFor(t, pc)
   const raw = (lines) => new Promise((resolve) => {
     const said = []
@@ -188,7 +221,7 @@ test("the relay builds what Claude Code reads: a raw line, a control request, an
   assert.match(await raw([JSON.stringify({ op: "start", model: "fable-5", system: "s", tools: [], account: 0 })]), /not run on Claude Code/)
   assert.match(await raw([start, JSON.stringify({ type: "control_request", request: { subtype: "set_permission_mode" } })]), /"started".*"refused".*not a message the relay takes/s)
   assert.match(await raw([start, JSON.stringify({ op: "say", content: [{ type: "tool_result", tool_use_id: "x", content: "y" }] })]), /"refused".*text and pictures only/s)
-  assert.match(await raw([start, JSON.stringify({ op: "answer", id: 1, content: [{ type: "resource", resource: { uri: "file:///etc/passwd" } }] })]), /"refused".*text and pictures only/s)
+  assert.match(await raw([start, JSON.stringify({ op: "answer", id: 1, content: [{ type: "resource", resource: { uri: "file:///etc/passwd" } }] })]), /"refused".*no call is waiting/s)
   assert.match(await raw([JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [{ name: "bad name!" }], account: 0 })]), /a tool's name/)
 })
 
@@ -200,15 +233,76 @@ test("the check that Claude Code keeps a message to text runs in the Claude box 
   const box = checkBox({ conf: dir, ghost: ROOT })
   const program = (name, vars) => {
     const file = path.join(dir, name)
-    fs.writeFileSync(file, `#!/bin/sh\n${vars} exec /opt/node/node /opt/ghost/packages/claude/test/fake-claude.mjs "$@"\n`, { mode: 0o755 })
+    fs.writeFileSync(file, fakeProgram(vars), { mode: 0o755 })
     return file
   }
-  const keeps = program("keeps", "")
+  const keeps = program("keeps", {})
   assert.equal((await textOnly(keeps, "2.1.350", { box: box(keeps) })).ok, true)
-  const opens = program("opens", "FAKE_CLAUDE_EXPANDS=1")
+  const opens = program("opens", { FAKE_CLAUDE_EXPANDS: "1" })
   const refused = await textOnly(opens, "2.1.350", { box: box(opens) })
   assert.equal(refused.opened, true, refused.why)
   assert.match(refused.why, /absolute, home, relative, quoted, folder/)
-  const silent = program("silent", "FAKE_CLAUDE_ASKS_NOTHING=1")
+  const silent = program("silent", { FAKE_CLAUDE_ASKS_NOTHING: "1" })
   assert.deepEqual([(await textOnly(silent, "2.1.350", { box: box(silent) })).ok], [false])
+})
+
+test("the relay: a few Claude boxes at a time and a minute, and answers only to calls Claude Code made, once each", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
+  const pc = computer(t, fakeProgram())
+  const notes = []
+  const socket = await relayFor(t, pc, { most: 1, perMinute: 2, note: (line) => notes.push(line) })
+  const first = session(socket)
+  const child = await first.start()
+  await assert.rejects(session(socket).start(), /1 Claude Code (connections|programs running) already/)
+  // A call, answered twice, and an answer to a call never made: the second and the third are refused.
+  child.say([{ type: "text", text: `FAKE:${JSON.stringify([{ call: [{ name: "shell", input: { command: "ls" } }] }, { text: "SAW $1" }])}` }])
+  const call = await first.waitFor((event) => event.type === "call")
+  child.answer(call.id, [{ type: "text", text: "a.txt" }])
+  await first.waitFor((event) => event.type === "message" && event.message.type === "result")
+  const raw = (lines) => new Promise((resolve) => {
+    const said = []
+    const client = net.connect(socket, () => client.write(lines.map((line) => `${line}\n`).join("")))
+    client.setEncoding("utf8")
+    client.on("data", (chunk) => said.push(chunk))
+    client.on("close", () => resolve(said.join("")))
+    client.on("error", () => resolve(said.join("")))
+    setTimeout(() => client.destroy(), 20_000)
+  })
+  child.answer(call.id, [{ type: "text", text: "again" }])
+  await first.waitFor((event) => event.type === "exit")
+  // The first box is gone: one more may start, then the minute's limit holds.
+  const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
+  assert.match(await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })]), /"started".*no call is waiting with that id/s)
+  assert.match(await raw([start]), /2 Claude Code programs in a minute already/)
+  assert.ok(first.events.some((event) => event.type === "exit"), "the box that answered twice was ended")
+})
+
+test("the relay: a session gone while its box is being made leaves nothing behind; a long line before start, or a call to a tool never offered, ends it", async (t) => {
+  const pc = computer(t, fakeProgram())
+  const stopped = []
+  const socket = pc.at("relay")
+  const relay = await startClaudeRelay({ file: socket, claude: pc.claude, conf: pc.at("conf"), ghost: ROOT, hosts: [], makeChild: async ({ on }) => {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    setTimeout(() => on({ type: "call", id: 1, name: "not-offered", input: {} }), 50)
+    return { say() {}, answer() {}, offer() {}, stop: () => stopped.push("stop") }
+  } })
+  t.after(() => relay.close())
+  const nets = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ghost-claude-net-")).length
+  const before = nets()
+  const gone = net.connect(socket, () => gone.write(`${JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })}\n`))
+  gone.on("error", () => {})
+  setTimeout(() => gone.destroy(), 100)
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.deepEqual(stopped, ["stop"], "the program that came late was stopped")
+  assert.equal(nets(), before, "and its network folder is gone")
+  const raw = (text) => new Promise((resolve) => {
+    const said = []
+    const client = net.connect(socket, () => client.write(text))
+    client.setEncoding("utf8")
+    client.on("data", (chunk) => said.push(chunk))
+    client.on("close", () => resolve(said.join("")))
+    client.on("error", () => resolve(said.join("")))
+    setTimeout(() => client.destroy(), 5000)
+  })
+  assert.match(await raw("x".repeat(2 << 20)), /a message too long/)
+  assert.match(await raw(`${JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [{ name: "shell" }], account: 0 })}\n`), /"started".*a tool it was not offered/s)
 })
