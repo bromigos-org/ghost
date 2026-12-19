@@ -95,6 +95,11 @@ repository.
 
 - **A job can send what is in the box out**, while it can reach the internet. `--allow-host` narrows that; a host
   on the list can receive data too.
+- **A job can ask a model service to reach the internet for it.** With a gateway or an account, a request can ask
+  the service itself to search the web, fetch a page or call a remote MCP server (OpenAI's responses tools,
+  Anthropic's web fetch, Gemini's URL context). That happens on the service's side, so `--allow-host` doesn't
+  cover it, and it is paid with your key. ghost passes only the Anthropic betas OpenCode itself asks for, but it
+  doesn't read what a request asks the model to do.
 - **A job can spend your model requests**, up to `--max-requests`. It can't take the key away with it.
 - **Your next build runs the job's code** once you take the branch. Look at the files ghost names.
 - **What the screen shows comes from inside the box.** ghost lets through what draws the screen (text, colours,

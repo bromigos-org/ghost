@@ -540,9 +540,13 @@ test("the session store is copied out only through plain folders, never through 
   fs.writeFileSync(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), "sessions")
   assert.ok(copyPlain(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), path.join(dir, "store", "ghost.db"), { within: home }))
   assert.equal(fs.readFileSync(path.join(dir, "store", "ghost.db"), "utf8"), "sessions")
+})
+
 test("an account's key goes on its own service's model requests only, the way that service takes it", async (t) => {
   const seen = []
+  const betaSeen = []
   const url = await serve(t, (request, response) => {
+    betaSeen.push([request.headers["anthropic-version"], request.headers["anthropic-beta"], request.headers["anthropic-dangerous-direct-browser-access"]])
     seen.push([request.method, request.url, request.headers.authorization ?? null, request.headers["x-api-key"] ?? null, request.headers["x-goog-api-key"] ?? null])
     response.end("{}")
   })
@@ -551,6 +555,10 @@ test("an account's key goes on its own service's model requests only, the way th
   const outside = await startOutside({ file, routes })
   t.after(() => outside.close())
   const go = (method, at, headers = {}) => ask(file, { method, path: at, headers: { authorization: "Bearer mine", "x-api-key": "mine", "x-goog-api-key": "mine", ...headers } }, method === "POST" ? "{}" : "")
+  const beta = await go("POST", "/m/acct-anthropic/messages", { "anthropic-version": "2023-06-01", "anthropic-beta": "interleaved-thinking-2025-05-14, mcp-client-2025-04-04,web-fetch-2025-09-10,context-1m-2025-08-07", "anthropic-dangerous-direct-browser-access": "true" })
+  assert.equal(beta.status, 200)
+  assert.deepEqual(betaSeen.at(-1), ["2023-06-01", "interleaved-thinking-2025-05-14,context-1m-2025-08-07", undefined], "only the betas OpenCode asks for")
+  seen.length = 0
   for (const [method, at] of [["POST", "/m/acct-openai/responses"], ["POST", "/m/acct-openai/chat/completions"], ["GET", "/m/acct-openai/models"], ["POST", "/m/acct-anthropic/messages"], ["POST", "/m/acct-google/models/gemini-x:streamGenerateContent?alt=sse"], ["POST", "/m/acct-google/interactions"], ["GET", "/m/acct-openrouter/models/user?output_modalities=all"], ["POST", "/m/acct-openrouter/chat/completions"]])
     assert.equal((await go(method, at)).status, 200, `${method} ${at}`)
   assert.deepEqual(seen.map(([, , ...auth]) => auth), [
@@ -577,17 +585,49 @@ test("an account's API key is read from ghost.db outside; a plan's sign-in is no
   add.run("a", "anthropic", JSON.stringify({ type: "key", key: "old" }), 0, 1)
   add.run("b", "anthropic", JSON.stringify({ type: "key", key: "chosen" }), 1, 0)
   add.run("c", "openai", JSON.stringify({ type: "oauth", access: "x", refresh: "y" }), 1, 1)
+  add.run("e", "openai", JSON.stringify({ type: "key", key: "an-old-key-beside-the-plan" }), 0, 2)
   add.run("d", "google", "not json", 1, 1)
   db.close()
-  assert.deepEqual(await accountKeys(file, ["anthropic", "openai", "google", "github-copilot"]), { anthropic: "chosen" })
-  assert.deepEqual(await accountKeys(path.join(dir, "none.db"), ["anthropic"]), {})
+  assert.deepEqual(await accountKeys(file, ["anthropic", "openai", "google", "github-copilot"]), { keys: { anthropic: "chosen" }, problem: null }, "the active key; a plan is a plan, whatever older key is beside it")
+  assert.deepEqual(await accountKeys(path.join(dir, "none.db"), ["anthropic"]), { keys: {}, problem: "ghost.db isn't there" })
+  fs.writeFileSync(path.join(dir, "broken.db"), "not a database")
+  assert.deepEqual(await accountKeys(path.join(dir, "broken.db"), ["anthropic"]), { keys: {}, problem: "ghost.db couldn't be read" })
   assert.deepEqual(accountRoutes({ anthropic: "k" }, {}), { "acct-anthropic": { url: SERVICES.anthropic.url, key: "k", kind: "anthropic" } })
-  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "http://127.0.0.1:9/v1/" })["acct-anthropic"].url, "http://127.0.0.1:9/v1")
-  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "https://elsewhere.example/v1" })["acct-anthropic"].url, SERVICES.anthropic.url, "only to this computer")
+  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_TEST: "1", GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "http://127.0.0.1:9/v1/" })["acct-anthropic"].url, "http://127.0.0.1:9/v1")
+  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "http://127.0.0.1:9/v1/" })["acct-anthropic"].url, SERVICES.anthropic.url, "only for ghost's own checks")
+  assert.equal(accountRoutes({ anthropic: "k" }, { GHOST_TEST: "1", GHOST_SANDBOX_ACCOUNT_URL_ANTHROPIC: "https://elsewhere.example/v1" })["acct-anthropic"].url, SERVICES.anthropic.url, "only to this computer")
 })
 
 test("the box's settings keep an account with its key outside, at the sender's address, and never the key", () => {
   const made = innerConfig({ accounts: { anthropic: { main: "claude-x" }, openai: { main: "gpt-x" } } }, { "acct-anthropic": { url: "https://api.anthropic.com/v1", key: KEY, kind: "anthropic" } })
   assert.deepEqual(made, { accounts: { anthropic: { main: "claude-x" } }, sandbox: { accounts: { anthropic: "http://127.0.0.1:7070/m/acct-anthropic" } }, mirror: false })
   assert.ok(!JSON.stringify(made).includes(KEY))
+})
+
+test("the store comes back out only through folders that are folders: a link the box made in the way is not followed", (t) => {
+  const dir = temp(t)
+  const home = path.join(dir, "home")
+  const secret = path.join(dir, "yours")
+  fs.mkdirSync(path.join(secret), { recursive: true })
+  fs.writeFileSync(path.join(secret, "ghost.db"), "your sign-ins")
+  fs.mkdirSync(path.join(home, ".local", "share"), { recursive: true })
+  fs.symlinkSync(secret, path.join(home, ".local", "share", "ghost-shift"))
+  assert.ok(!copyPlain(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), path.join(dir, "store", "ghost.db"), { within: home }))
+  assert.ok(!fs.existsSync(path.join(dir, "store", "ghost.db")))
+  fs.rmSync(path.join(home, ".local", "share", "ghost-shift"))
+  fs.mkdirSync(path.join(home, ".local", "share", "ghost-shift"))
+  fs.writeFileSync(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), "sessions")
+  assert.ok(copyPlain(path.join(home, ".local", "share", "ghost-shift", "ghost.db"), path.join(dir, "store", "ghost.db"), { within: home }))
+})
+
+test("the sender: no query rule from an object's prototype, and no answer in an encoding that could hide the key", async (t) => {
+  const url = await serve(t, (request, response) => (request.url.includes("zipped") ? response.writeHead(200, { "content-encoding": "gzip" }).end("x") : response.end("{}")))
+  const file = path.join(temp(t), "s")
+  const outside = await startOutside({ file, routes: { "acct-google": { url, key: KEY, kind: "google" }, "acct-openai": { url: `${url}/zipped`, key: KEY, kind: "openai" } } })
+  t.after(() => outside.close())
+  for (const at of ["/m/acct-google/models/x:generateContent?constructor", "/m/acct-google/models/x:generateContent?__proto__", "/m/acct-google/models/x:generateContent?toString"]) assert.equal((await ask(file, { method: "POST", path: at }, "{}")).status, 403, at)
+  assert.equal((await ask(file, { method: "POST", path: "/m/acct-google/models/x:generateContent?alt=sse" }, "{}")).status, 200, "and the sender still answers")
+  const zipped = await ask(file, { method: "POST", path: "/m/acct-openai/responses" }, "{}")
+  assert.equal(zipped.status, 502)
+  assert.match(zipped.text, /encoding/)
 })

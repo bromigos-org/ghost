@@ -981,9 +981,12 @@ async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   const { url, key, ca } = gatewayKey()
   const user = userConfig()
   // Accounts with an API key: the key is read here, from ghost.db, and stays outside (packages/box/src/accounts.js).
-  const keys = await accountKeys(path.join(ROOT, "ghost.db"), Object.keys(user.accounts ?? {}))
+  const { keys, problem } = await accountKeys(path.join(ROOT, "ghost.db"), Object.keys(user.accounts ?? {}))
   const plans = Object.keys(user.accounts ?? {}).filter((id) => !keys[id])
-  if (plans.length) console.error(`ghost: ${plans.join(", ")} ${plans.length === 1 ? "is" : "are"} signed in with a plan, which the sandbox can't use yet; ${plans.length === 1 ? "it is" : "they are"} left out`)
+  if (plans.length && problem) console.error(`ghost: accounts left out of the sandbox (${plans.join(", ")}): ${problem}`)
+  else if (plans.length) console.error(`ghost: ${plans.join(", ")} ${plans.length === 1 ? "is" : "are"} signed in with a plan, which the sandbox can't use yet; ${plans.length === 1 ? "it is" : "they are"} left out`)
+  const taken = namedServers().find((server) => server.name.startsWith("acct-"))
+  if (taken) throw new Error(`--sandbox keeps the names that start with acct- for accounts, and a server of yours is called ${taken.name}`)
   const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }]), ...Object.entries(accountRoutes(keys))])
   return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
 }

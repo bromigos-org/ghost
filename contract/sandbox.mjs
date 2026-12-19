@@ -114,7 +114,7 @@ mkdir -p "$PROBE_OUT"
 export OPENCODE_CONFIG_CONTENT="{\\"plugins\\":[\\"$here/probe-plugin\\"],\\"mcp\\":{\\"servers\\":{\\"probe\\":{\\"type\\":\\"local\\",\\"command\\":[\\"$GHOST_NODE\\",\\"$here/sandbox-probe.mjs\\",\\"mcp\\",\\"$PROBE_OUT\\"]}}}}"
 exec "$here/opencode-real" "$@"
 `, { mode: 0o755 })
-  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: at("config"), XDG_DATA_HOME: at("data"), XDG_STATE_HOME: at("state"), XDG_CACHE_HOME: at("cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: at("host/opencode"), GHOST_MIRROR: "off", ...(account ? { GHOST_SANDBOX_ACCOUNT_URL_OPENROUTER: gateway.url } : {}) }
+  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: at("config"), XDG_DATA_HOME: at("data"), XDG_STATE_HOME: at("state"), XDG_CACHE_HOME: at("cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: at("host/opencode"), GHOST_MIRROR: "off", ...(account ? { GHOST_TEST: "1", GHOST_SANDBOX_ACCOUNT_URL_OPENROUTER: gateway.url } : {}) }
   return {
     home, at, gateway, env, secret, marker,
     run: (args) => {

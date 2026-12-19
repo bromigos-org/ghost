@@ -14,15 +14,18 @@ export const SERVICES = {
   openrouter: { url: "https://openrouter.ai/api/v1" },
 }
 
-// The API key of each of `ids` that has one, from ghost.db, read-only: { id: key }. A plan's sign-in is not a key
-// and is left out; so is anything ghost.db can't say.
+// The API key of each of `ids` that has one, from ghost.db, read-only: { keys: { id: key }, problem }. A plan's
+// sign-in is not a key and is left out; `problem` says why none could be read at all.
 export async function accountKeys(file, ids) {
   const wanted = ids.filter((id) => Object.hasOwn(SERVICES, id))
-  if (!wanted.length || !fs.existsSync(file)) return {}
+  if (!wanted.length) return { keys: {}, problem: null }
+  if (!fs.existsSync(file)) return { keys: {}, problem: "ghost.db isn't there" }
   const { DatabaseSync } = await import("node:sqlite")
   const db = new DatabaseSync(file, { readOnly: true })
   try {
-    const rows = db.prepare("SELECT integration_id AS id, value, active FROM credential WHERE integration_id IN (" + wanted.map(() => "?").join(",") + ") ORDER BY active DESC, time_updated DESC").all(...wanted)
+    // The active sign-in of each, as OpenCode uses it: when that is a plan, the account is a plan, whatever older
+    // keys are kept beside it.
+    const rows = db.prepare("SELECT integration_id AS id, value FROM credential WHERE active = 1 AND integration_id IN (" + wanted.map(() => "?").join(",") + ") ORDER BY time_updated DESC").all(...wanted)
     const keys = {}
     for (const row of rows) {
       if (keys[row.id]) continue
@@ -34,21 +37,21 @@ export async function accountKeys(file, ids) {
       }
       if (value?.type === "key" && typeof value.key === "string" && value.key.trim()) keys[row.id] = value.key.trim()
     }
-    return keys
+    return { keys, problem: null }
   } catch {
-    return {}
+    return { keys: {}, problem: "ghost.db couldn't be read" }
   } finally {
     db.close()
   }
 }
 
-// The routes the sender gets for them: `acct-<id>`, of kind <id>. GHOST_SANDBOX_ACCOUNT_URL_<ID> moves one to an
-// address on this computer only (127.0.0.1), for ghost's own checks with stand-in services; a key never goes to
-// another host because of it.
+// The routes the sender gets for them: `acct-<id>`, of kind <id>. For ghost's own checks with stand-in services
+// (GHOST_TEST=1), GHOST_SANDBOX_ACCOUNT_URL_<ID> moves one to an address on this computer (127.0.0.1); a key never
+// goes to another host because of it, and without GHOST_TEST it is not read at all.
 export function accountRoutes(keys, env = process.env) {
   return Object.fromEntries(
     Object.entries(keys).map(([id, key]) => {
-      const moved = env[`GHOST_SANDBOX_ACCOUNT_URL_${id.toUpperCase()}`]
+      const moved = env.GHOST_TEST === "1" ? env[`GHOST_SANDBOX_ACCOUNT_URL_${id.toUpperCase()}`] : null
       const url = moved && /^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(moved) ? moved.replace(/\/+$/, "") : SERVICES[id].url
       return [`acct-${id}`, { url, key, kind: id }]
     }),
