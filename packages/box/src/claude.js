@@ -155,9 +155,16 @@ export function claudeProgram(file, { home = os.homedir(), env = process.env } =
     if (!head.startsWith("#!")) return
     // Only a line that is an exec of an absolute path, not a comment.
     for (const [, target] of head.matchAll(/^\s*exec\s+["']?(\/[^\s"']+)/gm)) {
+      let real
       try {
-        follow(fs.realpathSync(target), depth + 1)
-      } catch {}
+        real = fs.realpathSync(target)
+      } catch {
+        continue
+      }
+      follow(real, depth + 1)
+      // The script starts it by the name it wrote (often a link, as npm makes): that name is there in the box too,
+      // as the program itself.
+      if (target !== real && files.includes(real) && !system(target) && !refused(target) && !binds.some(([, , at]) => at === target)) binds.push(["--ro-bind", real, target])
     }
   }
   if (!regularProgram(command)) throw new Error(`${command} is not a program`)

@@ -93,6 +93,13 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.mkdirSync(named)
   fs.writeFileSync(path.join(named, "claude"), "binary", { mode: 0o755 })
   assert.deepEqual(claudeProgram(path.join(named, "claude"), { home: path.join(dir, "home") }).binds, [["--ro-bind", path.join(named, "claude"), path.join(named, "claude")]])
+  // A script that starts a link to the program (as npm's bin/claude is): the link's name is the program in the box.
+  const link = path.join(dir, "linked", "claude")
+  fs.mkdirSync(path.dirname(link))
+  fs.symlinkSync(path.join(install, "claude"), link)
+  const viaLink = path.join(dir, "wrapper", "via-link")
+  fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${link}' "$@"\n`, { mode: 0o755 })
+  assert.deepEqual(claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.at(-1), ["--ro-bind", path.join(install, "claude"), link])
   // Never a folder that is your home, holds it, or holds keys: then the file alone.
   const inHome = path.join(dir, "home", "claude", "bin")
   fs.mkdirSync(inHome, { recursive: true })
