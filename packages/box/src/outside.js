@@ -16,11 +16,23 @@ import tls from "node:tls"
 import { Transform } from "node:stream"
 
 export const DEFAULT_REQUESTS = 2000
-const MODEL_PATHS = {
-  GET: new Set(["models", "model/info"]),
-  POST: new Set(["chat/completions", "completions", "responses", "messages"]),
+// What a request to each kind of server may be, and how its key goes on it. A gateway or a server of yours speaks
+// OpenAI's API; an account's service speaks its own. `query`: the only query each path may have.
+const KINDS = {
+  gateway: { auth: "bearer", GET: ["models", "model/info"], POST: ["chat/completions", "completions", "responses", "messages"] },
+  openai: { auth: "bearer", GET: ["models"], POST: ["chat/completions", "responses"] },
+  openrouter: { auth: "bearer", GET: ["models", "models/user"], POST: ["chat/completions"], query: { "models/user": /^output_modalities=[a-z,]+$/ } },
+  anthropic: { auth: "x-api-key", GET: ["models"], POST: ["messages", "messages/count_tokens"] },
+  google: {
+    auth: "x-goog-api-key",
+    GET: ["models"],
+    POST: ["interactions", /^models\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}:(generateContent|streamGenerateContent|countTokens)$/],
+    query: { "*": /^alt=sse$/ },
+  },
 }
-const ASKED = new Set(["accept", "content-type", "content-length", "user-agent"])
+const BETAS = /^(interleaved-thinking|context-1m|compact|fast-mode|inline-tools|mid-conversation-output-config|thinking-binding-controls)-\d{4}-\d{2}-\d{2}$/
+const allowed = (kind, method, what) => (KINDS[kind]?.[method] ?? []).some((path) => (typeof path === "string" ? path === what : path.test(what)))
+const ASKED = new Set(["accept", "content-type", "content-length", "user-agent", "x-goog-api-client"])
 const ANSWERED = new Set(["content-type", "retry-after", "cache-control", "x-request-id"])
 
 // Every address that is this computer, a network next to it, or no single computer of the internet.
@@ -90,7 +102,7 @@ export function without(secret) {
 // `routes`: { <server>: { url, key, ca } }. `hosts`: hostList(). Listens on the Unix socket `file`.
 // -> { close, count: { models, refused } }
 export async function startOutside({ file, routes, hosts = null, maxRequests = DEFAULT_REQUESTS, note = () => {}, lookup }) {
-  const count = { models: 0, refused: 0 }
+  const count = { models: 0, lists: 0, refused: 0 }
   const refuse = (response, status, why) => {
     count.refused++
     note(why)
@@ -101,19 +113,44 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
 
   function send(request, response) {
     // The path is compared as it came: no decoding, no "..", no query.
-    const [, , server, ...rest] = request.url.split("/")
+    const [raw, query = null, ...more] = request.url.split("?")
+    const [, , server, ...rest] = raw.split("/")
     const route = Object.hasOwn(routes, server ?? "") ? routes[server] : null
+    const kind = route?.kind ?? "gateway"
     const what = rest.join("/")
-    if (!route || !MODEL_PATHS[request.method]?.has(what)) return refuse(response, 403, "only model requests to the servers you connected go out with a key")
-    if (request.method === "POST" && count.models >= maxRequests) return refuse(response, 403, `this session has sent its ${maxRequests} model requests (--max-requests)`)
+    if (!route || !Object.hasOwn(KINDS, kind) || !allowed(kind, request.method, what)) return refuse(response, 403, "only model requests to the servers you connected go out with a key")
+    // A query only where this path takes one, and only the one it takes.
+    const queries = KINDS[kind].query ?? {}
+    const rule = Object.hasOwn(queries, what) ? queries[what] : Object.hasOwn(queries, "*") ? queries["*"] : null
+    const queryOk = query === null ? !more.length : !more.length && rule instanceof RegExp && rule.test(query)
+    if (!queryOk) return refuse(response, 403, "only model requests to the servers you connected go out with a key")
+    // Every request with a key counts: asking a model at most --max-requests times, and listing models at most ten
+    // times that.
+    if (request.method === "POST" ? count.models >= maxRequests : count.lists >= maxRequests * 10) return refuse(response, 403, `this session has sent its ${maxRequests} model requests (--max-requests)`)
     if (request.method === "POST") count.models++
-    const url = new URL(`${route.url.replace(/\/+$/, "")}/${what}`)
-    const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => ASKED.has(name) || name.startsWith("anthropic-")))
+    else count.lists++
+    const url = new URL(`${route.url.replace(/\/+$/, "")}/${what}${query === null ? "" : `?${query}`}`)
+    const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => ASKED.has(name)))
+    // Anthropic's version, and of its betas only those OpenCode itself asks for: others (an MCP client, fetching the
+    // web) would have Anthropic's servers connect where a job says.
+    if (typeof request.headers["anthropic-version"] === "string") headers["anthropic-version"] = request.headers["anthropic-version"]
+    const betas = String(request.headers["anthropic-beta"] ?? "").split(",").map((beta) => beta.trim()).filter((beta) => BETAS.test(beta))
+    if (betas.length) headers["anthropic-beta"] = betas.join(",")
     headers["accept-encoding"] = "identity"
     const key = route.key && route.key !== "none" ? route.key : null
-    if (key) headers.authorization = `Bearer ${key}`
+    if (key) {
+      const auth = KINDS[kind].auth
+      if (auth === "bearer") headers.authorization = `Bearer ${key}`
+      else headers[auth] = key
+    }
     const ca = route.ca ? { ca: [...tls.rootCertificates, fs.readFileSync(route.ca, "utf8")] } : {}
     const onward = (url.protocol === "https:" ? https : http).request(url, { method: request.method, headers, ...ca }, (answer) => {
+      // The key is taken out of what comes back as it is; a body in another encoding could hide it, so none passes.
+      const encoding = String(answer.headers["content-encoding"] ?? "identity").toLowerCase()
+      if (encoding !== "identity") {
+        answer.destroy()
+        return refuse(response, 502, `${server} answered in an encoding ghost does not pass on (${encoding.slice(0, 20)})`)
+      }
       if (answer.statusCode >= 300 && answer.statusCode < 400) {
         answer.destroy()
         return refuse(response, 502, `${server} answered with a redirect, which is not followed`)
@@ -166,7 +203,13 @@ export async function startOutside({ file, routes, hosts = null, maxRequests = D
       held.add(response)
       return response.on("close", () => held.delete(response))
     }
-    if (request.url.startsWith("/m/")) return send(request, response)
+    if (request.url.startsWith("/m/")) {
+      try {
+        return send(request, response)
+      } catch {
+        return refuse(response, 400, "not a request this part knows")
+      }
+    }
     proxyPlain(request, response).catch(() => response.destroy())
   })
   server.on("connect", async (request, socket, head) => {

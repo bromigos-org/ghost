@@ -173,8 +173,9 @@ import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { runSandboxed, sandboxFlags } from "../packages/box/src/index.js"
+import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { runView, sharedView } from "./run-view.mjs"
-import { holdOwnKeys, isKeyName, OFFER, offerKeys, withoutKeys } from "../packages/keys/src/index.js"
+import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -313,7 +314,7 @@ export function userConfig(file = userConfigPath()) {
 // and prices; null shows each by its own name.
 export function settings({ gateway = gatewayUrl(), live = null, user = userConfig(), lives = null, context = null, claude = null, info = null } = {}) {
   user = withAccounts(withLead(user), { gateway: Boolean(gateway), live: live ?? lives?.[DEFAULT_SERVER] ?? null, claude })
-  if (serverNames(user).length) return withContext(serverSettings({ gateway, user, claude, info, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context)
+  if (serverNames(user).length) return inSandbox(withContext(serverSettings({ gateway, user, claude, info, lives: { ...(lives ?? {}), ...(live && !lives?.[DEFAULT_SERVER] ? { [DEFAULT_SERVER]: live } : {}) } }), context), user)
   const models = user.models ?? {}
   const chains = (typeof user.fallover === "object" && user.fallover?.chains) || {}
   const available = live ? new Set(live) : null
@@ -325,7 +326,19 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
     if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `lab/${lead.model}`
     config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, [...routes, ...byName(live, routes)], (id) => modelLabel(id, models, info), (id) => modelCost(id, models, info)) } : {}), ...claudeProvider(claude, chains) }
   }
-  return withContext(config, context)
+  return inSandbox(withContext(config, context), user)
+}
+
+// In the sandbox, an account with its key outside: its OpenCode provider goes to the sender's address with a
+// placeholder for the key, which the sender replaces (packages/box/src/accounts.js).
+function inSandbox(config, user) {
+  const accounts = (process.env.GHOST_SANDBOX && user.sandbox?.accounts) || {}
+  for (const [id, url] of Object.entries(accounts)) {
+    if (typeof url !== "string" || !url.startsWith("http://127.0.0.1:")) continue
+    config.providers ??= {}
+    config.providers[id] = { ...(config.providers[id] ?? {}), settings: { ...(config.providers[id]?.settings ?? {}), baseURL: url, apiKey: PLACEHOLDER } }
+  }
+  return config
 }
 
 // The models a server lists that no role asks for, such as a newer one than your ghost.json names: each is
@@ -963,11 +976,19 @@ async function projectSettings(argv) {
 }
 
 // `ghost --sandbox`: the session in a box, with the keys and the way out kept here (packages/box).
-function sandboxed({ argv, hosts, maxRequests, reads }, host) {
+async function sandboxed({ argv, hosts, maxRequests, reads }, host) {
   if (process.env.GHOST_SANDBOX) throw new Error("this is the sandbox already")
   const { url, key, ca } = gatewayKey()
-  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }])])
-  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user: userConfig(), hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
+  const user = userConfig()
+  // Accounts with an API key: the key is read here, from ghost.db, and stays outside (packages/box/src/accounts.js).
+  const { keys, problem } = await accountKeys(path.join(ROOT, "ghost.db"), Object.keys(user.accounts ?? {}))
+  const plans = Object.keys(user.accounts ?? {}).filter((id) => !keys[id])
+  if (plans.length && problem) console.error(`ghost: accounts left out of the sandbox (${plans.join(", ")}): ${problem}`)
+  else if (plans.length) console.error(`ghost: ${plans.join(", ")} ${plans.length === 1 ? "is" : "are"} signed in with a plan, which the sandbox can't use yet; ${plans.length === 1 ? "it is" : "they are"} left out`)
+  const taken = namedServers().find((server) => server.name.startsWith("acct-"))
+  if (taken) throw new Error(`--sandbox keeps the names that start with acct- for accounts, and a server of yours is called ${taken.name}`)
+  const routes = Object.fromEntries([...(url ? [[DEFAULT_SERVER, { url, key, ca }]] : []), ...namedServers({ keys: true }).filter((server) => server.url).map(({ name, url, key, ca }) => [name, { url, key, ca }]), ...Object.entries(accountRoutes(keys))])
+  return runSandboxed({ argv, cwd: process.cwd(), root: ROOT, routes, user, hosts, maxRequests, reads, ghost: fileURLToPath(new URL("..", import.meta.url)), binary: host.binary })
 }
 
 // OpenCode with ghost's settings and environment: a session, or one of its own commands (`mcp auth`).

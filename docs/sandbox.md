@@ -49,8 +49,14 @@ The session reaches your gateway and your servers (`ghost setup`) through the pa
 - follows no redirect, and takes the key out of whatever comes back;
 - stops after 2,000 model requests (`--max-requests <n>`).
 
-Plans and API keys connected with `ghost setup accounts`, and Claude Code, don't work in the sandbox yet: their
-sign-ins would have to be inside it.
+**API keys connected with `ghost setup accounts`** (OpenAI, Anthropic, Gemini, OpenRouter) work in the sandbox too.
+The key is read outside the box, from ghost's own database, and the part outside puts it on each request in the way
+that service takes it. The box's OpenCode has the part outside's address for the account and a placeholder for the
+key. Each service gets only its own model requests: OpenAI's chat and responses, Anthropic's messages, Gemini's
+generateContent and interactions, OpenRouter's chat, and listing models. Its other addresses (files, fine-tuning,
+billing) can't be reached from the box.
+
+Plans (ChatGPT, Copilot) and Claude Code don't work in the sandbox yet: ghost says so and leaves them out.
 
 ### The internet
 
@@ -89,6 +95,11 @@ repository.
 
 - **A job can send what is in the box out**, while it can reach the internet. `--allow-host` narrows that; a host
   on the list can receive data too.
+- **A job can ask a model service to reach the internet for it.** With a gateway or an account, a request can ask
+  the service itself to search the web, fetch a page or call a remote MCP server (OpenAI's responses tools,
+  Anthropic's web fetch, Gemini's URL context). That happens on the service's side, so `--allow-host` doesn't
+  cover it, and it is paid with your key. ghost passes only the Anthropic betas OpenCode itself asks for, but it
+  doesn't read what a request asks the model to do.
 - **A job can spend your model requests**, up to `--max-requests`. It can't take the key away with it.
 - **Your next build runs the job's code** once you take the branch. Look at the files ghost names.
 - **What the screen shows comes from inside the box.** ghost lets through what draws the screen (text, colours,
@@ -163,7 +174,7 @@ when an administrator says so:
 | The box can't be made: nothing starts | `packages/box/src/index.js` (`whyNot`) | `contract/sandbox.mjs --refuses`; `packages/box/test` |
 | No network; the internet through the proxy, never this computer or a private network | `packages/box/src/outside.js` (`isInternet`, `addressOf`, the CONNECT handler) | `contract/sandbox.mjs`: 127.0.0.1, the network's own address, an allowed host and another one; `packages/box/test` |
 | `--allow-host` | `packages/box/src/outside.js` (`hostList`, `hostAllowed`) | `contract/sandbox.mjs`; `packages/box/test` |
-| The key outside; model paths only; no redirect; the key taken out of answers; `--max-requests` | `packages/box/src/outside.js` (`send`, `without`) | `contract/sandbox.mjs`: the key in no process, its memory or files in the box; `/key/generate` refused; `packages/box/test` |
+| The key outside; model paths only; no redirect; the key taken out of answers; `--max-requests` | `packages/box/src/outside.js` (`send`, `without`, `KINDS`), `packages/box/src/accounts.js` (API keys from ghost.db) | `contract/sandbox.mjs`: the key in no process, its memory or files in the box; `/key/generate` refused; `packages/box/test` |
 | The session ends when the part outside does | `packages/box/src/inside.mjs`, bubblewrap's `--die-with-parent` | `contract/sandbox.mjs` (killed half way); `packages/box/test` |
 | OpenCode's program alone, no other file of its folder; a new home each session, with only the session store carried over as plain files; `--read` never a folder with keys or sign-ins | `packages/box/src/index.js` (`runSandboxed`, `copyPlain`, `readable`, `keptOut`) | `packages/box/test` |
 | The boxes that copy and collect stop after 10 minutes; the files are then kept, disarmed | `packages/box/src/index.js` (`helperBox`, `HELPER_MS`) | `packages/box/test` (a git filter that never ends) |

@@ -208,8 +208,18 @@ export function plainer() {
 export function innerConfig(user, routes) {
   const at = (name) => ({ url: `http://127.0.0.1:${PORT}/m/${name}`, key: "none" })
   const kept = Object.fromEntries(["models", "fallover", "delegation", "tasks", "guard", "jobs"].filter((name) => name in user).map((name) => [name, user[name]]))
-  const servers = Object.keys(routes).filter((name) => name !== "gateway")
-  return { ...kept, ...(routes.gateway ? { gateway: at("gateway") } : {}), ...(servers.length ? { servers: Object.fromEntries(servers.map((name) => [name, at(name)])) } : {}), mirror: false }
+  const servers = Object.keys(routes).filter((name) => name !== "gateway" && !name.startsWith("acct-"))
+  // An account with its key outside: the box keeps which models it plays, and its OpenCode is told the sender's
+  // address for it (ghost.mjs settings). An account with no route here (a plan) is left out.
+  const accounts = Object.keys(routes).filter((name) => name.startsWith("acct-")).map((name) => name.slice(5))
+  const own = Object.fromEntries(accounts.filter((id) => user.accounts?.[id]).map((id) => [id, user.accounts[id]]))
+  return {
+    ...kept,
+    ...(routes.gateway ? { gateway: at("gateway") } : {}),
+    ...(servers.length ? { servers: Object.fromEntries(servers.map((name) => [name, at(name)])) } : {}),
+    ...(Object.keys(own).length ? { accounts: own, sandbox: { accounts: Object.fromEntries(Object.keys(own).map((id) => [id, at(`acct-${id}`).url])) } } : {}),
+    mirror: false,
+  }
 }
 
 // A box with the session's copy of the repository and its home, no network, for ghost's own steps: making the copy
