@@ -72,7 +72,10 @@ test("the Claude box reaches only Anthropic's API and sign-in hosts", () => {
   for (const [host, port] of [["api.anthropic.com", 80], ["claude.ai", 443], ["example.com", 443], ["evil.api.anthropic.com", 443], ["api.anthropic.com.evil.example", 443]]) assert.ok(!hostAllowed(list, host, port), `${host}:${port}`)
 })
 
-test("the program: a script that starts another brings that one's folder; a sign-in folder shows only its sign-in files", (t) => {
+// The Claude box is Linux only (bubblewrap): its paths are Linux paths.
+const linuxOnly = { skip: process.platform !== "linux" && "the Claude box is Linux only" }
+
+test("the program: a script that starts another brings that one's folder; a sign-in folder shows only its sign-in files", linuxOnly, (t) => {
   const dir = temp(t)
   const install = path.join(dir, "lib", "node_modules", "@anthropic-ai", "claude-code", "bin")
   fs.mkdirSync(install, { recursive: true })
@@ -286,7 +289,7 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
   assert.ok(first.events.some((event) => event.type === "exit"), "the box that answered twice was ended")
 })
 
-test("the relay: a session gone while its box is being made leaves nothing behind; a long line before start, or a call to a tool never offered, ends it", async (t) => {
+test("the relay: a session gone while its box is being made leaves nothing behind; a long line before start, or a call to a tool never offered, ends it", linuxOnly, async (t) => {
   const pc = computer(t, fakeProgram())
   const stopped = []
   const socket = pc.at("relay")
