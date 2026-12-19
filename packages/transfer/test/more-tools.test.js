@@ -9,7 +9,7 @@ import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { listSessions } from "../../control/src/store.js"
 import { createControl } from "../../control/src/protocol.js"
 import { controlPaths, request, startControlServer } from "../../control/src/socket.js"
-import { companyResolver, createDiscovery, createMirror, detectTool, foundLine, mirrorSessionId, parseRef, readSession, toolRoots } from "../src/index.js"
+import { companyResolver, createDiscovery, createMirror, detectTool, foundLine, mirrorSessionId, parseRef, readSession, toolRoots, watchMirror } from "../src/index.js"
 import { transfer } from "../src/cli.js"
 import { GH_TOKEN, OPENAI_KEY, sessionHome } from "./fixtures.js"
 import { COPILOT_ID, copilotSession } from "./more-tools-fixtures.js"
@@ -206,4 +206,64 @@ test("the Copilot CLI fixture holds to @github/copilot-sdk's own event types, an
   assert.deepEqual(shapeProblems({ ...call, data: { ...call.data, output: "x" } }), ["tool.execution_complete data has output, which the types do not declare"])
   assert.deepEqual(shapeProblems({ ...answer, data: { ...answer.data, toolRequests: [{ id: "c", name: "bash" }] } }), ["assistant.message data.toolRequests lacks toolCallId", "assistant.message data.toolRequests has id, which the types do not declare"])
   assert.deepEqual(shapeProblems({ ...start, data: { ...start.data, context: { dir: "/work" } } }), ["session.start data.context lacks cwd", "session.start data.context has dir, which the types do not declare"])
+})
+
+// Review round 2: a linked session-state folder, a subagent's model change, and a session file discovery
+// cannot look at.
+
+test("discovery and the watcher refuse a session-state folder that is itself a link", async () => {
+  const home = tmp()
+  const outside = tmp()
+  // A real session, but in a folder outside, reached only through a linked session-state.
+  copilotSession(path.join(outside, "elsewhere"))
+  fs.mkdirSync(path.join(home, ".copilot"))
+  fs.symlinkSync(path.join(outside, "elsewhere", "session-state"), path.join(home, ".copilot", "session-state"))
+  const { result, files } = opened(() => createDiscovery({ env: {}, home }).list())
+  assert.deepEqual(result.sessions, [])
+  assert.equal(result.tallies["copilot-cli"].skipped.linked, 1, "counted, not silently empty")
+  assert.ok(!files.some((file) => file.startsWith(outside)), files.join("\n"))
+  const state = tmp()
+  const eventsDir = path.join(state, "sessions")
+  const log = createEventLog({ sinks: [jsonlSink(eventsDir)] })
+  const mirror = createMirror({ root: path.join(state, "mirrors"), discovery: createDiscovery({ env: {}, home }), companyOf: companyResolver({ env: {}, home }), log, eventsDir })
+  const roots = createDiscovery({ env: {}, home }).roots()
+  const watch = watchMirror(mirror, { roots, intervalMs: 60_000, debounceMs: 50 })
+  try {
+    await watch.first
+    assert.ok(!watch.watching().some((dir) => dir === roots["copilot-cli"] || dir.startsWith(`${roots["copilot-cli"]}${path.sep}`)), watch.watching().join("\n"))
+  } finally {
+    await watch.stop()
+  }
+})
+
+test("a subagent's model change does not become the session's model", () => {
+  const home = tmp()
+  const file = copilotSession(path.join(home, ".copilot"))
+  const at = "2026-12-06T18:05:00.000Z"
+  fs.appendFileSync(file, `${JSON.stringify({ id: "ev-90", parentId: "ev-10", timestamp: at, type: "session.model_change", agentId: "agent-1", data: { newModel: "SUBAGENT-MODEL", previousModel: "claude-sonnet-5-5" } })}\n`)
+  assert.equal(readSession(file).source.model, "gpt-6.2-sol")
+})
+
+test("a session file discovery cannot look at is counted as unreadable, not dropped as missing", () => {
+  const home = tmp()
+  copilotSession(path.join(home, ".copilot"))
+  const second = "3c1d0000-0000-4000-8000-0000000000cc"
+  copilotSession(path.join(home, ".copilot"), { id: second })
+  const blocked = path.join(home, ".copilot", "session-state", second, "events.jsonl")
+  const { lstatSync } = fs
+  fs.lstatSync = (file, ...rest) => {
+    if (String(file) === blocked) throw Object.assign(new Error(`EIO: i/o error, lstat '${file}'`), { code: "EIO" })
+    return lstatSync(file, ...rest)
+  }
+  let listed
+  try {
+    listed = createDiscovery({ env: {}, home }).list()
+  } finally {
+    fs.lstatSync = lstatSync
+  }
+  assert.deepEqual(listed.sessions.map((row) => row.id), [COPILOT_ID])
+  assert.equal(listed.tallies["copilot-cli"].skipped.unreadable, 1)
+  // A session folder with no events.jsonl yet is not an error.
+  fs.mkdirSync(path.join(home, ".copilot", "session-state", "3c1d0000-0000-4000-8000-0000000000dd"))
+  assert.equal(createDiscovery({ env: {}, home }).list().tallies["copilot-cli"].skipped.unreadable ?? 0, 0)
 })

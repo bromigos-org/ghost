@@ -133,34 +133,49 @@ function codexFiles(root, tally, depth = 0, found = []) {
   return found
 }
 
-// Copilot CLI: one folder per session, named by its id, holding the session's events.jsonl.
+// Copilot CLI: one folder per session, named by its id, holding the session's events.jsonl. No link is
+// followed: not a session-state folder that is itself a link, a session folder that is one, or an events.jsonl
+// that is one (counted as `linked`). A file that is missing is simply not there yet; one that cannot be
+// looked at (permissions, an I/O error) is counted as `unreadable`, never taken for missing.
 function copilotFiles(root, tally) {
   const found = []
+  const top = lstatOf(root, tally)
+  if (!top) return found
+  if (top.isSymbolicLink()) {
+    tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
+    return found
+  }
   for (const entry of entries(root)) {
+    if (entry.isSymbolicLink()) tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
     if (!entry.isDirectory()) continue
     const file = path.join(root, entry.name, "events.jsonl")
-    // Only a file of its own: a link out of the session folder (to settings, a sign-in) is never followed.
-    if (!plainFile(file)) continue
+    const stat = lstatOf(file, tally)
+    if (!stat) continue
+    if (!stat.isFile()) {
+      if (stat.isSymbolicLink()) tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
+      continue
+    }
     tally.files++
     if (!UUID_NAME.test(entry.name)) {
       tally.skipped.name++
       continue
     }
-    const stat = statOf(file)
-    if (stat) found.push({ tool: "copilot-cli", file, id: entry.name.toLowerCase(), mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
+    if (stat.size > 0) found.push({ tool: "copilot-cli", file, id: entry.name.toLowerCase(), mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
     else tally.skipped.empty++
   }
   return found
 }
 
-const lstatOf = (file) => {
+// A path's own stat, links not followed: null when it is not there (ENOENT, ENOTDIR); any other failure is
+// counted in the tally as `unreadable` and also gives null.
+function lstatOf(file, tally) {
   try {
     return fs.lstatSync(file)
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") tally.skipped.unreadable = (tally.skipped.unreadable ?? 0) + 1
     return null
   }
 }
-const plainFile = (file) => Boolean(lstatOf(file)?.isFile())
 
 function readRange(file, start, length) {
   const fd = fs.openSync(file, "r")

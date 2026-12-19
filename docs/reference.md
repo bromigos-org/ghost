@@ -325,7 +325,8 @@ it appears.
   (`$COPILOT_HOME/session-state` when `COPILOT_HOME` is set). Its sessions are listed, mirrored, continued
   and imported like Claude Code's and Codex's, as `copilot-cli:<id>`, with the folder from the session's
   start event. Left out: Copilot CLI's subagent events and its reasoning. Links are never followed there:
-  a session folder or `events.jsonl` that is a link is skipped, and nothing else in `~/.copilot` (its
+  a `session-state` folder, session folder or `events.jsonl` that is a link is skipped (and counted as
+  `linked` in the listing's `tallies`; one that cannot be read is counted as `unreadable`), and nothing else in `~/.copilot` (its
   settings and sign-ins) is opened. Its sessions are not sent up with your account's history (below).
 - **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
   sessions folder and its newest year, month and day; Copilot CLI's session-state folder and its session

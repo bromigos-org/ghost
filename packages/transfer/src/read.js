@@ -175,12 +175,13 @@ export function copilotCliReader({ seed = [], meta: known = {} } = {}) {
     push(record) {
       const data = record?.data
       if (!data || typeof data !== "object") return
+      // A subagent's events (they carry an agentId, or a parentToolCallId) say nothing of the session itself.
+      if (record.agentId || data.parentToolCallId) return
       if (record.type === "session.start" || record.type === "session.resume") {
         meta = { ...meta, id: meta.id ?? data.sessionId, cwd: data.context?.cwd ?? meta.cwd, version: data.copilotVersion ?? meta.version, started: meta.started ?? data.startTime ?? record.timestamp ?? null, model: data.selectedModel ?? meta.model }
         return
       }
       if (record.type === "session.model_change" && data.newModel) meta.model = data.newModel
-      if (record.agentId || data.parentToolCallId) return
       if (record.type === "user.message") h.user(String(data.content ?? ""), record.timestamp)
       else if (record.type === "assistant.message") {
         if (data.model) meta.model = data.model
