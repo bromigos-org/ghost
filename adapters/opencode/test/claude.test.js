@@ -225,6 +225,8 @@ test("more Claude sign-ins take turns: a plan that runs out passes the session t
   // Your usual sign-in's plan runs out: the step fails as one to try again, on the next sign-in.
   const first = await failure([fake({ limit: reset, account: "default" }, { limit: reset, account: "/accounts/work" }, { text: "done on the third" })])
   assert.deepEqual([first.statusCode, first.isRetryable], [503, true])
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(models.errorOf("ses_1").statusCode, 503, "the program's exit after the error does not replace it")
   assert.match(first.message, /^A Claude sign-in was passed over \(its plan is out until .*\); going on with your next one$/)
   assert.equal(limitFrom({ status: first.statusCode, message: first.message, body: first.responseBody }), null, "not a plan limit to plan fallover")
   // OpenCode tries again: a new program on the next sign-in, from the session's history.
@@ -269,6 +271,9 @@ test("a signed-out sign-in among several is passed over for an hour; the next on
   assert.equal(models.accounts()[0].heldUntil, clock + 60 * 60_000)
   const again = await failure([])
   assert.deepEqual([again.statusCode, limitFrom({ status: again.statusCode, message: again.message, body: again.responseBody }).why], [401, "signed_out"], "the last one: the sign-in's own error")
+  // Both out because signed out: a new request is refused as signed out, not as a plan limit, and starts nothing.
+  const next = await failure([user("again")])
+  assert.deepEqual([next.statusCode, limitFrom({ status: next.statusCode, message: next.message, body: next.responseBody }).why], [401, "signed_out"])
   assert.deepEqual(log().filter((entry) => entry.argv).map((entry) => entry.account), [null, "/accounts/work"])
 })
 

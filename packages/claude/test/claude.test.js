@@ -187,6 +187,15 @@ test("account folders: ~/ is your home even without HOME; the setup command comp
   assert.equal(await claudeSetup(["--claude", "--account", "/home/me/.claude-work"], io()), 0)
   assert.deepEqual(saved.claude.accounts, ["~/.claude-work"], "the same folder by its full path is not added twice")
   assert.equal(await claudeSetup(["--claude", "--account", "~/.a", "--account", "~/.b"], io()), 2)
+  assert.equal(await claudeSetup(["--claude", "--account", "/x"], io()), 2, "only a folder ghost.json takes")
+  const real = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-claude-acct-"))
+  try {
+    fs.symlinkSync(real, `${real}-link`)
+    assert.equal(accountFolder(`${real}-link`, {}), fs.realpathSync(real), "a link is the same sign-in")
+  } finally {
+    fs.rmSync(`${real}-link`, { force: true })
+    fs.rmSync(real, { recursive: true, force: true })
+  }
   assert.equal(await claudeSetup(["--claude", "--no-account", "~/.nope"], io()), 1)
   assert.match(lines.at(-1), /is not one of your Claude sign-ins/)
   assert.equal(await claudeSetup(["--claude", "--no-account", "/home/me/.claude-work"], io({ FAKE_CLAUDE_AUTH: "none" })), 0, "no working sign-in needed to drop one")

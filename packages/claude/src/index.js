@@ -47,8 +47,14 @@ export function claudeConfig(config = {}) {
 }
 
 // An account's folder on disk, always absolute: "~/" is your home folder (HOME, else the system's idea of it).
+// A folder that exists is named by its real path, so a link to it is the same sign-in.
 export function accountFolder(folder, env = process.env) {
-  return path.resolve(folder.startsWith("~/") ? path.join(env.HOME || os.homedir(), folder.slice(2)) : folder)
+  const full = path.resolve(folder.startsWith("~/") ? path.join(env.HOME || os.homedir(), folder.slice(2)) : folder)
+  try {
+    return fs.realpathSync(full)
+  } catch {
+    return full
+  }
 }
 
 // The environment for one of your sign-ins: childEnv's, plus the account's own folder (null: your usual one).

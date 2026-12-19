@@ -1,7 +1,7 @@
 // `ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER]` and `--no-claude`: connects
 // your own signed-in Claude Code, adds or drops another Claude Code folder you signed in to (one more plan for the
 // CC: rungs to take turns on), or lets go of it. Nothing is saved unless the program itself says it is signed in.
-import { accountFolder, claudeConfig, claudeStatus, LEAD_CHAIN } from "./index.js"
+import { accountFolder, claudeConfig, claudeStatus, LEAD_CHAIN, validateClaude } from "./index.js"
 
 const USAGE = "usage: ghost setup --claude [--lead | --no-lead] [--account FOLDER | --no-account FOLDER] | --no-claude"
 
@@ -12,7 +12,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--account" || args[i] === "--no-account") {
       const folder = args[i + 1]
-      if (!folder || folder.startsWith("--") || !(folder.startsWith("/") || folder.startsWith("~/"))) return error(`${USAGE}\n(FOLDER is a Claude Code folder you signed in to, such as ~/.claude-work)`), 2
+      if (!folder || folder.startsWith("--") || validateClaude({ accounts: [folder] }).length) return error(`${USAGE}\n(FOLDER is a Claude Code folder you signed in to, such as ~/.claude-work)`), 2
       if ((args[i] === "--account" ? add : drop) !== null) return error(`${USAGE}\n(one --account or --no-account at a time)`), 2
       if (args[i] === "--account") add = folder
       else drop = folder
