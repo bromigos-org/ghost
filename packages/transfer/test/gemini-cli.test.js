@@ -1,13 +1,16 @@
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { createOpenCodeEngine } from "../../../adapters/opencode/lib/engine.js"
 import { tempDir } from "../../../test/temp.js"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { createControl } from "../../control/src/protocol.js"
 import { controlPaths, request, startControlServer } from "../../control/src/socket.js"
 import { createDiscovery, createMirror, readSession } from "../src/index.js"
-import { transfer } from "../src/cli.js"
 
 // Synthetic files follow @google/gemini-cli-core 0.74.1, inspected 2026-12-20.
 // dist/src/services/chatRecordingTypes.d.ts defines snapshots and log records.
@@ -83,26 +86,66 @@ test("a Gemini CLI snapshot rewind in place drops the old answer and rewound pro
   assert.deepEqual(mirror.history(ref).turns.map((turn) => turn.text), ["Review the changes", "A longer replacement answer after the user backed up in the conversation"])
 })
 
-test("ghost import detects a Gemini CLI snapshot and starts a ghost session in ASK mode", async () => {
+test("ghost import detects a Gemini CLI snapshot and starts a ghost session in ASK mode", async (t) => {
   const { file, home } = fixture("json", JSON.stringify({ ...header, messages: initial }, null, 2))
-  const started = []
-  const env = {
-    stateHome: home, cwd: home, home, company: "sample", log() {}, error: assert.fail,
-    // The CLI injects this boundary. The production session.start checks folder, job and mode
-    // before sending the request to its engine (packages/control/src/protocol.js:199).
-    async startSession(params) {
-      assert.ok(fs.statSync(params.folder).isDirectory())
-      assert.equal(params.job, "lead")
-      assert.equal(params.mode, "ask")
-      started.push(params)
-      return { session: "ses_sample" }
+  const project = fs.realpathSync(home)
+  const untrusted = path.join(project, "untrusted")
+  fs.mkdirSync(untrusted)
+  fs.writeFileSync(path.join(untrusted, "opencode.json"), JSON.stringify({ plugins: ["./local-plugin.js"] }))
+  const previous = { GHOST_PROJECT_ROOT: process.env.GHOST_PROJECT_ROOT, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
+  Object.assign(process.env, { GHOST_PROJECT_ROOT: project, XDG_STATE_HOME: home })
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+
+  const created = []
+  const prompts = []
+  const engine = createOpenCodeEngine({
+    hub: {
+      provider: "sample",
+      live: () => new Map([["lead", { model: "sample-model" }]]),
+      translator: { rules: new Map(), expectMessage() {} },
+      // Record the host calls after the real control and engine checks.
+      ctx: () => ({
+        session: {
+          async create(spec) {
+            created.push(spec)
+            return { id: "ses_sample" }
+          },
+          async prompt(spec) {
+            prompts.push(spec)
+          },
+        },
+      }),
     },
+  })
+  const paths = controlPaths({ XDG_RUNTIME_DIR: home })
+  const eventsDir = path.join(home, "events")
+  const server = await startControlServer({ paths, control: createControl({ engine, eventsDir, version: "test" }) })
+  t.after(() => server.close())
+
+  const ghost = fileURLToPath(new URL("../../../bin/ghost.mjs", import.meta.url))
+  const env = {
+    HOME: home, XDG_RUNTIME_DIR: home, XDG_STATE_HOME: home,
+    XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"),
   }
-  assert.equal(await transfer("import", [file], env), 0)
-  assert.equal(await transfer("import", [file, "--from", "gemini-cli"], env), 0)
-  assert.equal(started.length, 1)
-  assert.equal(started[0].title, "Imported from Gemini CLI: Review the changes")
-  assert.match(started[0].text, /Original answer/)
-  assert.doesNotMatch(started[0].text, /Private reasoning|Unpublished deliberation/)
+  const runImport = (...args) => promisify(execFile)(process.execPath, [ghost, "import", file, "--company", "sample", ...args], { cwd: project, env })
+
+  await assert.rejects(runImport("--folder", path.join(project, "missing")), { code: 1, stderr: /no folder / })
+  await assert.rejects(runImport("--folder", untrusted), { code: 1, stderr: /has settings of its own that nobody has allowed/ })
+  assert.equal(created.length, 0)
+  await runImport()
+  await runImport("--from", "gemini-cli")
+  assert.equal(created.length, 1)
+  assert.equal(created[0].location.directory, project)
+  assert.equal(created[0].metadata.ghostShift.job, "lead")
+  assert.equal(created[0].metadata.ghostShift.mode, "ask")
+  assert.equal(created[0].title, "Imported from Gemini CLI: Review the changes")
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0].text, /Original answer/)
+  assert.doesNotMatch(prompts[0].text, /Private reasoning|Unpublished deliberation/)
   assert.equal(readSession(file).source.id, id)
 })
