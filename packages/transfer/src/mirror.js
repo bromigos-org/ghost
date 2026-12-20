@@ -1,4 +1,4 @@
-// ghost finds your Claude Code, Codex and Copilot CLI sessions by itself and keeps them current: each one this computer has
+// ghost finds your Claude Code, Codex, Copilot CLI and Gemini CLI sessions by itself and keeps them current: each one this computer has
 // is a mirror, listed with ghost's own sessions, updated as more work happens in it, and continued in ghost
 // as a fork that keeps its link to the source.
 //
@@ -8,6 +8,7 @@
 //   grows      only the new lines are read, from the kept offset; a file whose inode changed or that got
 //              shorter was rewritten or truncated, and is read again from the top. The entry gets the new
 //              activity time and an event ("mirror.updated") on its stream, so every client sees it.
+//              Gemini CLI can rewrite any message, so its opened history is rebuilt on change.
 //   opened     the whole history is read once, scrubbed, and kept with its brief: its first 10 turns and its
 //              latest 1,000, so a session of years keeps a few megabytes; from then on new lines are added as
 //              they come. Kept histories are capped on disk in all (`maxBytes`, oldest-opened first out; the
@@ -35,7 +36,8 @@ import path from "node:path"
 import { sessionFileName } from "../../session/src/index.js"
 import { bundleStore, HISTORY_NOTE, leftoverSecrets, makeBrief, makeBundle, scrubTurn } from "./bundle.js"
 import { refOf, TOOL_NAMES } from "./discover.js"
-import { READERS, readRecords } from "./read.js"
+import { GEMINI } from "./gemini.js"
+import { READERS, readGeminiCli, readRecords } from "./read.js"
 import { toGhostText } from "./write.js"
 
 // maxBytes: kept histories on disk in all; head and tail: the turns a kept history holds (the first ones,
@@ -187,12 +189,18 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
     cap(meta)
   }
 
+  const keepGemini = (meta, raw) => {
+    meta.history = true
+    return keepHistory(meta, trim({ ref: meta.ref, company: meta.company, source: raw.source, turns: raw.turns.map(scrubTurn), dropped: 0 }), { write: true })
+  }
+
   // The history, read whole the first time (and after a rewrite or an eviction), kept with its brief.
   const loadHistory = (meta) => {
     const ready = cache.get(meta.ref)
     if (ready && ready.offset === meta.offset && meta.history) return ready
     const kept = meta.history ? readJson(historyFile(meta), null) : null
     if (kept && kept.offset === meta.offset) return remember(meta, kept)
+    if (meta.tool === GEMINI) return keepGemini(meta, readGeminiCli(meta.file))
     const reader = READERS[meta.tool]()
     const size = fs.statSync(meta.file).size
     let dropped = 0
@@ -315,7 +323,7 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
         let meta = metas.get(ref)
         if (!meta) {
           const row = fresh(candidate)
-          meta = { ref, tool: candidate.tool, id: candidate.id, session: mirrorSessionId(candidate.tool, candidate.id), file: candidate.file, ino: candidate.ino, size: candidate.size, offset: candidate.size, company: companyOf(row.folder), folder: row.folder, first: row.first, updated: row.updated, turns: null, history: false, forks: [], subagents: kids, ...(candidate.orphan ? { orphan: true } : {}) }
+          meta = { ref, tool: candidate.tool, id: candidate.id, session: mirrorSessionId(candidate.tool, candidate.id), file: candidate.file, ino: candidate.ino, ...(candidate.tool === GEMINI ? { ctimeMs: candidate.ctimeMs, mtimeMs: candidate.mtimeMs } : {}), size: candidate.size, offset: candidate.size, company: companyOf(row.folder), folder: row.folder, first: row.first, updated: row.updated, turns: null, history: false, forks: [], subagents: kids, ...(candidate.orphan ? { orphan: true } : {}) }
           metas.set(ref, meta)
           touch(meta)
           await started(meta)
@@ -337,12 +345,20 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
           stats.moved++
           await updated(meta, { company })
         }
-        meta.file = candidate.file
-        if (candidate.ino !== meta.ino || candidate.size < meta.offset) {
-          const history = meta.history
+        const gemini = candidate.tool === GEMINI
+        const snapshotChanged = gemini && (candidate.file !== meta.file || candidate.ctimeMs !== meta.ctimeMs || candidate.mtimeMs !== meta.mtimeMs || candidate.size !== meta.size)
+        if (!gemini) meta.file = candidate.file
+        if (snapshotChanged || candidate.ino !== meta.ino || candidate.size < meta.offset) {
+          const opened = meta.history || meta.forks.length
+          // A snapshot can be between writes. Read before invalidating the
+          // cache or recording the file stamp so the next sync can retry.
+          const raw = gemini && opened ? readGeminiCli(candidate.file) : null
+          const row = fresh(candidate)
           forget(meta)
-          Object.assign(meta, fresh(candidate), { ino: candidate.ino, size: candidate.size, offset: candidate.size, turns: null })
-          if (history || meta.forks.length) loadHistory(meta)
+          Object.assign(meta, row, { file: candidate.file, ino: candidate.ino, size: candidate.size, offset: candidate.size, turns: null })
+          if (gemini) Object.assign(meta, { ctimeMs: candidate.ctimeMs, mtimeMs: candidate.mtimeMs })
+          if (raw) keepGemini(meta, raw)
+          else if (opened) loadHistory(meta)
           touch(meta)
           stats.rewritten++
           await updated(meta, { rewritten: true })
@@ -577,6 +593,15 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
     // Copilot CLI's session-state folder, never when it is a link (discovery does not follow it either).
     const copilot = roots["copilot-cli"]
     if (copilot && fs.lstatSync(copilot, { throwIfNoEntry: false })?.isDirectory()) list.push(copilot, ...sub(copilot).slice(-500))
+    const gemini = roots[GEMINI]
+    if (gemini && fs.lstatSync(gemini, { throwIfNoEntry: false })?.isDirectory()) {
+      list.push(gemini)
+      for (const project of sub(gemini).slice(-500)) {
+        list.push(project)
+        const chats = path.join(project, "chats")
+        if (fs.lstatSync(chats, { throwIfNoEntry: false })?.isDirectory()) list.push(chats)
+      }
+    }
     // Before a folder exists, watch where it will appear.
     for (const root of Object.values(roots).filter(Boolean)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
     return [...new Set(list)]

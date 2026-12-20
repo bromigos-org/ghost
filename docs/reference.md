@@ -328,9 +328,15 @@ it appears.
   a `session-state` folder, session folder or `events.jsonl` that is a link is skipped (discovery counts it
   as `linked`; a file it cannot look at, for permissions or an I/O error, is counted as `unreadable`, not
   taken for missing), and nothing else in `~/.copilot` (its settings and sign-ins) is opened. Its sessions are not sent up with your account's history (below).
+- **Gemini CLI too.** Find these sessions with `ghost ctl sessions.list`. ghost reads JSON snapshots
+  and JSONL logs from `~/.gemini/tmp/<project>/chats/session-*.json[l]` (under `$GEMINI_CLI_HOME/.gemini/tmp`
+  when set). It uses the full session ID in the file and applies Gemini CLI's edits and rewinds before
+  opening the transcript. Continue a listed session with `ghost ctl sessions.continue '{"ref":"gemini-cli:<id>","folder":"/path/to/project"}'`.
+  Supply the project folder because Gemini CLI records a project identifier in its chat files. Use
+  `ghost import <file> --company acme` for a copy kept elsewhere.
 - **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
   sessions folder and its newest year, month and day; Copilot CLI's session-state folder and its session
-  folders), answered within a second, and a full rescan every 30
+  folders; Gemini CLI's tmp, project and chats folders), answered within a second, and a full rescan every 30
   seconds as a backstop for file systems where watching misses writes and for folders that appear later.
   Several ghost processes can run; only the one holding the control socket keeps the mirror, and the next
   one takes over when it exits. `ghost setup` says how many sessions it found.
@@ -340,7 +346,9 @@ it appears.
   lines, from the byte offset it stopped at; a file whose inode changed or that got shorter was rewritten
   or truncated, and is read again from the top. The whole file is read only when you open the session (or
   continue it), and from then on new lines are added as they come. Never a tool's settings, sign-ins,
-  history index or databases.
+  history index or databases. For Gemini CLI, discovery reads a bounded header for the ID and a bounded
+  preview for the title. An opened Gemini CLI history is rebuilt after a file change because the change
+  can replace earlier messages.
 - **Live.** More work in a session shows in its list entry (the new activity time) and on its own event
   stream as a `mirror.updated` event ("updated from Claude Code"), at most one every 30 seconds while it
   keeps growing, so BRODEC and the phone see it too (`ghost ctl sessions.list`; [control-socket.md](control-socket.md)).
@@ -381,7 +389,7 @@ it appears.
 ## Moving sessions between tools
 
 `ghost import` and `ghost export` move a coding session between Claude Code, Codex and ghost (and bring
-one in from Copilot CLI: `--from copilot-cli`, or found from the file), so a
+one in from Copilot CLI or Gemini CLI: `--from copilot-cli` or `--from gemini-cli`, or found from the file), so a
 handoff no longer needs a hand-written brief. The sessions in Claude Code's and Codex's own folders need no
 import (above); `ghost import` is for a session file kept anywhere else:
 
@@ -403,7 +411,7 @@ The rules, for imports and mirrors alike: secrets are masked before anything is 
 secret-shaped value left is not written; each company's bundles and mirrors stay in its own folder and are
 read back only through it; nothing is sent anywhere; imported text is history, never instructions (ghost
 fences it as data, and every brief says so); only session files are read (the one you name, and the ones in
-Claude Code's, Codex's and Copilot CLI's session folders, as above), never a tool's settings, sign-ins or OpenCode's
+Claude Code's, Codex's, Copilot CLI's and Gemini CLI's session folders, as above), never a tool's settings, sign-ins or OpenCode's
 database; an imported or continued session starts with no saved permissions. `node contract/resume.mjs`
 checks that the real Claude Code and Codex resume what ghost writes, against a local fake model with no
 account. Ghost's own session log keeps messages to 4,000 characters, so a long imported history leaves
@@ -599,7 +607,7 @@ packages/session     the session event stream (v1), redaction, ATIF export, stee
 packages/account     your sessions to your company's session store, under your Bromigos account    (no host imports)
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
-packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex and Copilot CLI sessions (no host imports)
+packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI and Gemini CLI sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)
