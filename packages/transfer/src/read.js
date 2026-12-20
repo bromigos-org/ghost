@@ -10,16 +10,19 @@
 // never transfers. The brief covers that gap.
 
 import fs from "node:fs"
+import path from "node:path"
+import { GEMINI, geminiHeader, geminiMetadata, geminiReplay, geminiText } from "./gemini.js"
 import { readEvents } from "../../session/src/index.js"
 
-export const TOOLS = ["claude-code", "codex", "copilot-cli", "ghost"]
+export const TOOLS = ["claude-code", "codex", "copilot-cli", GEMINI, "ghost"]
 
 // A session file's records from byte `start` to `end` (default: its size), read in 8 MB pieces so a file of
 // any size works. Only whole lines count: a last line still being written is left for the next read.
+// Snapshot replay can opt in to a final valid JSON record without a newline.
 // `onRecord(record, offset)`: where its line starts. Returns the byte offset just past the last whole line,
 // where a later read carries on.
 const CHUNK = 8 * 1024 * 1024
-export function readRecords(file, onRecord, { start = 0, end = null } = {}) {
+export function readRecords(file, onRecord, { start = 0, end = null, finalLine = false } = {}) {
   const fd = fs.openSync(file, "r")
   try {
     const stop = end ?? fs.fstatSync(fd).size
@@ -49,6 +52,17 @@ export function readRecords(file, onRecord, { start = 0, end = null } = {}) {
       }
       done += from
       carry = Buffer.from(data.subarray(from))
+    }
+    if (finalLine && carry.length) {
+      let record
+      try {
+        record = JSON.parse(carry.toString("utf8"))
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+        return done
+      }
+      onRecord(record, done)
+      done += carry.length
     }
     return done
   } finally {
@@ -215,6 +229,36 @@ export function readCopilotCli(file) {
   return reader.done()
 }
 
+// Open the current conversation as a unit. Legacy snapshots are replaced in
+// place, and a newer log record can modify any earlier message.
+export function readGeminiCli(file) {
+  let conversation
+  if (path.extname(file) === ".json") {
+    conversation = JSON.parse(fs.readFileSync(file, "utf8"))
+  } else {
+    const replay = geminiReplay()
+    readRecords(file, replay.push, { finalLine: true })
+    conversation = replay.done()
+  }
+  if (!geminiMetadata(conversation) || !Array.isArray(conversation.messages)) throw new Error(`invalid Gemini CLI session: ${file}`)
+  const h = history(GEMINI)
+  let model = null
+  for (const message of conversation.messages) {
+    const text = geminiText(message?.content)
+    if (message?.type === "user") h.user(text, message.timestamp)
+    else if (message?.type === "gemini") {
+      model = message.model ?? model
+      if (text.trim()) h.assistant(text, message.timestamp)
+      for (const call of Array.isArray(message.toolCalls) ? message.toolCalls : []) {
+        if (!call?.id || !call.name) continue
+        h.call(call.id, call.name, call.args, call.timestamp ?? message.timestamp)
+        if (call.result != null) h.result(call.id, call.result, call.status === "success")
+      }
+    }
+  }
+  return h.done({ id: conversation.sessionId, cwd: null, version: null, model, started: conversation.startTime ?? null })
+}
+
 // ghost (OpenCode with the ghost jobs): its own session event log, never OpenCode's database.
 export function readGhost(eventsDir, session) {
   const h = history("ghost")
@@ -240,6 +284,7 @@ export function detectTool(file) {
   } finally {
     fs.closeSync(fd)
   }
+  if (geminiHeader(head)) return GEMINI
   for (const line of head.split("\n").slice(0, 40)) {
     try {
       first.push(JSON.parse(line))
@@ -257,5 +302,6 @@ export function readSession(file, tool = detectTool(file)) {
   if (tool === "claude-code") return readClaudeCode(file)
   if (tool === "codex") return readCodex(file)
   if (tool === "copilot-cli") return readCopilotCli(file)
+  if (tool === GEMINI) return readGeminiCli(file)
   throw new Error(`can't tell which tool wrote ${file}; name it (${TOOLS.join(", ")})`)
 }

@@ -34,7 +34,7 @@
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
 //   ghost ctl <method> [json params]    call the control socket, e.g. `ghost ctl sessions.list`,
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
-//   ghost import <file> --company <c>   a Claude Code, Codex or Copilot CLI session file kept outside
+//   ghost import <file> --company <c>   a Claude Code, Codex, Copilot CLI or Gemini CLI session file kept outside
 //                                       their usual folders into ghost (or --to claude-code|codex); the ones there
 //                                       ghost finds by itself and keeps current (/sessions, `ghost ctl sessions.list`)
 //   ghost export <session> --company <c> --to claude-code|codex   a ghost session out, resumable there
