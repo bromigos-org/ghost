@@ -90,7 +90,11 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
   if ((env.BROMIGOS_TOKEN || "").trim()) error("ghost login: BROMIGOS_TOKEN is set here, so ghost uses that token, not this sign-in, until you unset it.")
   const kept = keptSignIn({ configFile, store, env })
   // Whoever signed in before stops signing here before anyone new is kept (ownerproof.js).
-  if (stateDir) forgetOwnerAccount(stateDir)
+  try {
+    if (stateDir) forgetOwnerAccount(stateDir)
+  } catch (failure) {
+    error(`ghost login: ${failure.message}`)
+  }
   try {
     const got = await signIn({
       kept,
@@ -116,8 +120,6 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
 // you own, so the store takes your Lead's builder calls as your asks. Nothing here stops a sign-in that worked.
 async function registerThisComputer({ signedIn, config, configFile, stateDir, env, fetchImpl, log, error }) {
   if (!stateDir) return
-  // Whoever signed in before no longer signs here, whatever comes of this: only the account just signed in may.
-  forgetOwnerAccount(stateDir)
   const account = accountConfig(config, { env, where: configFile })
   const sub = signedIn?.sub
   const token = signedIn?.access_token
@@ -145,12 +147,20 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
     error(LOGIN_USAGE)
     return 2
   }
-  // Signed out, ghost signs no builder call here: the key stays, registered, until you remove it in BRODEC.
-  if (stateDir) forgetOwnerAccount(stateDir)
-  const gone = await signOut({ kept: keptSignIn({ configFile, env }), env, fetchImpl })
+  // Signed out, ghost signs no builder call here: the key stays, registered, until you remove it in BRODEC. Nothing
+  // about that key stops the sign-out itself.
+  const forget = () => {
+    try {
+      if (stateDir) forgetOwnerAccount(stateDir)
+    } catch (failure) {
+      error(`ghost logout: ${failure.message}`)
+    }
+  }
+  forget()
+  const gone = await signOut({ kept: keptSignIn({ configFile, env }), lockFile: lockOf(configFile), env, fetchImpl })
   // Again once the sign-in is gone: a registration that came back while the revocation was on its way may have kept
-  // the account; from now on none can, since it checks the sign-in kept here first.
-  if (stateDir) forgetOwnerAccount(stateDir)
+  // the account (it signs nothing anyway: ghost signs only while the kept sign-in names it).
+  forget()
   log(gone.was ? `Signed out${gone.name ? ` of ${gone.name}` : ""}. ghost works the same, and keeps your sessions on this computer.` : "ghost was not signed in.")
   if ((env.BROMIGOS_TOKEN || "").trim()) error("BROMIGOS_TOKEN is still set here, and ghost uses it until you unset it.")
   return 0

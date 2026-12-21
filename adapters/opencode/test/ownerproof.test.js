@@ -5,6 +5,7 @@ import path from "node:path"
 import test from "node:test"
 import { ownerProofHook } from "../lib/ownerproof.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, ownerSigner } from "../../../packages/account/src/ownerproof.js"
+import { keptSignIn } from "../../../packages/account/src/signin.js"
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-owner-hook-"))
 const key = ownerKey(dir)
@@ -91,5 +92,30 @@ test("act signs only its own builder tools, named as text", () => {
     const event = { tool: "bromigos_act", input: { tool, arguments: { company: "bromigos", card: "BROMI-1", key: "start-1-0001" } }, agent: "lead", sessionID: "s", messageID: "m" }
     hook(event)
     assert.equal(event.input.arguments.owner_proof, undefined, String(tool))
+  }
+})
+
+test("in a running ghost, a logout or another login stops the signing whatever account.json says", () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-owner-signin-"))
+  try {
+    const configFile = path.join(state, "config", "ghost.json")
+    const kept = keptSignIn({ configFile, store: "file", env: {} })
+    ownerKey(state)
+    // As the plugin builds it (server.js): the key's account, against the sign-in kept now.
+    const live = ownerProofHook({ signer: () => ownerSigner(state, { signedIn: () => keptSignIn({ configFile, env: {} }).read()?.sub ?? null }), isLead: () => true })
+    const send = () => {
+      const event = { tool: "bromigos_stop_builder", input: { company: "bromigos", builder: "bld_x", key: "stop-x-00001" }, agent: "lead", sessionID: "s", messageID: "m" }
+      live(event)
+      return event.input.owner_proof
+    }
+    kept.write({ sub: "acct-a" })
+    keepOwnerAccount(state, "acct-a")
+    assert.equal(payloadOf(send()).sub, "acct-a")
+    kept.remove()
+    assert.equal(send(), undefined, "signed out: account.json is still there, nothing is signed")
+    kept.write({ sub: "acct-b" })
+    assert.equal(send(), undefined, "another account signed in: the old account's key file signs nothing")
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true })
   }
 })

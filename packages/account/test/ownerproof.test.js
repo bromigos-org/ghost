@@ -170,3 +170,21 @@ test("whatever is left in account.json, ghost signs only while the sign-in kept 
   kept = "acct-new"
   assert.equal(read(), null, "another account signed in: the old account's file signs nothing")
 })
+
+test("logout waits for a refresh on its way, and works with a broken key folder", async () => {
+  const configFile = path.join(temp(), "ghost-shift", "ghost.json")
+  fs.mkdirSync(path.dirname(configFile), { recursive: true })
+  fs.writeFileSync(path.join(path.dirname(configFile), "sign-in.json"), JSON.stringify({ sub: "acct-a" }))
+  const lock = path.join(path.dirname(configFile), "sign-in.lock")
+  fs.writeFileSync(lock, "")
+  const brokenState = path.join(temp(), "a-file-not-a-folder")
+  fs.writeFileSync(brokenState, "")
+  const said = []
+  const out = logoutCommand([], { configFile, stateDir: brokenState, env: {}, log: (line) => said.push(line), error: (line) => said.push(line) })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.ok(fs.existsSync(path.join(path.dirname(configFile), "sign-in.json")), "it waits while a refresh holds the lock")
+  fs.rmSync(lock)
+  assert.equal(await out, 0)
+  assert.equal(fs.existsSync(path.join(path.dirname(configFile), "sign-in.json")), false, "then signs out")
+  assert.ok(said.some((line) => line.startsWith("ghost logout: ")), "the key folder's trouble is said, and stopped nothing")
+})

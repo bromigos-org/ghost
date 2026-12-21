@@ -242,13 +242,17 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
 }
 
 // Sign out: tell the account service to forget the refresh token (not waited on for long), then forget it here.
-export async function signOut({ kept, env = process.env, fetchImpl = fetch }) {
-  const saved = kept.read()
-  if (!saved) return { was: false }
-  if (saved.refresh_token) {
-    const where = await endpoints(saved.issuer || issuerOf(env), { fetchImpl })
-    await form(where.revoke, { token: saved.refresh_token, token_type_hint: "refresh_token", client_id: saved.client_id || clientOf(env) }, { fetchImpl, timeoutMs: 5_000 }).catch(() => null)
+// With `lockFile` (the refresh's lock), signing out waits for a refresh on its way, so none writes the sign-in back after.
+export async function signOut({ kept, lockFile = null, env = process.env, fetchImpl = fetch }) {
+  const out = async () => {
+    const saved = kept.read()
+    if (!saved) return { was: false }
+    if (saved.refresh_token) {
+      const where = await endpoints(saved.issuer || issuerOf(env), { fetchImpl })
+      await form(where.revoke, { token: saved.refresh_token, token_type_hint: "refresh_token", client_id: saved.client_id || clientOf(env) }, { fetchImpl, timeoutMs: 5_000 }).catch(() => null)
+    }
+    kept.remove()
+    return { was: true, name: saved.name }
   }
-  kept.remove()
-  return { was: true, name: saved.name }
+  return lockFile ? withLock(lockFile, out) : out()
 }
