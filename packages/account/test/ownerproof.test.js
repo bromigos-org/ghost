@@ -37,10 +37,10 @@ const open = (proof) => {
 
 test("a builder call is signed over exactly the call, its session and its turn", () => {
   const key = ownerKey(temp())
-  const args = { company: "bromigos", card: "BROMI-4526", kind: "engine", key: "ghost-key-0001", text: "words are not signed" }
+  const args = { company: "bromigos", card: "EXA-4526", kind: "engine", key: "ghost-key-0001", text: "words are not signed" }
   const proof = signOwnerCall({ key, sub: "owner-sub", company: "bromigos", op: "start", args, session: "ses_1", turn: "msg_2", now: () => 1_800_000_000_000, jti: "j".repeat(24) })
   const { text, sig, payload } = open(proof)
-  assert.deepEqual(payload, { v: 1, sub: "owner-sub", company: "bromigos", op: "start", key: "ghost-key-0001", machine: key.key, session: "ses_1", turn: "msg_2", iat: 1_800_000_000, exp: 1_800_000_120, jti: "j".repeat(24), card: "BROMI-4526", kind: "engine" })
+  assert.deepEqual(payload, { v: 1, sub: "owner-sub", company: "bromigos", op: "start", key: "ghost-key-0001", machine: key.key, session: "ses_1", turn: "msg_2", iat: 1_800_000_000, exp: 1_800_000_120, jti: "j".repeat(24), card: "EXA-4526", kind: "engine" })
   const publicKey = crypto.createPublicKey(key.privateKey)
   assert.ok(crypto.verify(null, Buffer.concat([Buffer.from(OWNER_DOMAIN), text]), publicKey, sig))
   assert.ok(!crypto.verify(null, text, publicKey, sig), "the domain is part of what is signed")

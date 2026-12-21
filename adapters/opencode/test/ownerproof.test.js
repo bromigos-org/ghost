@@ -20,13 +20,13 @@ const call = (tool, input, agent = "lead") => {
 }
 
 test("the Lead's builder calls are signed, directly and through act", () => {
-  const direct = call("bromigos_start_builder", { company: "bromigos", card: "BROMI-4526", key: "start-4526-0001", text: "Build it." })
-  assert.deepEqual({ ...payloadOf(direct.owner_proof), iat: 0, exp: 0, jti: "" }, { v: 1, sub: "owner-sub", company: "bromigos", op: "start", key: "start-4526-0001", machine: key.key, session: "ses_lead", turn: "msg_turn", iat: 0, exp: 0, jti: "", card: "BROMI-4526" })
-  const viaAct = call("bromigos_act", { tool: "queue_pr", arguments: { company: "bromigos", pr: "bromigos-org/agents#4815", builder: "bld_x" } })
+  const direct = call("bromigos_start_builder", { company: "bromigos", card: "EXA-4526", key: "start-4526-0001", text: "Build it." })
+  assert.deepEqual({ ...payloadOf(direct.owner_proof), iat: 0, exp: 0, jti: "" }, { v: 1, sub: "owner-sub", company: "bromigos", op: "start", key: "start-4526-0001", machine: key.key, session: "ses_lead", turn: "msg_turn", iat: 0, exp: 0, jti: "", card: "EXA-4526" })
+  const viaAct = call("bromigos_act", { tool: "queue_pr", arguments: { company: "bromigos", pr: "example-org/widgets#12", builder: "bld_x" } })
   assert.equal(viaAct.tool, "queue_pr")
   const signed = payloadOf(viaAct.arguments.owner_proof)
   assert.equal(signed.op, "queue_pr")
-  assert.equal(signed.pr, "bromigos-org/agents#4815")
+  assert.equal(signed.pr, "example-org/widgets#12")
   assert.match(viaAct.arguments.key, /^ghost-/, "a call that named no key gets one, and that key is signed")
   assert.equal(signed.key, viaAct.arguments.key)
 })
@@ -39,7 +39,7 @@ test("what the model wrote as a signature never goes out", () => {
   assert.equal(byAnother.owner_proof, undefined, "another job's call goes unsigned, and its own signature is dropped")
   const throughAct = call("bromigos_act", { tool: "steer_builder", arguments: { company: "bromigos", builder: "bld_x", text: "x", owner_proof: fake } }, "scout")
   assert.equal(throughAct.arguments.owner_proof, undefined)
-  const unsignable = call("bromigos_start_builder", { company: "Not A Slug", card: "BROMI-1", owner_proof: fake })
+  const unsignable = call("bromigos_start_builder", { company: "Not A Slug", card: "EXA-1", owner_proof: fake })
   assert.equal(unsignable.owner_proof, undefined, "a call ghost can't sign goes out unsigned, never with the model's")
 })
 
@@ -49,7 +49,7 @@ test("everything else is left as it is", () => {
     assert.equal(JSON.stringify(call(tool, input)), before, tool)
   }
   const unsigned = ownerProofHook({ signer: null, isLead: () => true })
-  const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "BROMI-1", owner_proof: "x" }, agent: "lead", sessionID: "s", messageID: "m" }
+  const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "EXA-1", owner_proof: "x" }, agent: "lead", sessionID: "s", messageID: "m" }
   unsigned(event)
   assert.equal(event.input.owner_proof, undefined, "with no key here, nothing is signed and nothing the model wrote goes out")
 })
@@ -78,18 +78,18 @@ test("a running ghost stops signing at logout and signs for whoever signs in nex
 
 test("a tool name another server could make is never signed", () => {
   const collide = ownerProofHook({ signer, servers: ["bromigos", "bromigos_start"], isLead: () => true })
-  const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "BROMI-1", key: "start-1-0001", owner_proof: "x" }, agent: "lead", sessionID: "s", messageID: "m" }
+  const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "EXA-1", key: "start-1-0001", owner_proof: "x" }, agent: "lead", sessionID: "s", messageID: "m" }
   collide(event)
   assert.equal(event.input.owner_proof, undefined, "server bromigos_start's tool builder has the same name: unsigned, the model's dropped")
   const fine = ownerProofHook({ signer, servers: ["bromigos", "docs"], isLead: () => true })
-  const ok = { ...event, input: { company: "bromigos", card: "BROMI-1", key: "start-1-0001" } }
+  const ok = { ...event, input: { company: "bromigos", card: "EXA-1", key: "start-1-0001" } }
   fine(ok)
   assert.ok(ok.input.owner_proof)
 })
 
 test("act signs only its own builder tools, named as text", () => {
   for (const tool of ["constructor", "toString", "__proto__", ["start_builder"], { toString: () => "start_builder" }]) {
-    const event = { tool: "bromigos_act", input: { tool, arguments: { company: "bromigos", card: "BROMI-1", key: "start-1-0001" } }, agent: "lead", sessionID: "s", messageID: "m" }
+    const event = { tool: "bromigos_act", input: { tool, arguments: { company: "bromigos", card: "EXA-1", key: "start-1-0001" } }, agent: "lead", sessionID: "s", messageID: "m" }
     hook(event)
     assert.equal(event.input.arguments.owner_proof, undefined, String(tool))
   }
