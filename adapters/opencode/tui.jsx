@@ -3,15 +3,15 @@
 //   home.footer.status    the ghost mark, the crew and who answers on the home screen
 //   prompt.footer.status  who answers, who pays and what it cost, under the prompt
 //   session.composer.top  the jobs working for this session now, each with its latest steps as they happen
-//   sidebar.content       the crew of this session: every job that has worked in it, with its state
+//   sidebar.content       the crew of this session, then its company's work from queue to live
 // and a toast when the Lead hands work to a job, and when the job hands it back.
 //
 // OpenCode loads this file because the adapter's package.json exports "./tui". It gets no options, so all it
 // knows comes from the session data OpenCode gives every plugin: the sessions, their agents and models, and
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
-// Levels (DRIFTGLASS): everything here is EMBER, colour and words only, no motion. The Lead's mark alone
-// uses the accent (VECTOR is the one FLARE).
-import { createEffect, createMemo, For, Show } from "solid-js"
+// Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
+import { createCompanyFeed } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -211,15 +211,204 @@ function Crew(props) {
   )
 }
 
+const healthMarks = { blocked: "!", slow: "◇", healthy: "●", unknown: "?", idle: "·" }
+const healthTone = (c, health) => ({ blocked: c.red, slow: c.amberText, healthy: c.done })[health] ?? c.ink3
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 0 })
+const number = (n) => n == null ? "—" : n < 10000 ? String(n) : compact.format(n)
+
+// Reserve the right-hand instruments even for wide names and long store messages.
+function fit(value, width) {
+  const text = String(value).replace(/\b(?:ses_[\w-]+|GS-\d+|[a-f\d]{7,64})\b/gi, "").replace(/\s+/g, " ").trim()
+  if (Bun.stringWidth(text) <= width) return text
+  let head = ""
+  for (const letter of text) {
+    if (Bun.stringWidth(head + letter) >= width) break
+    head += letter
+  }
+  return head.trimEnd() + "…"
+}
+
+function field(text, width) {
+  const name = fit(text, width)
+  return name + " ".repeat(width - Bun.stringWidth(name))
+}
+
+function bar(fraction, width) {
+  if (!(fraction > 0)) return ""
+  const eighths = Math.max(1, Math.round(Math.min(1, fraction) * width * 8))
+  return "█".repeat(Math.floor(eighths / 8)) + " ▏▎▍▌▋▊▉"[eighths % 8].trim()
+}
+
+// The marker sits between cells so it never hides the last fraction of usage.
+function usage(writer) {
+  const fill = bar(writer.used / 100, 12).padEnd(12, writer.used == null ? " " : "·")
+  if (writer.pace == null) return fill + "?"
+  const at = Math.round(writer.pace * 12 / 100)
+  return fill.slice(0, at) + "│" + fill.slice(at)
+}
+
+// The terminal's own clock: when an older answer is from.
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+
+function summary(state) {
+  if (state.at && state.state === "unavailable") return `~ ${clock(state.at)}`
+  if (!state.view) return state.state === "loading" ? "loading…" : "? offline"
+  const { stages, writers, blocker } = state.view
+  const states = [...stages.map((s) => s.health), ...(writers?.map((writer) => writer.health) ?? ["unknown"])]
+  const worst = blocker ? "blocked" : Object.keys(healthMarks).find((key) => states.includes(key))
+  const words = blocker ? `${number(blocker.count)} held` : worst
+  return `${healthMarks[worst]} ${words}`
+}
+
+function HoverRow(props) {
+  const [over, hover] = createSignal(false)
+  // Inside the pipeline the hint keeps its rail, so the stages still read as one line from ticket to live.
+  const rail = () => props.rail ?? ""
+  const lines = () => {
+    const width = 36 - Bun.stringWidth(rail())
+    const words = props.hint.split(" ")
+    const first = []
+    while (words.length && Bun.stringWidth([...first, words[0]].join(" ")) <= width) first.push(words.shift())
+    return [first.join(" "), fit(words.join(" "), width)].filter(Boolean).map((line) => rail() + line)
+  }
+  return (
+    <box onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? props.c.s2 : undefined}>
+      {props.children}
+      <Show when={over()}>
+        <For each={lines()}>{(line) => <text fg={props.c.ink2} wrapMode="none">{line}</text>}</For>
+      </Show>
+    </box>
+  )
+}
+
+function Pipeline(props) {
+  const c = () => props.c
+  const peak = createMemo(() => Math.max(1, ...props.view.stages.map((s) => s.count ?? 0)))
+  return (
+    <box>
+      <Show when={props.view.blocker} keyed>
+        {(b) => (
+          <HoverRow c={c()} hint={`The most cards held in one place that won't move by themselves: ${b.who} moves them next`}>
+            <text fg={c().red} wrapMode="none"><b>{`! Biggest blocker · ${number(b.count)} cards`}</b></text>
+            <text fg={c().ink2} wrapMode="none">{`  ${fit(b.words, 34)}`}</text>
+          </HoverRow>
+        )}
+      </Show>
+      <For each={props.view.stages}>
+        {(stage, i) => {
+          const merge = stage.key === "merge"
+          const row = () => merge ? props.view.line : stage
+          const tone = () => healthTone(c(), row().health)
+          const label = () => `${healthMarks[row().health]} ${(merge ? "Merge line" : stage.label).padEnd(10)} ${number(row().count).padStart(4)}`
+          const fill = () => bar(row().count / peak(), 16)
+          return (
+            <HoverRow c={c()} hint={`${row().health} · ${stage.hint}`} rail={stage.key === "live" ? "  " : "│ "}>
+              <text fg={c().ink3} wrapMode="none">
+                {i() === 0 ? "╭" : stage.key === "live" ? "╰" : "│"}
+                <span style={{ fg: tone() }}>{row().health === "blocked" ? <b>{label()}</b> : label()}</span>
+                {"  "}<span style={{ fg: tone() }}>{fill()}</span>{"·".repeat(16 - fill().length)}
+              </text>
+            </HoverRow>
+          )
+        }}
+      </For>
+    </box>
+  )
+}
+
+function Writers(props) {
+  const c = () => props.c
+  return (
+    <box>
+      <text fg={c().ink2} wrapMode="none">{"Writers’ room "}<span style={{ fg: c().ink3 }}>──────── │ pace ─ used</span></text>
+      <Show when={props.writers?.length} fallback={<text fg={c().ink3} wrapMode="none">{props.writers ? "· No accounts" : "? Usage unknown"}</text>}>
+        <For each={props.writers}>
+          {(writer) => {
+            const health = writer.health
+            const pace = writer.pace == null ? "unknown" : `${writer.pace}%`
+            const hint = `${writer.benched ? "resting" : health} · pace ${pace}${writer.stale ? " · stale reading" : ""}`
+            const pct = writer.used == null ? "—" : `${Math.round(writer.used)}%`
+            return (
+              <HoverRow c={c()} hint={hint}>
+                <text fg={healthTone(c(), health)} wrapMode="none">
+                  {`${healthMarks[health]} `}<span style={{ fg: c().ink2 }}>{field(writer.label, 13)}</span>
+                  {`▕${usage(writer)}▏ ${pct.padStart(4)}${writer.stale ? "~" : ""}`}
+                </text>
+              </HoverRow>
+            )
+          }}
+        </For>
+      </Show>
+    </box>
+  )
+}
+
+function Company(props) {
+  const c = () => colours(props.context)
+  // The folder's feed reads the store only while this block is on screen; it keeps its last answer for the next time.
+  const folder = createMemo(() => props.context.data.session.get(props.sessionID)?.location?.directory)
+  const [state, setState] = createSignal({ state: "off" })
+  createEffect(() => {
+    const where = folder()
+    if (!where) return setState({ state: "off" })
+    onCleanup(untrack(() => props.feedFor(where).subscribe(setState)))
+  })
+  const [over, hover] = createSignal(false)
+  const status = () => over() ? (props.collapsed ? "Expand" : "Collapse") : props.collapsed ? summary(state()) : ""
+  const unavailable = () => state().state === "unavailable"
+  const statusTone = () => {
+    if (over() || !props.collapsed || state().state === "loading") return c().info
+    if (unavailable()) return c().amberText
+    return healthTone(c(), Object.keys(healthMarks).find((key) => healthMarks[key] === status()[0]))
+  }
+  return (
+    <Show when={state()?.company && state().state !== "off"}>
+      <box flexShrink={0} marginTop={1}>
+        <box onMouseUp={props.toggle} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? c().s2 : undefined}>
+          <text fg={c().ink} wrapMode="none">
+            <b>{props.collapsed ? "▸ Company" : "▾ Company"}</b>
+            <span style={{ fg: c().ink2 }}>{` · ${field(state().view?.name ?? state().company, Math.max(4, 23 - status().length))} `}</span>
+            <span style={{ fg: statusTone() }}>{status()}</span>
+          </text>
+        </box>
+        <Show when={!props.collapsed}>
+          <Show when={state().state === "loading"}><text fg={c().ink3} wrapMode="none">Reading company…</text></Show>
+          <Show when={unavailable()}>
+            <text fg={c().amberText} wrapMode="none">company view unavailable</text>
+            <text fg={c().ink2} wrapMode="word">{state().why}</text>
+            <Show when={state().at}>{(at) => <text fg={c().amberText} wrapMode="none">{`As of ${clock(at())}`}</text>}</Show>
+          </Show>
+          <Show when={state().view}>
+            {(view) => <box><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
+          </Show>
+        </Show>
+      </box>
+    </Show>
+  )
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
-    const offs = [
+    const [panel, update] = context.storage.store("ghost.company", { initial: { collapsed: false } })
+    const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
+    context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
+
+    // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
+    const feeds = new Map()
+    const feedFor = (folder) => feeds.get(folder) ?? feeds.set(folder, createCompanyFeed({ folder })).get(folder)
+    const offs = []
+    offs.push(
       context.ui.slot({ append: "home.footer.status", render: () => <HomeLine context={context} /> }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
       context.ui.slot({ append: "session.composer.top", render: (input) => <Working context={context} sessionID={input.sessionID} /> }),
-      context.ui.slot({ prepend: "sidebar.content", render: (input) => <Crew context={context} sessionID={input.sessionID} /> }),
-    ]
+      context.ui.slot({ prepend: "sidebar.content", render: (input) => (
+        <box flexShrink={0}>
+          <Crew context={context} sessionID={input.sessionID} />
+          <Company context={context} sessionID={input.sessionID} feedFor={feedFor} collapsed={panel.collapsed} toggle={toggle} />
+        </box>
+      ) }),
+    )
     // A toast when work changes hands: the receiving job's mark first.
     const parentName = (session) => whoOf(session?.parentID ? context.data.session.get(session.parentID) : null).name
     offs.push(

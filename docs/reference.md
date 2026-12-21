@@ -246,6 +246,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
   is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **Your company at a glance.** With your Bromigos account, the sidebar's **Company** block shows the
+  session's company: its work from ticket to live (Queued, Working, Review, Merge line, Lab pin, Roll-out,
+  Publish, Check, Live), each with its count, a bar and a mark (● healthy, ◇ slow, ! blocked, · nothing
+  there); the biggest blocker in one line; and the writers' room, each model account's use of its week
+  against how much of the week has passed (`│`). Click its title, or "Company panel: show or hide" in the
+  command list (ctrl+p), to fold it; ghost keeps your choice. How it reads: [below](#your-company-in-the-sidebar).
 - **Who answers and who pays.** Under the prompt: the job's mark and name, and who pays for its model (ChatGPT
   plan, Copilot plan, Gemini API, own model); on a key billed by the token, the dollars the session has cost
   once there are any. ghost doesn't know how much of a plan you have used, so it names the plan and nothing
@@ -466,6 +472,31 @@ Code and Codex sessions ghost mirrors (their own hooks register those). The log 
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
 
+### Your company in the sidebar
+
+Signed in, a session in one of your company's folders shows the company in the sidebar
+([packages/company](../packages/company/src/index.js)). ghost reads two answers from the store's people's port
+with your sign-in (`lab:read`), once a minute, in the background: `GET /v1/stats` (how work flows and each
+model account's use) and `GET /v1/command` (the open cards and who moves each next). Nothing is sent.
+
+- **The stages** are where the company's work stands, from ticket to live: cards queued and ghosts working
+  (from the open cards), then the changes waiting at review, in the merge line, at the lab pin, the roll-out,
+  the publish and the Done-when check, and what went live today (from the store's flow). A stage's mark says
+  how many days of work wait there, a day being how many changes went live a day this week: under a quarter
+  of a day is healthy, under a day slow, a day or more blocked. No ghost working while cards wait is blocked.
+  A number the store can't give shows as `—`, never as a zero.
+- **The biggest blocker** is the largest group of open cards that won't move by themselves (not a ghost's,
+  the reviewer's, a schedule's or the plain queue's), with what they wait for.
+- **The writers' room** is each model account: how much of its week it used, and `│` where it would be at
+  an even pace. Over the pace by more than 10 points is slow; out, or resting, is blocked. `~` marks a
+  reading more than three hours old.
+- **When the store can't be reached** or won't take the sign-in, the block says "company view unavailable"
+  and why, and the session carries on as before. While the store is only away, the last answer stays, with
+  its time; a sign-in the store refuses (signed out, another account) shows nothing of the old answer. A personal
+  folder, or no session store set (`account.store` or `GHOST_STORE_URL`), shows no block at all. The sign-in is
+  only read here, in the background, never renewed: ghost's own sync renews it. A ghost started with
+  `BROMIGOS_TOKEN` keeps that token from OpenCode, so the block asks for `ghost login` instead.
+
 ### Set up a computer of yours with your account
 
 On a computer of yours that has ghost, `ghost setup bromigos` does the whole set-up with one sign-in. On one
@@ -605,6 +636,7 @@ packages/jobs        the job registry, model chains, prompt presets, @job addres
 packages/delegate    the brief, one goal per child, depth 1                                       (no host imports)
 packages/session     the session event stream (v1), redaction, ATIF export, steer messages        (no host imports)
 packages/account     your sessions to your company's session store, under your Bromigos account    (no host imports)
+packages/company     your company at a glance: its flow from ticket to live, blocker, writers' room, open cards (no host imports)
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI and Gemini CLI sessions (no host imports)
@@ -615,7 +647,7 @@ packages/claude      your own Claude Code program: found, asked if it is signed 
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
 packages/brand       ghost's look: the colour tokens, the OpenCode theme, the ghost art, job marks, CLI colour  (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts;
-                     and its TUI plugin (tui.jsx): the crew, who answers and who pays, hand-off notices
+                     and its TUI plugin (tui.jsx): the crew, the company, who answers and who pays, hand-off notices
 opencode-layer       reliability behaviours for unattended runs on open models (its own README)
 bench                one measured run of a task in one arm, the per-arm summary, the comparison report and rule adherence
 contract             the contract rig: our plugins in a real `opencode serve`, against pin, latest and dev
