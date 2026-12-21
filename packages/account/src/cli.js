@@ -4,7 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { accountConfig, createAccountSync, lockHistory } from "./index.js"
-import { currentToken, keptSignIn, signIn, signInFile, signOut } from "./signin.js"
+import { currentToken, hasSecretTool, keptSignIn, signIn, signInFile, signOut } from "./signin.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, registerOwnerKey } from "./ownerproof.js"
 import { computerName } from "./computer.js"
 
@@ -94,6 +94,12 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
     const got = await signIn({
       kept,
       lockFile: lockOf(configFile),
+      // One sign-in, in one store: the other store's older one goes, under the lock the write holds, so nothing reads
+      // it first (a file) or finds it again after a logout (the keyring).
+      afterWrite: () => {
+        if (kept.where === "keyring") fs.rmSync(signInFile(configFile), { force: true })
+        else if (hasSecretTool(env)) keptSignIn({ configFile, store: "keyring", env }).remove()
+      },
       env,
       fetchImpl,
       ...(sleep ? { sleep } : {}),
@@ -107,9 +113,6 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
     // Signed in: whoever was registered before signs no more here, since ghost signs only for the login kept now (its
     // mark is in account.json); this login signs once its own registration is kept. A login that didn't finish
     // changes nothing.
-    // Kept in the keyring now: a sign-in file left from before would be read first everywhere (keptSignIn prefers it),
-    // so it goes.
-    if (kept.where === "keyring") fs.rmSync(signInFile(configFile), { force: true })
     await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {

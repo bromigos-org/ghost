@@ -125,15 +125,17 @@ test("login registers for the account just signed in, and a failed registration 
     assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(200), ...quiet }), 0)
     assert.equal(ownerSigner(state).sub, "acct-new")
     let raced = false
+    const mark = JSON.parse(fs.readFileSync(path.join(state, "ghost-owner", "account.json"), "utf8")).login
     const revoking = async (url, options) => {
       if (/revoke/.test(String(url))) {
-        keepOwnerAccount(state, "acct-new")
+        keepOwnerAccount(state, "acct-new", () => true, mark)
         raced = true
       }
       return fetch(url, options)
     }
     assert.equal(await logoutCommand([], { configFile, stateDir: state, env, fetchImpl: revoking, ...quiet }), 0)
-    assert.equal(ownerSigner(state), null, "logged out: nothing signs, whatever came back meanwhile")
+    assert.equal(ownerSigner(state), null, "logged out: this login's registration, kept again meanwhile, is forgotten")
+    assert.equal(liveOf(state, configFile), null, "and nothing signs")
     assert.ok(raced, "the account was kept again while the revocation was on its way")
   } finally {
     await service.close()
@@ -294,6 +296,11 @@ esac
     assert.equal(await loginCommand(["--store", "keyring"], { config, configFile, stateDir: state, env: { ...env, BROMIGOS_AUTH_URL: second.url }, fetchImpl: store, ...quiet }), 0)
     assert.equal(fs.existsSync(path.join(path.dirname(configFile), "sign-in.json")), false, "the older file is gone")
     assert.equal(live().sub, "acct-ring", "the account just signed in signs, never the file's")
+    // And back to a file: the keyring's sign-in goes, so a logout leaves nothing of either to sign with.
+    assert.equal(await loginCommand(["--store", "file"], { config, configFile, stateDir: state, env: { ...env, BROMIGOS_AUTH_URL: first.url }, fetchImpl: store, ...quiet }), 0)
+    assert.equal(fs.existsSync(vault), false, "the keyring's older sign-in is cleared")
+    assert.equal(await logoutCommand([], { configFile, stateDir: state, env, fetchImpl: store, ...quiet }), 0)
+    assert.equal(live(), null, "signed out: nothing signs")
   } finally {
     await first.close()
     await second.close()
@@ -306,6 +313,8 @@ test("a logout forgets only its own login's registration, never a newer one", ()
   keepOwnerAccount(state, "acct-same", () => true, "login-newer")
   forgetOwnerAccount(state, { onlyLogin: "login-older" })
   assert.equal(JSON.parse(fs.readFileSync(path.join(state, "ghost-owner", "account.json"), "utf8")).login, "login-newer", "a newer login's stays")
+  forgetOwnerAccount(state, { onlyLogin: null })
+  assert.ok(fs.existsSync(path.join(state, "ghost-owner", "account.json")), "a sign-in from before marks forgets no marked registration")
   forgetOwnerAccount(state, { onlyLogin: "login-newer" })
   assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "its own goes")
 })

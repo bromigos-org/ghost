@@ -74,7 +74,7 @@ async function form(url, fields, { fetchImpl = fetch, timeoutMs = 20_000 } = {})
 
 // ------------------------------------------------------------------ where the sign-in is kept
 
-const hasSecretTool = (env) => (env.PATH || "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, "secret-tool")))
+export const hasSecretTool = (env) => (env.PATH || "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, "secret-tool")))
 export const signInFile = (configFile) => path.join(path.dirname(configFile), "sign-in.json")
 
 // { read(), write(record), remove(), where } for "keyring" or "file".
@@ -176,7 +176,8 @@ async function userinfo(url, token, fetchImpl) {
 
 // The device flow. `show({ url, code, complete, expiresIn })` tells the person where to go; it never opens a
 // browser itself. Answers the kept record.
-export async function signIn({ kept, lockFile = null, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
+// `afterWrite`: run under the same lock right after the new sign-in is kept (login moves it between stores there).
+export async function signIn({ kept, lockFile = null, afterWrite = () => {}, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
   const issuer = issuerOf(env)
   const clientId = clientOf(env)
   const where = await endpoints(issuer, { fetchImpl })
@@ -200,8 +201,12 @@ export async function signIn({ kept, lockFile = null, env = process.env, fetchIm
       // `login`: this sign-in's own mark, kept through its refreshes and new at each login (ghost's builder key is
       // kept only for the login that registered it).
       const kept_ = { ...record(polled.body, { issuer, clientId, who, how: "device", now }), login: crypto.randomBytes(12).toString("base64url") }
-      if (lockFile) await withLock(lockFile, () => kept.write(kept_), { waitMs: STALE_LOCK_MS + 10_000 })
-      else kept.write(kept_)
+      const keep = () => {
+        kept.write(kept_)
+        afterWrite()
+      }
+      if (lockFile) await withLock(lockFile, keep, { waitMs: STALE_LOCK_MS + 10_000 })
+      else keep()
       return kept_
     }
     const error = polled.body?.error
