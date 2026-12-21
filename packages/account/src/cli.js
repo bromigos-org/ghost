@@ -163,7 +163,9 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
   const login = keptSignIn({ configFile, env }).read()?.login ?? null
   const forget = () => {
     try {
-      if (stateDir) forgetOwnerAccount(stateDir, login ? { olderThan: login, orSame: true } : { onlyLogin: null })
+      // No sign-in read here (none, one from before marks, or a keyring that won't answer now): every registration
+      // goes, so nothing signs once the keyring answers again.
+      if (stateDir) forgetOwnerAccount(stateDir, login ? { olderThan: login, orSame: true } : {})
     } catch (failure) {
       error(`ghost logout: ${failure.message}`)
     }

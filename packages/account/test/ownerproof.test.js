@@ -378,3 +378,16 @@ esac
     await service.close()
   }
 })
+
+test("a logout that can't read the sign-in leaves nothing signing", async () => {
+  const state = temp()
+  ownerKey(state)
+  keepOwnerAccount(state, "acct", () => true, "000000000000005-mark")
+  const bin = temp()
+  // A keyring that won't answer now.
+  fs.writeFileSync(path.join(bin, "secret-tool"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  const lines = []
+  const code = await logoutCommand([], { configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: state, env: { PATH: `${bin}:/usr/bin:/bin` }, fetchImpl: () => assert.fail("no call"), log: (line) => lines.push(line), error: (line) => lines.push(line) })
+  assert.equal(code, 0)
+  assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "every registration went")
+})
