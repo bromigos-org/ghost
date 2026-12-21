@@ -156,8 +156,20 @@ export function createCompanyFeed({ folder, env = process.env, configFile = conf
   function refresh() {
     if (running) return running
     const mine = generation
+    // Nothing reaches the screen for a place that is no longer this folder's: ghost.json is read again before
+    // every word, and a read for a place that moved ends there, with a fresh one for the new place.
+    const moved = () => {
+      generation++
+      setTimeout(() => void (listeners.size && refresh()), 0)
+    }
+    const here = (next) => {
+      const there = placeOf({ config: readConfig(configFile), folder, env })
+      return next.state === "off" ? !there : there?.store === next.store && there?.company === next.company
+    }
     const settle = (next) => {
-      if (mine === generation) set(next)
+      if (mine !== generation) return
+      if (!here(next)) return moved()
+      set(next)
     }
     const work = (async () => {
       const place = placeOf({ config: readConfig(configFile), folder, env })
@@ -178,12 +190,7 @@ export function createCompanyFeed({ folder, env = process.env, configFile = conf
         // moved the folder to another store or company while the sign-in was read: check both once more, and
         // send nothing for a place that is no longer this folder's (the next read is for the new one).
         if (mine !== generation) return
-        const still = placeOf({ config: readConfig(configFile), folder, env })
-        if (still?.store !== place.store || still?.company !== place.company) {
-          generation++
-          setTimeout(() => void (listeners.size && refresh()), 0)
-          return
-        }
+        if (!here(place)) return moved()
         const { stats, command } = await readCompany({ store: place.store, token: got.token, company: place.company, fetchImpl })
         const at = new Date(now()).toISOString()
         settle({ state: "ok", ...place, who: got.who, view: companyView({ stats, command, company: place.company, now: now() }), tickets: ticketsView(command, place.company), at })

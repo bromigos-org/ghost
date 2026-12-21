@@ -503,3 +503,65 @@ test("ghost.json moving the folder to another store while the sign-in is read se
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("an answer for a place the folder left never reaches the screen, whether it came back ok or not", async () => {
+  for (const status of [200, 503]) {
+    let release
+    let arrived
+    const reading = new Promise((resolve) => (arrived = resolve))
+    const gate = new Promise((resolve) => (release = resolve))
+    const store = await fakeStore((req) => [status, req.url.startsWith("/v1/stats") ? STATS : COMMAND])
+    const { dir, configFile } = feedHome(store.url)
+    const slowFetch = async (url, options) => (url.includes("companies=acme") ? (arrived(), await gate, fetch(url, options)) : fetch(url, options))
+    try {
+      const feed = createCompanyFeed({ folder: dir, configFile, env: {}, now: () => NOW, every: 3_600_000, fetchImpl: slowFetch })
+      const seen = []
+      const off = feed.subscribe((state) => seen.push(state))
+      await reading
+      // The folder becomes a personal one while the requests are on their way.
+      fs.writeFileSync(configFile, JSON.stringify({ account: { store: store.url } }))
+      release()
+      for (let i = 0; i < 50 && seen.at(-1).state !== "off"; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+      off()
+      assert.ok(!seen.some((state) => state.company === "acme" && ["ok", "unavailable"].includes(state.state)), `${status}: ${seen.map((one) => one.state).join(", ")}`)
+      assert.equal(seen.at(-1).state, "off")
+    } finally {
+      await store.close()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test("a sign-in being renewed when the folder has become personal keeps nothing", async () => {
+  const store = await fakeStore((req) => [200, req.url.startsWith("/v1/stats") ? STATS : COMMAND])
+  const { dir, configFile } = feedHome(store.url)
+  let expired = false
+  let arrived
+  let release
+  const reading = new Promise((resolve) => (arrived = resolve))
+  const token = async () => {
+    if (!expired) return { token: "tok", who: "#a" }
+    arrived()
+    await new Promise((resolve) => (release = resolve))
+    return { token: null, why: "expired", who: "#a" }
+  }
+  try {
+    const feed = createCompanyFeed({ folder: dir, configFile, env: {}, now: () => NOW, every: 3_600_000, token })
+    const seen = []
+    const off = feed.subscribe((state) => seen.push(state))
+    for (let i = 0; i < 50 && seen.at(-1).state !== "ok"; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    expired = true
+    const again = feed.refresh()
+    await reading
+    fs.writeFileSync(configFile, JSON.stringify({ account: { store: store.url } }))
+    release()
+    await again
+    for (let i = 0; i < 50 && seen.at(-1).state !== "off"; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    off()
+    assert.equal(seen.at(-1).state, "off")
+    assert.ok(!seen.some((state) => state.code === "renewing"), seen.map((one) => one.state).join(", "))
+  } finally {
+    await store.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
