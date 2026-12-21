@@ -5,6 +5,8 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
+import { loginCommand } from "../src/cli.js"
+import { fakeAccountService } from "./fakes.mjs"
 
 const made = []
 const temp = () => {
@@ -71,4 +73,34 @@ test("login registers the key in each company you own and says what each answere
   ])
   assert.ok(seen.every((call) => call[3] === "error"), "no redirect carries the token")
   assert.deepEqual(await registerOwnerKey({ store: "https://x", token: "t", key, name: "w", fetchImpl: async () => ({ status: 503, json: async () => null }) }), { error: "the session store answered 503", companies: [] })
+})
+
+test("login registers for the account just signed in, and a failed registration leaves no one signing", async () => {
+  const state = temp()
+  const configFile = path.join(temp(), "ghost-shift", "ghost.json")
+  ownerKey(state)
+  keepOwnerAccount(state, "earlier-account")
+  const service = await fakeAccountService({ accounts: {}, sub: "acct-new", name: "new" })
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+  const storeAnswers = (keys) => async (url, options = {}) => {
+    if (!String(url).startsWith("https://sessions.example.org")) return fetch(url, options)
+    const at = new URL(url).pathname
+    if (at === "/v1/me") return json(200, { tenants: [{ slug: "bromigos", role: "owner" }] })
+    if (at === "/v1/t/bromigos/own/ghost-owner-keys") return json(keys, keys === 200 ? { status: "registered" } : {})
+    return json(404, {})
+  }
+  const lines = []
+  const quiet = { log: (line) => lines.push(line), error: (line) => lines.push(line), sleep: () => Promise.resolve() }
+  const env = { BROMIGOS_AUTH_URL: service.url }
+  const config = { account: { store: "https://sessions.example.org" } }
+  try {
+    assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(503), ...quiet }), 0, lines.join("\n"))
+    assert.equal(ownerSigner(state), null, "the earlier account no longer signs, and the new one isn't registered")
+    assert.match(lines.at(-1), /this computer's key for your builders: bromigos failed/)
+    assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(200), ...quiet }), 0, lines.join("\n"))
+    assert.equal(ownerSigner(state).sub, "acct-new", "the account just signed in")
+    assert.match(lines.at(-1), /Your ghost here may start your builders in bromigos/)
+  } finally {
+    await service.close()
+  }
 })

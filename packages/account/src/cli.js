@@ -102,7 +102,7 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
       },
     })
     log(`Signed in as ${got.name || "your Bromigos account"}. ghost stays signed in on this computer until you run ghost logout (kept in ${kept.where === "keyring" ? "your login keyring" : "sign-in.json beside ghost.json, only you can read it"}).`)
-    await registerThisComputer({ config, configFile, stateDir, env, fetchImpl, log, error })
+    await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {
     error(`ghost login: ${failure.message}`)
@@ -112,16 +112,17 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
 
 // Your own ghost coordinates as you do (ownerproof.js): this computer's key, registered for your account in each company
 // you own, so the store takes your Lead's builder calls as your asks. Nothing here stops a sign-in that worked.
-async function registerThisComputer({ config, configFile, stateDir, env, fetchImpl, log, error }) {
-  const account = stateDir ? accountConfig(config, { env, where: configFile }) : null
-  if (!account) return
+async function registerThisComputer({ signedIn, config, configFile, stateDir, env, fetchImpl, log, error }) {
+  if (!stateDir) return
+  // Whoever signed in before no longer signs here, whatever comes of this: only the account just signed in may.
+  forgetOwnerAccount(stateDir)
+  const account = accountConfig(config, { env, where: configFile })
+  const sub = signedIn?.sub
+  const token = signedIn?.access_token
+  if (!account || !sub || !token) return
   try {
-    const kept = keptSignIn({ configFile, env })
-    const got = await currentToken({ kept, lockFile: lockOf(configFile), env, fetchImpl })
-    const sub = got.from === "kept" ? kept.read()?.sub : null
-    if (!got.token || !sub) return
     const key = ownerKey(stateDir)
-    const done = await registerOwnerKey({ store: account.store, token: got.token, key, name: computerName(), fetchImpl })
+    const done = await registerOwnerKey({ store: account.store, token, key, name: computerName(), fetchImpl })
     const good = done.companies.filter((one) => ["registered", "kept"].includes(one.status)).map((one) => one.company)
     if (good.length) {
       keepOwnerAccount(stateDir, sub)

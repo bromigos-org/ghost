@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { ownerProofHook } from "../lib/ownerproof.js"
-import { ownerKey } from "../../../packages/account/src/ownerproof.js"
+import { forgetOwnerAccount, keepOwnerAccount, ownerKey, ownerSigner } from "../../../packages/account/src/ownerproof.js"
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-owner-hook-"))
 const key = ownerKey(dir)
@@ -51,4 +51,45 @@ test("everything else is left as it is", () => {
   const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "BROMI-1", owner_proof: "x" }, agent: "lead", sessionID: "s", messageID: "m" }
   unsigned(event)
   assert.equal(event.input.owner_proof, undefined, "with no key here, nothing is signed and nothing the model wrote goes out")
+})
+
+test("a running ghost stops signing at logout and signs for whoever signs in next", () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-owner-live-"))
+  try {
+    ownerKey(state)
+    const live = ownerProofHook({ signer: () => ownerSigner(state), isLead: () => true })
+    const send = () => {
+      const event = { tool: "bromigos_stop_builder", input: { company: "bromigos", builder: "bld_x", key: "stop-x-00001" }, agent: "lead", sessionID: "s", messageID: "m" }
+      live(event)
+      return event.input.owner_proof
+    }
+    assert.equal(send(), undefined, "before login: unsigned")
+    keepOwnerAccount(state, "first-account")
+    assert.equal(payloadOf(send()).sub, "first-account")
+    forgetOwnerAccount(state)
+    assert.equal(send(), undefined, "after logout, in the same running ghost: unsigned")
+    keepOwnerAccount(state, "second-account")
+    assert.equal(payloadOf(send()).sub, "second-account", "the account signed in now, never the one before")
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true })
+  }
+})
+
+test("a tool name another server could make is never signed", () => {
+  const collide = ownerProofHook({ signer, servers: ["bromigos", "bromigos_start"], isLead: () => true })
+  const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "BROMI-1", key: "start-1-0001", owner_proof: "x" }, agent: "lead", sessionID: "s", messageID: "m" }
+  collide(event)
+  assert.equal(event.input.owner_proof, undefined, "server bromigos_start's tool builder has the same name: unsigned, the model's dropped")
+  const fine = ownerProofHook({ signer, servers: ["bromigos", "docs"], isLead: () => true })
+  const ok = { ...event, input: { company: "bromigos", card: "BROMI-1", key: "start-1-0001" } }
+  fine(ok)
+  assert.ok(ok.input.owner_proof)
+})
+
+test("act signs only its own builder tools, named as text", () => {
+  for (const tool of ["constructor", "toString", "__proto__", ["start_builder"], { toString: () => "start_builder" }]) {
+    const event = { tool: "bromigos_act", input: { tool, arguments: { company: "bromigos", card: "BROMI-1", key: "start-1-0001" } }, agent: "lead", sessionID: "s", messageID: "m" }
+    hook(event)
+    assert.equal(event.input.arguments.owner_proof, undefined, String(tool))
+  }
 })

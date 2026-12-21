@@ -13,24 +13,35 @@ import { BUILDER_OPS, newAskKey, signOwnerCall } from "../../../packages/account
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 
-// signer: { key, sub } (this computer's key and your account id), or null when ghost is not set up to sign.
-// isLead(agent): whether the call is the Lead's own.
-export function ownerProofHook({ signer, server = "bromigos", isLead, now, onSigned = () => {} }) {
+// OpenCode names an MCP tool `<server>_<tool>`, flattened, so `bromigos_start_builder` could also be server
+// `bromigos_start`'s tool `builder`. With another configured server whose name could make the same tool name, ghost
+// signs nothing for that name (and still drops what the model wrote).
+const ambiguous = (name, server, servers) => servers.some((other) => other !== server && name.startsWith(`${mcpAction(other, "")}`))
+
+// signer(): { key, sub } (this computer's key and your account id) read now, or null when ghost is not set up to sign
+// or you signed out; read on each call, so `ghost logout` and `ghost login` count at once in a running ghost.
+// isLead(agent): whether the call is the Lead's own. servers: the names of your configured MCP servers.
+//
+// Lead-only is what ghost's code does, not a wall: the key is a file of yours, and any job or program that runs as you
+// on this computer could read it and sign. You chose that trust (the store's docs/sessions.md, "From the owner's ghost").
+export function ownerProofHook({ signer, server = "bromigos", servers = [], isLead, now, onSigned = () => {} }) {
+  const read = typeof signer === "function" ? signer : () => signer
   const direct = new Map(Object.entries(BUILDER_OPS).map(([tool, op]) => [mcpAction(server, tool), op]))
   const act = mcpAction(server, "act")
   return (event) => {
     let op = direct.get(event.tool)
     let args = op ? event.input : null
-    if (!op && event.tool === act && isObject(event.input) && BUILDER_OPS[event.input.tool]) {
+    if (!op && event.tool === act && isObject(event.input) && typeof event.input.tool === "string" && Object.hasOwn(BUILDER_OPS, event.input.tool)) {
       op = BUILDER_OPS[event.input.tool]
       args = event.input.arguments
     }
     if (!op || !isObject(args)) return
     const clean = { ...args }
     delete clean.owner_proof
-    if (signer && isLead(event.agent)) {
+    const me = !ambiguous(event.tool, server, servers) && isLead(event.agent) ? read() : null
+    if (me) {
       if (clean.key === undefined || clean.key === null) clean.key = newAskKey()
-      const proof = signOwnerCall({ key: signer.key, sub: signer.sub, company: clean.company, op, args: clean, session: event.sessionID, turn: event.messageID, ...(now ? { now } : {}) })
+      const proof = signOwnerCall({ key: me.key, sub: me.sub, company: clean.company, op, args: clean, session: event.sessionID, turn: event.messageID, ...(now ? { now } : {}) })
       if (proof) {
         clean.owner_proof = proof
         onSigned({ op, company: clean.company, session: event.sessionID })
