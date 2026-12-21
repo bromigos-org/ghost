@@ -83,8 +83,8 @@ const signedOutFile = (stateDir) => path.join(ownerKeyDir(stateDir), "signed-out
 // The last logout's time; "" for none; null when it can't be read (then nothing is kept or signs).
 const signedOutAt = (stateDir) => {
   try {
-    const at = fs.readFileSync(signedOutFile(stateDir), "utf8").trim()
-    return /^\d{15}$/.test(at) ? at : null
+    const raw = fs.readFileSync(signedOutFile(stateDir), "utf8")
+    return /^\d{15}\n?$/.test(raw) ? raw.slice(0, 15) : null
   } catch (failure) {
     return failure.code === "ENOENT" ? "" : null
   }

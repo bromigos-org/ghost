@@ -410,3 +410,37 @@ test("after a logout, no login made before it is kept or signs, even when its si
   assert.equal(keepOwnerAccount(state, "acct", () => true, after), true, "a login after the logout is kept")
   assert.equal(live({ sub: "acct", login: after }).sub, "acct")
 })
+
+test("a logout line that can't be read, or is malformed, stops a registration that was signing", () => {
+  const state = temp()
+  ownerKey(state)
+  const mark = "000000000000010-mark"
+  keepOwnerAccount(state, "acct", () => true, mark)
+  const live = () => ownerSigner(state, { signedIn: () => ({ sub: "acct", login: mark }) })
+  assert.equal(live().sub, "acct")
+  const line = path.join(state, "ghost-owner", "signed-out")
+  for (const bad of [" 000000000000005\n", "000000000000005\n\n", "\t000000000000005"]) {
+    fs.writeFileSync(line, bad)
+    assert.equal(live(), null, JSON.stringify(bad))
+  }
+  fs.rmSync(line)
+  fs.mkdirSync(line)
+  assert.equal(live(), null, "a line that can't be read (here a folder): nothing signs")
+  fs.rmSync(line, { recursive: true })
+  assert.equal(live().sub, "acct", "no line: as before")
+})
+
+test("a logout that can't write its line removes the key, so nothing signs", async () => {
+  const state = temp()
+  const key = ownerKey(state)
+  keepOwnerAccount(state, "acct", () => true, "000000000000010-mark")
+  // The line can't be written: a folder stands where its temporary file goes.
+  fs.mkdirSync(path.join(state, "ghost-owner", "signed-out.tmp"))
+  const lines = []
+  const code = await logoutCommand([], { configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: state, env: {}, log: (line) => lines.push(line), error: (line) => lines.push(line) })
+  assert.equal(code, 0)
+  assert.ok(lines.some((line) => /builder key is removed instead/.test(line)), lines.join("\n"))
+  assert.equal(fs.existsSync(path.join(state, "ghost-owner", "key.pem")), false)
+  assert.equal(ownerSigner(state, { signedIn: () => ({ sub: "acct", login: "000000000000010-mark" }) }), null)
+  assert.ok(key.key)
+})
