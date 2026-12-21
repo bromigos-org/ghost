@@ -50,6 +50,7 @@ import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
 import { ownerProofHook } from "./lib/ownerproof.js"
 import { ownerSigner } from "../../packages/account/src/ownerproof.js"
+import { keptSignIn } from "../../packages/account/src/signin.js"
 
 export const id = "ghost-shift.harness"
 export const TOOL = "delegate"
@@ -77,9 +78,10 @@ export const TOOL = "delegate"
 //   jobs:      { "<job>": { shell } }: ghost.json's changes to a job's shell (packages/jobs policyOf), such as
 //              { "lead": { "shell": "full" } } for a Lead that runs long waits itself
 //   monitor:   { batchMs, timeoutMinutes, maxPerSession, maxWakesPerMinute }: the monitor tool (lib/monitor.js)
-//   ownerProof: { stateDir, server, servers }: where this computer's key for your ghost's builder calls is (`ghost login`
-//              makes and registers it), which MCP server is your companies' tools (default "bromigos"), and the names of
-//              all your MCP servers (to tell a tool's server apart); lib/ownerproof.js
+//   ownerProof: { stateDir, configFile, server, servers }: where this computer's key for your ghost's builder calls is
+//              (`ghost login` makes and registers it), ghost.json (beside it, the sign-in that must still be the key's
+//              account), which MCP server is your companies' tools (default "bromigos"), and the names of all your MCP
+//              servers (to tell a tool's server apart); lib/ownerproof.js
 //   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
 //              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
@@ -305,7 +307,11 @@ export async function setup(ctx) {
       await ctx.tool.hook(
         "execute.before",
         ownerProofHook({
-          signer: () => (stateDir ? ownerSigner(stateDir) : null),
+          // Read on each builder call, against the sign-in kept now (a logout or another login counts at once).
+          signer: () =>
+            stateDir && options.ownerProof?.configFile
+              ? ownerSigner(stateDir, { signedIn: () => keptSignIn({ configFile: options.ownerProof.configFile }).read()?.sub ?? null })
+              : null,
           server: options.ownerProof?.server ?? "bromigos",
           servers: options.ownerProof?.servers ?? [],
           isLead: (agent) => agent === agentId("lead"),

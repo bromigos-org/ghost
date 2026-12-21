@@ -413,7 +413,7 @@ function baseSettings(user, extra) {
   const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)
   const { models, available, ...more } = extra
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ownerProof: { stateDir: path.join(stateHome, "ghost-shift"), servers: Object.keys(user.mcp?.servers ?? {}) }, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ownerProof: { stateDir: path.join(stateHome, "ghost-shift"), configFile: userConfigPath(), servers: Object.keys(user.mcp?.servers ?? {}) }, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
   const config = {
     update: "disable",
     share: "disabled",
