@@ -7,6 +7,7 @@ import path from "node:path"
 import test from "node:test"
 import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
 import { loginCommand, logoutCommand } from "../src/cli.js"
+import { keptSignIn } from "../src/signin.js"
 import { fakeAccountService } from "./fakes.mjs"
 
 const made = []
@@ -261,4 +262,50 @@ test("overlapping logins of one account: the earlier login's late registration k
   } finally {
     await service.close()
   }
+})
+
+test("moving the sign-in to the keyring leaves no older sign-in file to be read first", async () => {
+  const bin = temp()
+  const vault = path.join(temp(), "keyring.json")
+  // A stand-in for secret-tool: store, lookup and clear, one secret, in a file.
+  fs.writeFileSync(path.join(bin, "secret-tool"), `#!/bin/sh
+case "$1" in
+  store) cat > ${JSON.stringify(vault)} ;;
+  lookup) [ -f ${JSON.stringify(vault)} ] && cat ${JSON.stringify(vault)} || exit 1 ;;
+  clear) rm -f ${JSON.stringify(vault)} ;;
+esac
+`, { mode: 0o755 })
+  const first = await fakeAccountService({ accounts: {}, sub: "acct-file", name: "file" })
+  const second = await fakeAccountService({ accounts: {}, sub: "acct-ring", name: "ring" })
+  const state = temp()
+  const configFile = path.join(temp(), "ghost-shift", "ghost.json")
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+  const store = async (url, options = {}) => {
+    if (!String(url).startsWith("https://sessions.example.org")) return fetch(url, options)
+    return new URL(url).pathname === "/v1/me" ? json(200, { tenants: [{ slug: "bromigos", role: "owner" }] }) : json(200, { status: "registered" })
+  }
+  const quiet = { log: () => {}, error: () => {}, sleep: () => Promise.resolve() }
+  const config = { account: { store: "https://sessions.example.org" } }
+  const env = { PATH: `${bin}:/usr/bin:/bin` }
+  const live = () => ownerSigner(state, { signedIn: () => keptSignIn({ configFile, env }).read() })
+  try {
+    assert.equal(await loginCommand(["--store", "file"], { config, configFile, stateDir: state, env: { ...env, BROMIGOS_AUTH_URL: first.url }, fetchImpl: store, ...quiet }), 0)
+    assert.equal(live().sub, "acct-file")
+    assert.equal(await loginCommand(["--store", "keyring"], { config, configFile, stateDir: state, env: { ...env, BROMIGOS_AUTH_URL: second.url }, fetchImpl: store, ...quiet }), 0)
+    assert.equal(fs.existsSync(path.join(path.dirname(configFile), "sign-in.json")), false, "the older file is gone")
+    assert.equal(live().sub, "acct-ring", "the account just signed in signs, never the file's")
+  } finally {
+    await first.close()
+    await second.close()
+  }
+})
+
+test("a logout forgets only its own login's registration, never a newer one", () => {
+  const state = temp()
+  ownerKey(state)
+  keepOwnerAccount(state, "acct-same", () => true, "login-newer")
+  forgetOwnerAccount(state, { onlyLogin: "login-older" })
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, "ghost-owner", "account.json"), "utf8")).login, "login-newer", "a newer login's stays")
+  forgetOwnerAccount(state, { onlyLogin: "login-newer" })
+  assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "its own goes")
 })

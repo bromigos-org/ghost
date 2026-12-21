@@ -1,9 +1,10 @@
 // `ghost sync`: one pass of your ghost sessions to your company's session store now, and what it did.
 // While ghost runs it syncs by itself; this is for a check, or after the store was down.
 
+import fs from "node:fs"
 import path from "node:path"
 import { accountConfig, createAccountSync, lockHistory } from "./index.js"
-import { currentToken, keptSignIn, signIn, signOut } from "./signin.js"
+import { currentToken, keptSignIn, signIn, signInFile, signOut } from "./signin.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, registerOwnerKey } from "./ownerproof.js"
 import { computerName } from "./computer.js"
 
@@ -106,6 +107,9 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
     // Signed in: whoever was registered before signs no more here, since ghost signs only for the login kept now (its
     // mark is in account.json); this login signs once its own registration is kept. A login that didn't finish
     // changes nothing.
+    // Kept in the keyring now: a sign-in file left from before would be read first everywhere (keptSignIn prefers it),
+    // so it goes.
+    if (kept.where === "keyring") fs.rmSync(signInFile(configFile), { force: true })
     await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {
@@ -150,9 +154,11 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
   }
   // Signed out, ghost signs no builder call here: the key stays, registered, until you remove it in BRODEC. Nothing
   // about that key stops the sign-out itself.
+  // Only the login being signed out: a newer login's registration, kept while this logout waited, stays.
+  const login = keptSignIn({ configFile, env }).read()?.login ?? null
   const forget = () => {
     try {
-      if (stateDir) forgetOwnerAccount(stateDir)
+      if (stateDir) forgetOwnerAccount(stateDir, { onlyLogin: login })
     } catch (failure) {
       error(`ghost logout: ${failure.message}`)
     }

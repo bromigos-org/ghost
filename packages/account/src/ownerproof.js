@@ -90,8 +90,19 @@ export function keepOwnerAccount(stateDir, sub, stillSignedIn = () => true, logi
 }
 
 // Forgetting never fails closed: with the lock held too long by a live ghost, the account is forgotten anyway.
-export function forgetOwnerAccount(stateDir, { waitMs } = {}) {
-  const forget = () => fs.rmSync(path.join(ownerKeyDir(stateDir), "account.json"), { force: true })
+// `onlyLogin`: forget it only if it was kept for that login (a logout's own), never a newer login's.
+export function forgetOwnerAccount(stateDir, { waitMs, onlyLogin = null } = {}) {
+  const file = path.join(ownerKeyDir(stateDir), "account.json")
+  const forget = () => {
+    if (onlyLogin) {
+      let kept = null
+      try {
+        kept = JSON.parse(fs.readFileSync(file, "utf8"))
+      } catch {}
+      if (kept?.login && kept.login !== onlyLogin) return
+    }
+    fs.rmSync(file, { force: true })
+  }
   return locked(stateDir, forget, { ...(waitMs === undefined ? {} : { waitMs }), onTimeout: forget })
 }
 
