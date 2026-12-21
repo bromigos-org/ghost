@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
-import { loginCommand, logoutCommand, sameLogin } from "../src/cli.js"
+import { loginCommand, logoutCommand } from "../src/cli.js"
 import { fakeAccountService } from "./fakes.mjs"
 
 const made = []
@@ -161,14 +161,16 @@ test("a lock is never taken over, and forgetting goes ahead under a live one", (
 test("whatever is left in account.json, ghost signs only while the sign-in kept here names that account", () => {
   const state = temp()
   ownerKey(state)
-  keepOwnerAccount(state, "acct-old")
-  let kept = "acct-old"
+  keepOwnerAccount(state, "acct-old", () => true, "login-1")
+  let kept = { sub: "acct-old", login: "login-1" }
   const read = () => ownerSigner(state, { signedIn: () => kept })
   assert.equal(read().sub, "acct-old")
   kept = null
   assert.equal(read(), null, "logged out: a keeper that wrote account.json late signs nothing")
-  kept = "acct-new"
+  kept = { sub: "acct-new", login: "login-2" }
   assert.equal(read(), null, "another account signed in: the old account's file signs nothing")
+  kept = { sub: "acct-old", login: "login-3" }
+  assert.equal(read(), null, "the same account signed in again: the old login's file signs nothing")
 })
 
 test("logout waits for a refresh on its way, and works with a broken key folder", async () => {
@@ -212,30 +214,38 @@ test("a login that doesn't finish leaves the earlier account signing", async () 
   assert.equal(ownerSigner(state).sub, "acct-earlier")
 })
 
-test("a registration from an earlier login of the same account keeps nothing", async () => {
+test("overlapping logins of one account: the earlier login's late registration keeps nothing", async () => {
   const service = await fakeAccountService({ accounts: {}, sub: "acct-same", name: "same" })
   const state = temp()
   const configFile = path.join(temp(), "ghost-shift", "ghost.json")
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-  const store = (keys) => async (url, options = {}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  let reached
+  const atRegistration = new Promise((resolve) => (reached = resolve))
+  const store = (keys, wait = null) => async (url, options = {}) => {
     if (!String(url).startsWith("https://sessions.example.org")) return fetch(url, options)
     const at = new URL(url).pathname
     if (at === "/v1/me") return json(200, { tenants: [{ slug: "bromigos", role: "owner" }] })
+    if (wait) {
+      reached()
+      await wait
+    }
     return json(keys, keys === 200 ? { status: "registered" } : {})
   }
   const quiet = { log: () => {}, error: () => {}, sleep: () => Promise.resolve() }
   const env = { BROMIGOS_AUTH_URL: service.url }
   const config = { account: { store: "https://sessions.example.org" } }
+  const live = () => ownerSigner(state, { signedIn: () => JSON.parse(fs.readFileSync(path.join(path.dirname(configFile), "sign-in.json"), "utf8")) })
   try {
-    await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: store(200), ...quiet })
-    const first = JSON.parse(fs.readFileSync(path.join(path.dirname(configFile), "sign-in.json"), "utf8"))
-    await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: store(503), ...quiet })
-    const second = JSON.parse(fs.readFileSync(path.join(path.dirname(configFile), "sign-in.json"), "utf8"))
-    assert.equal(ownerSigner(state), null, "the newer login's registration failed: nothing signs")
-    assert.notEqual(first.login, second.login, "each login has its own mark")
-    assert.equal(sameLogin(second, first), false, "the earlier login's late registration is not this login's")
-    assert.equal(keepOwnerAccount(state, "acct-same", () => sameLogin(second, first)), false)
-    assert.equal(ownerSigner(state), null)
+    // The first login's registration is held at the store; a second login of the same account finishes meanwhile, and
+    // its own registration fails.
+    const first = loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: store(200, held), ...quiet })
+    await atRegistration
+    assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: store(503), ...quiet }), 0)
+    release()
+    assert.equal(await first, 0)
+    assert.equal(live(), null, "the earlier login's registration came back late: nothing signs")
   } finally {
     await service.close()
   }

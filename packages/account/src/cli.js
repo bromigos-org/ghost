@@ -137,7 +137,7 @@ async function registerThisComputer({ signedIn, config, configFile, stateDir, en
     const good = done.companies.filter((one) => ["registered", "kept"].includes(one.status)).map((one) => one.company)
     // Only while the sign-in kept here is still this account's, checked under the lock logout takes: a logout or
     // another login since then wins.
-    if (good.length && keepOwnerAccount(stateDir, sub, () => sameLogin(keptSignIn({ configFile, env }).read(), signedIn))) {
+    if (good.length && keepOwnerAccount(stateDir, sub, () => sameLogin(keptSignIn({ configFile, env }).read(), signedIn), signedIn.login)) {
       log(`Your ghost here may start your builders in ${good.join(", ")} (this computer's key ${key.fingerprint}; remove it in BRODEC's devices list to stop that).`)
     }
     const not = done.companies.filter((one) => !good.includes(one.company))

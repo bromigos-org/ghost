@@ -23,7 +23,7 @@ export const liveSigner = ({ stateDir, configFile, env = process.env }) => () =>
     ? ownerSigner(stateDir, {
         signedIn: () => {
           const kept = keptSignIn({ configFile, env: now }).read()
-          return kept?.access_token && !kept.revoked ? (kept.sub ?? null) : null
+          return kept?.access_token && !kept.revoked ? { sub: kept.sub ?? null, login: kept.login ?? null } : null
         },
       })
     : null

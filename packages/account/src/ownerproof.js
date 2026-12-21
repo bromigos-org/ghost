@@ -77,12 +77,13 @@ function locked(stateDir, fn, { waitMs = 10_000, onTimeout = null } = {}) {
   }
 }
 
-// Keeps `sub` as the account this computer signs for, only if `stillSignedIn()` says so under the lock: true if kept.
-export function keepOwnerAccount(stateDir, sub, stillSignedIn = () => true) {
+// Keeps `sub` (and `login`, the mark of the login that registered the key) as the account this computer signs for,
+// only if `stillSignedIn()` says so under the lock: true if kept.
+export function keepOwnerAccount(stateDir, sub, stillSignedIn = () => true, login = null) {
   return locked(stateDir, () => {
     if (!stillSignedIn()) return false
     const file = path.join(ownerKeyDir(stateDir), "account.json")
-    fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sub })}\n`, { mode: 0o600 })
+    fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sub, ...(login ? { login } : {}) })}\n`, { mode: 0o600 })
     fs.renameSync(`${file}.tmp`, file)
     return true
   })
@@ -95,14 +96,18 @@ export function forgetOwnerAccount(stateDir, { waitMs } = {}) {
 }
 
 // { key, sub } for signing, or null when this computer has no key or no registered account, or (with `signedIn`, a
-// function that reads the account id of the sign-in kept here) when that sign-in is gone or names someone else: a
-// logout or another login stops the signing whatever is left in account.json.
+// function that reads the sign-in kept here as { sub, login }) when that sign-in is gone, names someone else, or is
+// another login than the one that registered the key: a logout or any login since stops the signing, whatever is
+// left in account.json, until that login registers the key again.
 export function ownerSigner(stateDir, { signedIn = null } = {}) {
   try {
-    const sub = JSON.parse(fs.readFileSync(path.join(ownerKeyDir(stateDir), "account.json"), "utf8"))?.sub
+    const kept = JSON.parse(fs.readFileSync(path.join(ownerKeyDir(stateDir), "account.json"), "utf8"))
+    const sub = kept?.sub
     const key = ownerKey(stateDir, { create: false })
     if (!key || !SUB.test(sub ?? "")) return null
-    return !signedIn || signedIn() === sub ? { key, sub } : null
+    if (!signedIn) return { key, sub }
+    const now = signedIn()
+    return now?.sub === sub && Boolean(kept.login) && now.login === kept.login ? { key, sub } : null
   } catch {
     return null
   }

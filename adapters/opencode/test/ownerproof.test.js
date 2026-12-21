@@ -108,18 +108,21 @@ test("in a running ghost, a logout or another login stops the signing whatever a
       live(event)
       return event.input.owner_proof
     }
-    kept.write({ sub: "acct-a", access_token: "t" })
-    keepOwnerAccount(state, "acct-a")
+    kept.write({ sub: "acct-a", access_token: "t", login: "login-1" })
+    keepOwnerAccount(state, "acct-a", () => true, "login-1")
     assert.equal(payloadOf(send()).sub, "acct-a")
+    kept.write({ sub: "acct-a", access_token: "t", login: "login-2" })
+    assert.equal(send(), undefined, "the same account signed in again: nothing signs until that login registers")
+    kept.write({ sub: "acct-a", access_token: "t", login: "login-1" })
     const withToken = ownerProofHook({ signer: liveSigner({ stateDir: state, configFile, env: () => ({ BROMIGOS_TOKEN: "a token of anyone's" }) }), isLead: () => true })
     const tokenEvent = { tool: "bromigos_stop_builder", input: { company: "bromigos", builder: "bld_x", key: "stop-x-00001" }, agent: "lead", sessionID: "s", messageID: "m" }
     withToken(tokenEvent)
     assert.equal(tokenEvent.input.owner_proof, undefined, "with BROMIGOS_TOKEN set, ghost signs nothing")
-    kept.write({ sub: "acct-a", access_token: "t", revoked: true })
+    kept.write({ sub: "acct-a", access_token: "t", login: "login-1", revoked: true })
     assert.equal(send(), undefined, "revoked at the account service: nothing is signed")
     kept.remove()
     assert.equal(send(), undefined, "signed out: account.json is still there, nothing is signed")
-    kept.write({ sub: "acct-b", access_token: "t" })
+    kept.write({ sub: "acct-b", access_token: "t", login: "login-1" })
     assert.equal(send(), undefined, "another account signed in: the old account's key file signs nothing")
   } finally {
     fs.rmSync(state, { recursive: true, force: true })
