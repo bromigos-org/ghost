@@ -147,6 +147,9 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
   // Signed out, ghost signs no builder call here: the key stays, registered, until you remove it in BRODEC.
   if (stateDir) forgetOwnerAccount(stateDir)
   const gone = await signOut({ kept: keptSignIn({ configFile, env }), env, fetchImpl })
+  // Again once the sign-in is gone: a registration that came back while the revocation was on its way may have kept
+  // the account; from now on none can, since it checks the sign-in kept here first.
+  if (stateDir) forgetOwnerAccount(stateDir)
   log(gone.was ? `Signed out${gone.name ? ` of ${gone.name}` : ""}. ghost works the same, and keeps your sessions on this computer.` : "ghost was not signed in.")
   if ((env.BROMIGOS_TOKEN || "").trim()) error("BROMIGOS_TOKEN is still set here, and ghost uses it until you unset it.")
   return 0

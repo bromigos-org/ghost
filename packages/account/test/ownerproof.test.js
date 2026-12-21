@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
-import { loginCommand } from "../src/cli.js"
+import { loginCommand, logoutCommand } from "../src/cli.js"
 import { fakeAccountService } from "./fakes.mjs"
 
 const made = []
@@ -108,6 +108,20 @@ test("login registers for the account just signed in, and a failed registration 
     }
     assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: slow, ...quiet }), 0)
     assert.equal(ownerSigner(state), null, "signed out before the registration came back: nothing signs")
+    // A registration that comes back while logout waits on the revocation: logout still ends with nothing signing.
+    assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(200), ...quiet }), 0)
+    assert.equal(ownerSigner(state).sub, "acct-new")
+    let raced = false
+    const revoking = async (url, options) => {
+      if (/revoke/.test(String(url))) {
+        keepOwnerAccount(state, "acct-new")
+        raced = true
+      }
+      return fetch(url, options)
+    }
+    assert.equal(await logoutCommand([], { configFile, stateDir: state, env, fetchImpl: revoking, ...quiet }), 0)
+    assert.equal(ownerSigner(state), null, "logged out: nothing signs, whatever came back meanwhile")
+    assert.ok(raced, "the account was kept again while the revocation was on its way")
   } finally {
     await service.close()
   }
