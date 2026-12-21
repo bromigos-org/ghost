@@ -45,28 +45,50 @@ export const ownerKey = (stateDir, { create = true } = {}) => handoffKey(ownerKe
 // (<state>/ghost-owner/account.json, this user only). Not a secret: it lets ghost sign without reading your keyring.
 // Keeping and forgetting it take one lock across ghost processes, so a login's registration that comes back late
 // checks the sign-in and writes in one step, and a logout's forgetting never lands in between.
-function locked(stateDir, fn, { waitMs = 10_000 } = {}) {
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (failure) {
+    return failure.code === "EPERM"
+  }
+}
+
+// The lock names its holder (`<pid> <token>`). One whose holder process is gone is taken over; a live holder is
+// waited for, never pushed aside, and only the holder's own token lets it go.
+function locked(stateDir, fn, { waitMs = 10_000, onTimeout = null } = {}) {
   const dir = ownerKeyDir(stateDir)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const lock = path.join(dir, "account.lock")
+  const mine = `${process.pid} ${crypto.randomBytes(9).toString("hex")}`
   const until = Date.now() + waitMs
   for (;;) {
     try {
-      fs.closeSync(fs.openSync(lock, "wx", 0o600))
+      fs.writeFileSync(lock, mine, { flag: "wx", mode: 0o600 })
       break
     } catch (failure) {
       if (failure.code !== "EEXIST") throw failure
+      let holder = null
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) fs.rmSync(lock, { force: true })
+        holder = Number(fs.readFileSync(lock, "utf8").split(" ")[0])
       } catch {}
-      if (Date.now() > until) throw new Error("another ghost is changing which account this computer signs for")
+      if (Number.isInteger(holder) && holder > 0 && !alive(holder)) {
+        fs.rmSync(lock, { force: true })
+        continue
+      }
+      if (Date.now() > until) {
+        if (onTimeout) return onTimeout()
+        throw new Error("another ghost is changing which account this computer signs for")
+      }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
     }
   }
   try {
     return fn()
   } finally {
-    fs.rmSync(lock, { force: true })
+    try {
+      if (fs.readFileSync(lock, "utf8") === mine) fs.rmSync(lock, { force: true })
+    } catch {}
   }
 }
 
@@ -81,7 +103,11 @@ export function keepOwnerAccount(stateDir, sub, stillSignedIn = () => true) {
   })
 }
 
-export const forgetOwnerAccount = (stateDir) => locked(stateDir, () => fs.rmSync(path.join(ownerKeyDir(stateDir), "account.json"), { force: true }))
+// Forgetting never fails closed: with the lock held too long by a live ghost, the account is forgotten anyway.
+export function forgetOwnerAccount(stateDir, { waitMs } = {}) {
+  const forget = () => fs.rmSync(path.join(ownerKeyDir(stateDir), "account.json"), { force: true })
+  return locked(stateDir, forget, { ...(waitMs === undefined ? {} : { waitMs }), onTimeout: forget })
+}
 
 // { key, sub } for signing, or null when this computer has no key or no registered account yet.
 export function ownerSigner(stateDir) {

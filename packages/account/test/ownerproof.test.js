@@ -144,3 +144,17 @@ test("keeping the account checks the sign-in under the same lock logout takes", 
   assert.equal(ownerSigner(state), null)
   assert.equal(fs.existsSync(lock), false, "the lock is let go")
 })
+
+test("a lock whose holder is gone is taken over; a live one is waited for and only forgetting goes ahead", () => {
+  const state = temp()
+  const lock = path.join(state, "ghost-owner", "account.lock")
+  fs.mkdirSync(path.dirname(lock), { recursive: true })
+  fs.writeFileSync(lock, "999999999 dead-holder")
+  assert.equal(keepOwnerAccount(state, "acct-new"), true, "a dead holder's lock is taken over")
+  assert.equal(fs.existsSync(lock), false)
+  fs.writeFileSync(lock, `${process.ppid} live-holder`)
+  forgetOwnerAccount(state, { waitMs: 100 })
+  assert.equal(ownerSigner(state), null, "forgotten even while a live ghost holds the lock")
+  assert.equal(fs.readFileSync(lock, "utf8"), `${process.ppid} live-holder`, "its lock is never removed by another")
+  fs.rmSync(lock)
+})

@@ -89,6 +89,8 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
   }
   if ((env.BROMIGOS_TOKEN || "").trim()) error("ghost login: BROMIGOS_TOKEN is set here, so ghost uses that token, not this sign-in, until you unset it.")
   const kept = keptSignIn({ configFile, store, env })
+  // Whoever signed in before stops signing here before anyone new is kept (ownerproof.js).
+  if (stateDir) forgetOwnerAccount(stateDir)
   try {
     const got = await signIn({
       kept,
