@@ -11,7 +11,7 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
-import { createCompanyFeed } from "../../packages/company/src/index.js"
+import { addressOf, createCompanyFeed, opener } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -387,6 +387,236 @@ function Company(props) {
   )
 }
 
+const ticketMarks = { now: "▶", waiting: "◇", not_yet: "◷" }
+const groupTone = (c, key) => ({ now: c.done, waiting: c.amberText, not_yet: c.ink2 })[key]
+const moverTone = (c, mover) => ({
+  ghost: c.info, reviewer: c.info, schedule: c.info, queue: c.ink2, ticket: c.ink3,
+  founder: c.amberText, vector: c.accentText, builder: c.amberText, doctor: c.amberText,
+})[mover] ?? c.ink2
+
+// Keep the count and the unlisted remainder together, even for movers with no listed cards.
+function ticketRows(groups) {
+  const rows = []
+  const cards = []
+  const starts = []
+  for (const group of groups) {
+    const sections = group.movers ?? [group]
+    const listed = sections.reduce((sum, part) => sum + part.cards.length, 0)
+    rows.push({ group, listed })
+    if (listed) starts.push(cards.length)
+    for (const part of sections) {
+      if (group.movers) rows.push({ group: part, listed: part.cards.length })
+      for (const card of part.cards) {
+        const row = { card, index: cards.length, key: card.route ?? card.url ?? card.title }
+        rows.push(row)
+        cards.push(row)
+      }
+    }
+  }
+  return { rows, cards, starts }
+}
+
+function TicketHeader(props) {
+  const { group, listed } = props.row
+  const sub = !group.key
+  const tone = () => sub ? moverTone(props.c, group.mover) : groupTone(props.c, group.key)
+  const label = sub ? `  ╰─ ${group.who}` : ` ${ticketMarks[group.key]} ${group.title}`
+  const more = group.total > listed ? `+${group.total - listed} more  ` : ""
+  const count = number(group.total).padStart(5)
+  const rule = () => "─".repeat(Math.max(0, props.width - Bun.stringWidth(label + more + count) - 3))
+  return (
+    <text height={1} flexShrink={0} backgroundColor={sub ? undefined : props.c.s2} fg={tone()} wrapMode="none">
+      <b>{label}</b><span style={{ fg: props.c.ink3 }}>{` ${rule()} `}</span>
+      <span style={{ fg: props.c.ink2 }}>{more}</span><b>{count}</b>
+    </text>
+  )
+}
+
+function TicketRow(props) {
+  const { card, index } = props.row
+  const crew = card.ghost && getJob(card.ghost) ? `${markOf(card.ghost).glyph} ${displayName(card.ghost)}` : ""
+  const next = ` → ${card.next}`
+  const c = () => props.c
+  const tone = () => moverTone(c(), card.mover)
+  const active = () => props.selected === index
+  const glow = card.mover === "founder" || card.mover === "vector"
+  const stateWidth = () => props.width - 6 - Bun.stringWidth(crew)
+  return (
+    <box id={`ticket-${index}`} height={2} flexShrink={0}
+      backgroundColor={active() ? c().s2 : props.over ? c().s3 : undefined}
+      onMouseOver={() => props.hover(props.row)} onMouseOut={() => props.hover(null)}
+      onMouseUp={() => props.click(props.row)}>
+      <text fg={c().ink} wrapMode="none">
+        <span style={{ fg: active() ? c().accentText : c().ink3 }}>{active() ? "▌  " : "│  "}</span>
+        {field(card.title, props.width - Bun.stringWidth(next) - 4)}
+        <span style={{ fg: tone() }}>{glow ? <b>{next}</b> : next}</span>
+      </text>
+      <text fg={c().ink2} wrapMode="none">
+        <span style={{ fg: active() ? c().accentText : c().ink3 }}>{active() ? "▌  " : "│  "}</span>
+        {field(card.state ?? "—", stateWidth())}{"  "}<span style={{ fg: c().ink2 }}>{crew}</span>
+      </text>
+    </box>
+  )
+}
+
+function Tickets(props) {
+  const { context, feed, close } = props
+  const c = () => colours(context)
+  const dims = useTerminalDimensions()
+  const width = () => Math.max(48, dims().width - 4)
+  const [state, setState] = createSignal(feed.get())
+  onCleanup(feed.subscribe(setState))
+  const groups = createMemo(() => state().tickets?.groups ?? [])
+  const model = createMemo(() => ticketRows(groups()))
+  const peak = () => Math.max(1, ...groups().map((g) => g.total ?? 0))
+  const meter = () => Math.min(24, Math.max(4, Math.floor(width() / 3) - 20))
+  const [cursor, select] = createSignal({ index: 0 })
+  const [over, hover] = createSignal(null)
+  const selected = createMemo(() => {
+    const { cards } = model()
+    const current = cards[cursor().index]
+    if (current?.key === cursor().key) return current
+    return cards.find((row) => row.key === cursor().key) ?? current ?? cards.at(-1)
+  })
+  // The selection follows its card, not its place: a refresh that adds or removes cards above it, or takes it away,
+  // leaves Enter on the card shown as selected.
+  createEffect(() => {
+    const now = selected()
+    if (now && now.key !== cursor().key) select({ index: now.index, key: now.key })
+  })
+  const index = () => selected()?.index ?? 0
+  const detail = () => (over() ?? selected())?.card
+  let list
+  let clicked
+  createEffect(() => {
+    dims()
+    if (selected()) list?.scrollChildIntoView(`ticket-${index()}`, { inset: 2 })
+  })
+  createEffect(() => {
+    model()
+    hover(null)
+    clicked = null
+    if (state().state === "off") props.off()
+  })
+  function move(to) {
+    hover(null)
+    clicked = null
+    const { cards } = model()
+    if (cards.length) select(cards[Math.max(0, Math.min(cards.length - 1, to))])
+  }
+  function jump(direction) {
+    const { starts } = model()
+    const at = starts.findLastIndex((start) => start <= index())
+    if (starts.length) move(starts[(at + direction + starts.length) % starts.length])
+  }
+  const page = () => Math.max(1, Math.floor(((list?.height || dims().height) - 2) / 2))
+  const open = opener()
+  function visit() {
+    if (!selected()) return
+    const card = selected().card
+    void open(card, { late: said }).then(({ opened, address }) => {
+      if (!opened) said(address)
+    })
+  }
+  function said(address) {
+    // No browser here: the address is copied rather than shown (it holds the session's id).
+    const copied = address && context.renderer?.copyToClipboardOSC52?.(address)
+    const message = !address ? "This card has no page to open" : copied ? "No browser here: its address is copied" : "No browser here, and this terminal can't take a copy"
+    context.ui.toast.show({ title: "Tickets", message, variant: "info", duration: 6000 })
+  }
+  function copy() {
+    const address = addressOf(selected()?.card)
+    const renderer = context.renderer
+    if (!address || renderer?.isOsc52Supported?.() === false) return
+    if (renderer?.copyToClipboardOSC52?.(address)) context.ui.toast.show({ message: "Ticket address copied", variant: "success" })
+  }
+  function click(row) {
+    if (clicked === row && selected() === row) return visit()
+    select(row)
+    clicked = row
+  }
+  const keys = {
+    up: () => move(index() - 1), k: () => move(index() - 1),
+    down: () => move(index() + 1), j: () => move(index() + 1),
+    pageup: () => move(index() - page()), pagedown: () => move(index() + page()),
+    home: () => move(0), end: () => move(Infinity),
+    tab: () => jump(1), "shift+tab": () => jump(-1), return: visit, y: copy, escape: close,
+  }
+  // OpenCode disposes this layer with the page, including when navigation isn't via Esc.
+  context.keymap.layer(() => ({
+    mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  return (
+    <box width="100%" height="100%" paddingX={1} backgroundColor={c().s1}>
+      <box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0}>
+        <text fg={c().ink}><span style={{ fg: c().accentText }}>{"▐>_▌"}</span><b>{" Tickets"}</b>{` · ${fit(state().view?.name ?? state().company ?? "", width() - 42)}`}</text>
+        <text fg={state().state === "unavailable" ? c().amberText : c().ink2}>{state().at ? `${state().state === "unavailable" ? "~ As of" : "Updated"} ${clock(state().at)}` : ""}</text>
+      </box>
+      <Show when={state().state === "loading"}><text fg={c().ink2}>Reading tickets…</text></Show>
+      <Show when={state().state === "unavailable"}>
+        <text fg={c().amberText} flexShrink={0}>{`company view unavailable · ${fit(state().why, width() * 2 - 32)}`}</text>
+      </Show>
+      <Show when={state().tickets}>
+        <box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0}>
+          <For each={groups()}>{(group) => {
+            const fill = () => bar(group.total / peak(), meter())
+            return (
+              <text fg={groupTone(c(), group.key)} wrapMode="none">
+                {`${ticketMarks[group.key]} ${group.title} ${number(group.total).padStart(4)}  ${fill()}`}
+                <span style={{ fg: c().ink3 }}>{"·".repeat(meter() - fill().length)}</span>
+              </text>
+            )
+          }}</For>
+        </box>
+      </Show>
+      <scrollbox ref={list} flexGrow={1} flexBasis={0} marginY={1} scrollX={false}>
+        <For each={model().rows}>{(row) => row.card
+          ? <TicketRow row={row} c={c()} width={width()} selected={index()} over={over() === row} hover={hover} click={click} />
+          : <TicketHeader row={row} c={c()} width={width()} />}</For>
+      </scrollbox>
+      <Show when={detail()}>{(card) => (
+        <box flexShrink={0} backgroundColor={c().s2}>
+          <text fg={c().ink} wrapMode="none"><b>{` ${fit(card().title, width() - 2)}`}</b></text>
+          <text fg={moverTone(c(), card().mover)} wrapMode="none">{` ↳ ${fit(card().waitsFor ?? card().state ?? card().next, width() - 4)}`}</text>
+        </box>
+      )}</Show>
+      <text fg={c().ink2} flexShrink={0} wrapMode="none">
+        <span style={{ fg: c().info }}>↑↓ j/k</span>{"  PgUp/Dn  Home/End  Tab/⇧Tab groups  "}
+        <span style={{ fg: c().info }}>Enter</span>{" open  y copy  Esc close"}
+      </text>
+    </box>
+  )
+}
+
+function registerTickets(context, feedFor) {
+  const { router, toast } = context.ui
+  const name = "ghost.tickets"
+  const isOpen = () => router.current().type === "plugin" && router.current().name === name
+  const off = () => toast.show({ title: "Tickets", message: "No company account configured or this is a personal folder.", variant: "info" })
+  function show() {
+    if (isOpen()) return
+    const previous = router.current()
+    const session = previous.type === "session" && context.data.session.get(previous.sessionID)
+    const folder = session?.location?.directory ?? context.location?.directory ?? context.data.location.default()?.directory
+    if (!folder) return off()
+    // subscribe synchronously rechecks the folder, even if there's an old answer in the feed.
+    const feed = feedFor(folder)
+    const release = feed.subscribe(() => {})
+    release()
+    if (feed.get().state === "off") return off()
+    router.navigate({ type: "plugin", name, data: { folder, previous: previous.type === "session" ? { type: "session", sessionID: previous.sessionID } : { type: "home" } } })
+  }
+  context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: name, title: "Tickets", group: "ghost", palette: true, slash: { name: "tickets" }, run: show },
+  ] }))
+  return router.register({ name, render: ({ data }) => {
+    // Back where it was opened from, by a route made new: the route object kept from then doesn't navigate.
+    const close = () => router.navigate(data.previous?.type === "session" ? { type: "session", sessionID: data.previous.sessionID } : { type: "home" })
+    return <Tickets context={context} feed={feedFor(data.folder)} isOpen={isOpen} close={close} off={() => { close(); off() }} />
+  } })
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
@@ -397,7 +627,7 @@ export default {
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
     const feeds = new Map()
     const feedFor = (folder) => feeds.get(folder) ?? feeds.set(folder, createCompanyFeed({ folder })).get(folder)
-    const offs = []
+    const offs = [registerTickets(context, feedFor)]
     offs.push(
       context.ui.slot({ append: "home.footer.status", render: () => <HomeLine context={context} /> }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
