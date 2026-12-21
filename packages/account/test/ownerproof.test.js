@@ -18,6 +18,17 @@ const temp = () => {
 test.after(() => {
   for (const dir of made) fs.rmSync(dir, { recursive: true, force: true })
 })
+// As the plugin reads it: the key's account, only for the login kept beside ghost.json now.
+const liveOf = (state, configFile) =>
+  ownerSigner(state, {
+    signedIn: () => {
+      try {
+        return JSON.parse(fs.readFileSync(path.join(path.dirname(configFile), "sign-in.json"), "utf8"))
+      } catch {
+        return null
+      }
+    },
+  })
 const open = (proof) => {
   const [body, sig] = proof.split(".")
   return { text: Buffer.from(body, "base64url"), sig: Buffer.from(sig, "base64url"), payload: JSON.parse(Buffer.from(body, "base64url").toString("utf8")) }
@@ -96,10 +107,10 @@ test("login registers for the account just signed in, and a failed registration 
   const config = { account: { store: "https://sessions.example.org" } }
   try {
     assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(503), ...quiet }), 0, lines.join("\n"))
-    assert.equal(ownerSigner(state), null, "the earlier account no longer signs, and the new one isn't registered")
+    assert.equal(liveOf(state, configFile), null, "the earlier account no longer signs, and the new one isn't registered")
     assert.match(lines.at(-1), /this computer's key for your builders: bromigos failed/)
     assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(200), ...quiet }), 0, lines.join("\n"))
-    assert.equal(ownerSigner(state).sub, "acct-new", "the account just signed in")
+    assert.equal(liveOf(state, configFile).sub, "acct-new", "the account just signed in")
     assert.match(lines.at(-1), /Your ghost here may start your builders in bromigos/)
     // A logout while the registration is on its way: it never signs again.
     forgetOwnerAccount(state)
@@ -246,6 +257,7 @@ test("overlapping logins of one account: the earlier login's late registration k
     release()
     assert.equal(await first, 0)
     assert.equal(live(), null, "the earlier login's registration came back late: nothing signs")
+    assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "and it kept nothing")
   } finally {
     await service.close()
   }

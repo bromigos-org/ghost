@@ -103,13 +103,9 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
       },
     })
     log(`Signed in as ${got.name || "your Bromigos account"}. ghost stays signed in on this computer until you run ghost logout (kept in ${kept.where === "keyring" ? "your login keyring" : "sign-in.json beside ghost.json, only you can read it"}).`)
-    // Signed in: an account signed in before signs no more here (it no longer matches the sign-in kept here either),
-    // and the one just signed in signs once its key is registered. A login that didn't finish changes nothing.
-    try {
-      if (stateDir) forgetOwnerAccount(stateDir)
-    } catch (failure) {
-      error(`ghost login: ${failure.message}`)
-    }
+    // Signed in: whoever was registered before signs no more here, since ghost signs only for the login kept now (its
+    // mark is in account.json); this login signs once its own registration is kept. A login that didn't finish
+    // changes nothing.
     await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {
