@@ -56,6 +56,8 @@ export function placeOf({ config, folder, env = process.env }) {
 // the account it is (the sign-in's subject; for a pasted token, a digest of it), so an answer one account read is
 // never shown to another.
 export async function readToken({ configFile, env = process.env, now = Date.now(), timeoutMs = 15_000, run = runQuietly } = {}) {
+  // ghost started with BROMIGOS_TOKEN, which only its sync plugin holds: say so rather than read another sign-in.
+  if (env.GHOST_ACCOUNT_PASTED === "1" && !(env.BROMIGOS_TOKEN || "").trim()) return { token: null, why: "pasted", who: null }
   const pasted = (env.BROMIGOS_TOKEN || "").trim()
   if (pasted) return { token: pasted, who: `token:${crypto.createHash("sha256").update(pasted).digest("hex").slice(0, 16)}` }
   let saved = null
@@ -185,7 +187,10 @@ export function createCompanyFeed({ folder, env = process.env, configFile = conf
       const last = same && current.view ? { view: current.view, tickets: current.tickets, at: current.at } : {}
       if (!same) settle({ state: "loading", ...place, who: got.who })
       try {
-        if (!got.token) throw got.why === "expired" ? new CompanyError("renewing", "your sign-in is being renewed: ghost tries again in a minute") : new CompanyError("signed_out", "not signed in: run ghost login")
+        if (!got.token) {
+          if (got.why === "expired") throw new CompanyError("renewing", "your sign-in is being renewed: ghost tries again in a minute")
+          throw new CompanyError("signed_out", got.why === "pasted" ? "ghost runs on BROMIGOS_TOKEN, which the sidebar doesn't read: ghost login shows your company here" : "not signed in: run ghost login")
+        }
         // A listener may have stopped looking while it was told the place is loading, or ghost.json may have
         // moved the folder to another store or company while the sign-in was read: check both once more, and
         // send nothing for a place that is no longer this folder's (the next read is for the new one).

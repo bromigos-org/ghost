@@ -1114,7 +1114,10 @@ async function runHost(all, { session = true } = {}) {
   const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
-    ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }) }
+    ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
+    // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
+    // never shows a kept sign-in's company in its place.
+    ...((process.env.BROMIGOS_TOKEN || "").trim() ? { GHOST_ACCOUNT_PASTED: "1" } : {}) }
   const { key, keyFrom, ca } = session ? gatewayKey() : gateway()
   // What the plugin holds: your own overrides in the environment, then each server's key under its name.
   const keys = Object.fromEntries(Object.entries(process.env).filter(([name]) => isKeyName(name)))

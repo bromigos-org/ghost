@@ -225,6 +225,9 @@ test("the sign-in is read in the background, every time, and never renewed here"
     const pat = await readToken({ configFile, env: { BROMIGOS_TOKEN: " pat " } })
     assert.equal(pat.token, "pat")
     assert.match(pat.who, /^token:[0-9a-f]{16}$/)
+    // Started with BROMIGOS_TOKEN, which ghost keeps from OpenCode's environment: never another kept sign-in instead.
+    fs.writeFileSync(file, JSON.stringify({ access_token: "other", sub: "person-b", expires_at: NOW + 60_000 }))
+    assert.deepEqual(await readToken({ configFile, env: { GHOST_ACCOUNT_PASTED: "1" }, now: NOW }), { token: null, why: "pasted", who: null })
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

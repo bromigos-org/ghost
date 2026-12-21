@@ -494,7 +494,8 @@ model account's use) and `GET /v1/command` (the open cards and who moves each ne
   and why, and the session carries on as before. While the store is only away, the last answer stays, with
   its time; a sign-in the store refuses (signed out, another account) shows nothing of the old answer. A personal
   folder, or no session store set (`account.store` or `GHOST_STORE_URL`), shows no block at all. The sign-in is
-  only read here, in the background, never renewed: ghost's own sync renews it.
+  only read here, in the background, never renewed: ghost's own sync renews it. A ghost started with
+  `BROMIGOS_TOKEN` keeps that token from OpenCode, so the block asks for `ghost login` instead.
 
 ### Set up a computer of yours with your account
 
