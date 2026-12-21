@@ -175,15 +175,15 @@ test("a lock is never taken over, and forgetting goes ahead under a live one", (
 test("whatever is left in account.json, ghost signs only while the sign-in kept here names that account", () => {
   const state = temp()
   ownerKey(state)
-  keepOwnerAccount(state, "acct-old", () => true, "login-1")
-  let kept = { sub: "acct-old", login: "login-1" }
+  keepOwnerAccount(state, "acct-old", () => true, "000000000000001-a")
+  let kept = { sub: "acct-old", login: "000000000000001-a" }
   const read = () => ownerSigner(state, { signedIn: () => kept })
   assert.equal(read().sub, "acct-old")
   kept = null
   assert.equal(read(), null, "logged out: a keeper that wrote account.json late signs nothing")
-  kept = { sub: "acct-new", login: "login-2" }
+  kept = { sub: "acct-new", login: "000000000000002-b" }
   assert.equal(read(), null, "another account signed in: the old account's file signs nothing")
-  kept = { sub: "acct-old", login: "login-3" }
+  kept = { sub: "acct-old", login: "000000000000003-c" }
   assert.equal(read(), null, "the same account signed in again: the old login's file signs nothing")
 })
 
@@ -310,12 +310,12 @@ esac
 test("a logout forgets only its own login's registration, never a newer one", () => {
   const state = temp()
   ownerKey(state)
-  keepOwnerAccount(state, "acct-same", () => true, "login-newer")
-  forgetOwnerAccount(state, { onlyLogin: "login-older" })
-  assert.equal(JSON.parse(fs.readFileSync(path.join(state, "ghost-owner", "account.json"), "utf8")).login, "login-newer", "a newer login's stays")
+  keepOwnerAccount(state, "acct-same", () => true, "000000000000002-new")
+  forgetOwnerAccount(state, { onlyLogin: "000000000000001-old" })
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, "ghost-owner", "account.json"), "utf8")).login, "000000000000002-new", "a newer login's stays")
   forgetOwnerAccount(state, { onlyLogin: null })
   assert.ok(fs.existsSync(path.join(state, "ghost-owner", "account.json")), "a sign-in from before marks forgets no marked registration")
-  forgetOwnerAccount(state, { onlyLogin: "login-newer" })
+  forgetOwnerAccount(state, { onlyLogin: "000000000000002-new" })
   assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "its own goes")
 })
 
@@ -402,6 +402,10 @@ test("after a logout, no login made before it is kept or signs, even when its si
   markSignedOut(state, () => 20)
   assert.equal(live({ sub: "acct", login: before }), null, "its sign-in came back (a keyring that answers again): nothing signs")
   assert.equal(keepOwnerAccount(state, "acct", () => true, before), false, "a late registration of it keeps nothing")
+  assert.equal(keepOwnerAccount(state, "acct", () => true, "000000000000020-same-ms"), false, "a login in the logout's own millisecond is not after it")
+  fs.writeFileSync(path.join(state, "ghost-owner", "signed-out"), "garbage")
+  assert.equal(keepOwnerAccount(state, "acct", () => true, "000000000000099-mark"), false, "an unreadable line: nothing is kept")
+  fs.writeFileSync(path.join(state, "ghost-owner", "signed-out"), "000000000000020\n")
   const after = "000000000000030-mark"
   assert.equal(keepOwnerAccount(state, "acct", () => true, after), true, "a login after the logout is kept")
   assert.equal(live({ sub: "acct", login: after }).sub, "acct")

@@ -80,14 +80,21 @@ function locked(stateDir, fn, { waitMs = 10_000, onTimeout = null } = {}) {
 // Logout leaves a line here (<state>/ghost-owner/signed-out: when, as a login mark's time part): no login made before it
 // is kept or signs again, whatever comes back late or whatever store still holds it.
 const signedOutFile = (stateDir) => path.join(ownerKeyDir(stateDir), "signed-out")
+// The last logout's time; "" for none; null when it can't be read (then nothing is kept or signs).
 const signedOutAt = (stateDir) => {
   try {
-    return fs.readFileSync(signedOutFile(stateDir), "utf8").trim()
-  } catch {
-    return ""
+    const at = fs.readFileSync(signedOutFile(stateDir), "utf8").trim()
+    return /^\d{15}$/.test(at) ? at : null
+  } catch (failure) {
+    return failure.code === "ENOENT" ? "" : null
   }
 }
-const afterLogout = (stateDir, login) => Boolean(login) && login > signedOutAt(stateDir)
+// A login made strictly after the last logout: its time part (the 15 digits before the dash) is later, so one made in
+// the logout's own millisecond is not.
+const afterLogout = (stateDir, login) => {
+  const at = signedOutAt(stateDir)
+  return Boolean(login) && at !== null && /^\d{15}-/.test(login) && login.slice(0, 15) > at
+}
 
 export function markSignedOut(stateDir, now = () => Date.now()) {
   return locked(stateDir, () => {

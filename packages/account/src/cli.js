@@ -5,7 +5,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { accountConfig, createAccountSync, lockHistory } from "./index.js"
 import { currentToken, keepInOneStore, keptSignIn, signIn, signOut } from "./signin.js"
-import { forgetOwnerAccount, keepOwnerAccount, markSignedOut, ownerKey, registerOwnerKey } from "./ownerproof.js"
+import { forgetOwnerAccount, keepOwnerAccount, markSignedOut, ownerKey, ownerKeyDir, registerOwnerKey } from "./ownerproof.js"
 import { computerName } from "./computer.js"
 
 export const SYNC_USAGE = "usage: ghost sync [--json] [--history] [--quiet]"
@@ -171,11 +171,17 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
     }
   }
   forget()
-  // From here, no login made before now signs again here, whatever comes back late (ownerproof.js).
+  // From here, no login made before now signs again here, whatever comes back late (ownerproof.js). If that line
+  // can't be written, the key itself goes: this computer then signs for no one until the next login makes a new one.
   try {
     if (stateDir) markSignedOut(stateDir)
   } catch (failure) {
-    error(`ghost logout: ${failure.message}`)
+    error(`ghost logout: ${failure.message}; this computer's builder key is removed instead`)
+    try {
+      fs.rmSync(path.join(ownerKeyDir(stateDir), "key.pem"), { force: true })
+    } catch (again) {
+      error(`ghost logout: this computer's builder key could not be removed either (${again.message}); remove it in BRODEC's devices list`)
+    }
   }
   const gone = await signOut({ kept: keptSignIn({ configFile, env }), lockFile: lockOf(configFile), env, fetchImpl })
   // Again once the sign-in is gone: a registration that came back while the revocation was on its way may have kept
