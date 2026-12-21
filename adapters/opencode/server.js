@@ -35,7 +35,7 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
-import { authorize, keyFor, takeKeys } from "../../packages/keys/src/index.js"
+import { authorize, heldEnv, keyFor, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { instructionText } from "../../packages/trust/src/index.js"
@@ -306,7 +306,7 @@ export async function setup(ctx) {
         "execute.before",
         ownerProofHook({
           // Read on each builder call, against the sign-in kept now (a logout or another login counts at once).
-          signer: liveSigner({ stateDir, configFile: options.ownerProof?.configFile }),
+          signer: liveSigner({ stateDir, configFile: options.ownerProof?.configFile, env: () => ({ ...process.env, BROMIGOS_TOKEN: heldEnv().BROMIGOS_TOKEN ?? "" }) }),
           server: options.ownerProof?.server ?? "bromigos",
           servers: options.ownerProof?.servers ?? [],
           isLead: (agent) => agent === agentId("lead"),

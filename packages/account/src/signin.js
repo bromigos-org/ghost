@@ -13,6 +13,7 @@
 // never refreshed, as bromigOS does.
 
 import { spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -196,7 +197,9 @@ export async function signIn({ kept, lockFile = null, env = process.env, fetchIm
     const polled = await form(where.token, { grant_type: DEVICE_GRANT, device_code: flow.device_code, client_id: clientId }, { fetchImpl })
     if (polled.ok && polled.body?.access_token) {
       const who = await userinfo(where.userinfo, polled.body.access_token, fetchImpl)
-      const kept_ = record(polled.body, { issuer, clientId, who, how: "device", now })
+      // `login`: this sign-in's own mark, kept through its refreshes and new at each login (ghost's builder key is
+      // kept only for the login that registered it).
+      const kept_ = { ...record(polled.body, { issuer, clientId, who, how: "device", now }), login: crypto.randomBytes(12).toString("base64url") }
       if (lockFile) await withLock(lockFile, () => kept.write(kept_), { waitMs: STALE_LOCK_MS + 10_000 })
       else kept.write(kept_)
       return kept_

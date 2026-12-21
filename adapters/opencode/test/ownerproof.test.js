@@ -111,7 +111,7 @@ test("in a running ghost, a logout or another login stops the signing whatever a
     kept.write({ sub: "acct-a", access_token: "t" })
     keepOwnerAccount(state, "acct-a")
     assert.equal(payloadOf(send()).sub, "acct-a")
-    const withToken = ownerProofHook({ signer: liveSigner({ stateDir: state, configFile, env: { BROMIGOS_TOKEN: "a token of anyone's" } }), isLead: () => true })
+    const withToken = ownerProofHook({ signer: liveSigner({ stateDir: state, configFile, env: () => ({ BROMIGOS_TOKEN: "a token of anyone's" }) }), isLead: () => true })
     const tokenEvent = { tool: "bromigos_stop_builder", input: { company: "bromigos", builder: "bld_x", key: "stop-x-00001" }, agent: "lead", sessionID: "s", messageID: "m" }
     withToken(tokenEvent)
     assert.equal(tokenEvent.input.owner_proof, undefined, "with BROMIGOS_TOKEN set, ghost signs nothing")

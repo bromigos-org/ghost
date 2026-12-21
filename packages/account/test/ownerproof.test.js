@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
-import { loginCommand, logoutCommand } from "../src/cli.js"
+import { loginCommand, logoutCommand, sameLogin } from "../src/cli.js"
 import { fakeAccountService } from "./fakes.mjs"
 
 const made = []
@@ -210,4 +210,33 @@ test("a login that doesn't finish leaves the earlier account signing", async () 
   const code = await loginCommand([], { config: {}, configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: state, env: { BROMIGOS_AUTH_URL: "https://auth.invalid" }, fetchImpl: refuse, sleep: () => Promise.resolve(), log: (line) => lines.push(line), error: (line) => lines.push(line) })
   assert.notEqual(code, 0)
   assert.equal(ownerSigner(state).sub, "acct-earlier")
+})
+
+test("a registration from an earlier login of the same account keeps nothing", async () => {
+  const service = await fakeAccountService({ accounts: {}, sub: "acct-same", name: "same" })
+  const state = temp()
+  const configFile = path.join(temp(), "ghost-shift", "ghost.json")
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+  const store = (keys) => async (url, options = {}) => {
+    if (!String(url).startsWith("https://sessions.example.org")) return fetch(url, options)
+    const at = new URL(url).pathname
+    if (at === "/v1/me") return json(200, { tenants: [{ slug: "bromigos", role: "owner" }] })
+    return json(keys, keys === 200 ? { status: "registered" } : {})
+  }
+  const quiet = { log: () => {}, error: () => {}, sleep: () => Promise.resolve() }
+  const env = { BROMIGOS_AUTH_URL: service.url }
+  const config = { account: { store: "https://sessions.example.org" } }
+  try {
+    await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: store(200), ...quiet })
+    const first = JSON.parse(fs.readFileSync(path.join(path.dirname(configFile), "sign-in.json"), "utf8"))
+    await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: store(503), ...quiet })
+    const second = JSON.parse(fs.readFileSync(path.join(path.dirname(configFile), "sign-in.json"), "utf8"))
+    assert.equal(ownerSigner(state), null, "the newer login's registration failed: nothing signs")
+    assert.notEqual(first.login, second.login, "each login has its own mark")
+    assert.equal(sameLogin(second, first), false, "the earlier login's late registration is not this login's")
+    assert.equal(keepOwnerAccount(state, "acct-same", () => sameLogin(second, first)), false)
+    assert.equal(ownerSigner(state), null)
+  } finally {
+    await service.close()
+  }
 })

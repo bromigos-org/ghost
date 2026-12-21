@@ -118,6 +118,9 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
   }
 }
 
+// The sign-in kept now is still this login's (a logout, or any login since, even of the same account, is not).
+export const sameLogin = (kept, signedIn) => Boolean(kept && signedIn?.login && kept.login === signedIn.login && kept.sub === signedIn.sub)
+
 // Your own ghost coordinates as you do (ownerproof.js): this computer's key, registered for your account in each company
 // you own, so the store takes your Lead's builder calls as your asks. Nothing here stops a sign-in that worked.
 async function registerThisComputer({ signedIn, config, configFile, stateDir, env, fetchImpl, log, error }) {
@@ -134,7 +137,7 @@ async function registerThisComputer({ signedIn, config, configFile, stateDir, en
     const good = done.companies.filter((one) => ["registered", "kept"].includes(one.status)).map((one) => one.company)
     // Only while the sign-in kept here is still this account's, checked under the lock logout takes: a logout or
     // another login since then wins.
-    if (good.length && keepOwnerAccount(stateDir, sub, () => keptSignIn({ configFile, env }).read()?.sub === sub)) {
+    if (good.length && keepOwnerAccount(stateDir, sub, () => sameLogin(keptSignIn({ configFile, env }).read(), signedIn))) {
       log(`Your ghost here may start your builders in ${good.join(", ")} (this computer's key ${key.fingerprint}; remove it in BRODEC's devices list to stop that).`)
     }
     const not = done.companies.filter((one) => !good.includes(one.company))

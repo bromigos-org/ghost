@@ -15,15 +15,19 @@ import { keptSignIn } from "../../../packages/account/src/signin.js"
 // The signer as the plugin reads it on each builder call: this computer's key and its account, only while the sign-in
 // kept beside ghost.json is live (not revoked) and names that same account. With BROMIGOS_TOKEN set, ghost uses that
 // token alone and can't tell whose it is, so it signs nothing.
-export const liveSigner = ({ stateDir, configFile, env = process.env }) => () =>
-  stateDir && configFile && !(env.BROMIGOS_TOKEN || "").trim()
+// `env`: the environment, or a function giving it now (in the plugin: with the BROMIGOS_TOKEN ghost holds, which
+// ghost takes out of process.env when OpenCode starts).
+export const liveSigner = ({ stateDir, configFile, env = process.env }) => () => {
+  const now = typeof env === "function" ? env() : env
+  return stateDir && configFile && !(now.BROMIGOS_TOKEN || "").trim()
     ? ownerSigner(stateDir, {
         signedIn: () => {
-          const kept = keptSignIn({ configFile, env }).read()
+          const kept = keptSignIn({ configFile, env: now }).read()
           return kept?.access_token && !kept.revoked ? (kept.sub ?? null) : null
         },
       })
     : null
+}
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 
