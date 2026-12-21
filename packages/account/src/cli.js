@@ -119,12 +119,16 @@ async function registerThisComputer({ signedIn, config, configFile, stateDir, en
   const account = accountConfig(config, { env, where: configFile })
   const sub = signedIn?.sub
   const token = signedIn?.access_token
-  if (!account || !sub || !token) return
+  // A narrow sign-in (no session scopes yet) sends nothing to your store, as login says: nothing to register.
+  const sends = String(signedIn?.scope ?? "").split(" ").includes("ghosts:send")
+  if (!account || !sub || !token || !sends) return
   try {
     const key = ownerKey(stateDir)
     const done = await registerOwnerKey({ store: account.store, token, key, name: computerName(), fetchImpl })
     const good = done.companies.filter((one) => ["registered", "kept"].includes(one.status)).map((one) => one.company)
-    if (good.length) {
+    // Only while the sign-in kept here is still this account's: a logout or another login since then wins.
+    const still = keptSignIn({ configFile, env }).read()?.sub === sub
+    if (good.length && still) {
       keepOwnerAccount(stateDir, sub)
       log(`Your ghost here may start your builders in ${good.join(", ")} (this computer's key ${key.fingerprint}; remove it in BRODEC's devices list to stop that).`)
     }

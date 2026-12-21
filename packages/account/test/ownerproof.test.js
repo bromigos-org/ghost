@@ -100,6 +100,14 @@ test("login registers for the account just signed in, and a failed registration 
     assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: storeAnswers(200), ...quiet }), 0, lines.join("\n"))
     assert.equal(ownerSigner(state).sub, "acct-new", "the account just signed in")
     assert.match(lines.at(-1), /Your ghost here may start your builders in bromigos/)
+    // A logout while the registration is on its way: it never signs again.
+    forgetOwnerAccount(state)
+    const slow = async (url, options) => {
+      if (String(url).endsWith("/own/ghost-owner-keys")) fs.rmSync(path.join(path.dirname(configFile), "sign-in.json"), { force: true })
+      return storeAnswers(200)(url, options)
+    }
+    assert.equal(await loginCommand([], { config, configFile, stateDir: state, env, fetchImpl: slow, ...quiet }), 0)
+    assert.equal(ownerSigner(state), null, "signed out before the registration came back: nothing signs")
   } finally {
     await service.close()
   }
