@@ -43,15 +43,45 @@ export const ownerKey = (stateDir, { create = true } = {}) => handoffKey(ownerKe
 
 // Whose builders this computer's key asks for: your account id, kept beside the key when `ghost login` registered it
 // (<state>/ghost-owner/account.json, this user only). Not a secret: it lets ghost sign without reading your keyring.
-export function keepOwnerAccount(stateDir, sub) {
+// Keeping and forgetting it take one lock across ghost processes, so a login's registration that comes back late
+// checks the sign-in and writes in one step, and a logout's forgetting never lands in between.
+function locked(stateDir, fn, { waitMs = 10_000 } = {}) {
   const dir = ownerKeyDir(stateDir)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const file = path.join(dir, "account.json")
-  fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sub })}\n`, { mode: 0o600 })
-  fs.renameSync(`${file}.tmp`, file)
+  const lock = path.join(dir, "account.lock")
+  const until = Date.now() + waitMs
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(lock, "wx", 0o600))
+      break
+    } catch (failure) {
+      if (failure.code !== "EEXIST") throw failure
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) fs.rmSync(lock, { force: true })
+      } catch {}
+      if (Date.now() > until) throw new Error("another ghost is changing which account this computer signs for")
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    fs.rmSync(lock, { force: true })
+  }
 }
 
-export const forgetOwnerAccount = (stateDir) => fs.rmSync(path.join(ownerKeyDir(stateDir), "account.json"), { force: true })
+// Keeps `sub` as the account this computer signs for, only if `stillSignedIn()` says so under the lock: true if kept.
+export function keepOwnerAccount(stateDir, sub, stillSignedIn = () => true) {
+  return locked(stateDir, () => {
+    if (!stillSignedIn()) return false
+    const file = path.join(ownerKeyDir(stateDir), "account.json")
+    fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sub })}\n`, { mode: 0o600 })
+    fs.renameSync(`${file}.tmp`, file)
+    return true
+  })
+}
+
+export const forgetOwnerAccount = (stateDir) => locked(stateDir, () => fs.rmSync(path.join(ownerKeyDir(stateDir), "account.json"), { force: true }))
 
 // { key, sub } for signing, or null when this computer has no key or no registered account yet.
 export function ownerSigner(stateDir) {

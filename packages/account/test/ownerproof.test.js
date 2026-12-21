@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -125,4 +126,21 @@ test("login registers for the account just signed in, and a failed registration 
   } finally {
     await service.close()
   }
+})
+
+test("keeping the account checks the sign-in under the same lock logout takes", async () => {
+  const state = temp()
+  const signedIn = path.join(temp(), "sign-in.json")
+  fs.writeFileSync(signedIn, "{}")
+  const lock = path.join(state, "ghost-owner", "account.lock")
+  fs.mkdirSync(path.dirname(lock), { recursive: true })
+  fs.writeFileSync(lock, "")
+  // Another ghost (a logout) holds the lock, removes the sign-in, then lets go.
+  const other = spawn(process.execPath, ["-e", `setTimeout(() => { require("fs").rmSync(${JSON.stringify(signedIn)}); require("fs").rmSync(${JSON.stringify(lock)}) }, 300)`])
+  const exited = new Promise((resolve) => other.on("exit", resolve))
+  const kept = keepOwnerAccount(state, "acct-new", () => fs.existsSync(signedIn))
+  await exited
+  assert.equal(kept, false, "it waited for the lock, then found the sign-in gone")
+  assert.equal(ownerSigner(state), null)
+  assert.equal(fs.existsSync(lock), false, "the lock is let go")
 })
