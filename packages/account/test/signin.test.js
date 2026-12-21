@@ -89,6 +89,9 @@ test("kept signed in: an access token about to run out is refreshed, the rotated
     clock += 3600_000
     const revoked = await currentToken({ kept, lockFile, env, now })
     assert.deepEqual([revoked.token, revoked.why], [null, "revoked"])
+    assert.equal(kept.read().revoked, true, "kept as revoked: nothing here takes it as a sign-in any more")
+    const again = await currentToken({ kept, lockFile, env, now, fetchImpl: () => assert.fail("asked the service again") })
+    assert.deepEqual([again.token, again.why], [null, "revoked"])
   } finally {
     await service.close()
   }

@@ -9,7 +9,20 @@
 // OpenCode copies `tool` and `input` back from an execute.before callback (packages/plugin/src/promise/adapter.ts).
 
 import { mcpAction } from "../../../packages/jobs/src/index.js"
-import { BUILDER_OPS, newAskKey, signOwnerCall } from "../../../packages/account/src/ownerproof.js"
+import { BUILDER_OPS, newAskKey, ownerSigner, signOwnerCall } from "../../../packages/account/src/ownerproof.js"
+import { keptSignIn } from "../../../packages/account/src/signin.js"
+
+// The signer as the plugin reads it on each builder call: this computer's key and its account, only while the sign-in
+// kept beside ghost.json is live (not revoked) and names that same account.
+export const liveSigner = ({ stateDir, configFile, env = process.env }) => () =>
+  stateDir && configFile
+    ? ownerSigner(stateDir, {
+        signedIn: () => {
+          const kept = keptSignIn({ configFile, env }).read()
+          return kept?.access_token && !kept.revoked ? (kept.sub ?? null) : null
+        },
+      })
+    : null
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 

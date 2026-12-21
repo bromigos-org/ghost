@@ -48,9 +48,7 @@ import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
-import { ownerProofHook } from "./lib/ownerproof.js"
-import { ownerSigner } from "../../packages/account/src/ownerproof.js"
-import { keptSignIn } from "../../packages/account/src/signin.js"
+import { liveSigner, ownerProofHook } from "./lib/ownerproof.js"
 
 export const id = "ghost-shift.harness"
 export const TOOL = "delegate"
@@ -308,10 +306,7 @@ export async function setup(ctx) {
         "execute.before",
         ownerProofHook({
           // Read on each builder call, against the sign-in kept now (a logout or another login counts at once).
-          signer: () =>
-            stateDir && options.ownerProof?.configFile
-              ? ownerSigner(stateDir, { signedIn: () => keptSignIn({ configFile: options.ownerProof.configFile }).read()?.sub ?? null })
-              : null,
+          signer: liveSigner({ stateDir, configFile: options.ownerProof?.configFile }),
           server: options.ownerProof?.server ?? "bromigos",
           servers: options.ownerProof?.servers ?? [],
           isLead: (agent) => agent === agentId("lead"),

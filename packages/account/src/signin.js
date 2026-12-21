@@ -125,6 +125,7 @@ export function keptSignIn({ configFile, store = null, env = process.env }) {
 // than a refresh can take (discovery 15 s, the token call 20 s, the keyring's read 15 s and write 30 s). Signing in and
 // signing out take it too, so no refresh on its way writes an older sign-in back over theirs.
 const STALE_LOCK_MS = 120_000
+const REVOKED_WORDS = "the account service no longer takes this sign-in: run ghost login"
 async function withLock(lockFile, fn, { waitMs = 20_000 } = {}) {
   const until = Date.now() + waitMs
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 })
@@ -219,6 +220,7 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
   if (pasted) return { token: pasted, from: "environment" }
   const saved = kept.read()
   if (!saved?.access_token) return { token: null, why: "signed_out" }
+  if (saved.revoked) return { token: null, why: "revoked", message: REVOKED_WORDS }
   if (saved.expires_at - REFRESH_EARLY_MS > now() || !saved.refresh_token) {
     return saved.expires_at > now() ? { token: saved.access_token, from: "kept", name: saved.name, sub: saved.sub } : { token: null, why: "expired" }
   }
@@ -240,7 +242,11 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
       kept.write(next)
       return { token: next.access_token, from: "kept", name: next.name, sub: next.sub }
     }
-    if (answer.body?.error === "invalid_grant") return { token: null, why: "revoked", message: "the account service no longer takes this sign-in: run ghost login" }
+    if (answer.body?.error === "invalid_grant") {
+      // Kept as revoked, so nothing here takes it as a sign-in any more (your ghost's builder signature included).
+      kept.write({ ...again, revoked: true })
+      return { token: null, why: "revoked", message: REVOKED_WORDS }
+    }
     return { token: again.expires_at > now() ? again.access_token : null, why: "unreachable", message: `the account service answered ${answer.status}` }
   })
 }

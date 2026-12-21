@@ -260,7 +260,7 @@ export async function computerCommand(args, {
     if (!got.token && got.why === "unreachable") throw new Step(`${got.message}. Check this computer is online, then run this again`)
     if (!got.token) {
       const signed = await signIn({
-        kept, env, fetchImpl, sleep,
+        kept, lockFile, env, fetchImpl, sleep,
         show: ({ url, code, complete }) => {
           log(`Sign in to your Bromigos account in the browser and approve the code ${code}: ${complete || url}`)
           open(complete || url)

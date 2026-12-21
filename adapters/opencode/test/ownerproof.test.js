@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { ownerProofHook } from "../lib/ownerproof.js"
+import { liveSigner, ownerProofHook } from "../lib/ownerproof.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, ownerSigner } from "../../../packages/account/src/ownerproof.js"
 import { keptSignIn } from "../../../packages/account/src/signin.js"
 
@@ -102,18 +102,20 @@ test("in a running ghost, a logout or another login stops the signing whatever a
     const kept = keptSignIn({ configFile, store: "file", env: {} })
     ownerKey(state)
     // As the plugin builds it (server.js): the key's account, against the sign-in kept now.
-    const live = ownerProofHook({ signer: () => ownerSigner(state, { signedIn: () => keptSignIn({ configFile, env: {} }).read()?.sub ?? null }), isLead: () => true })
+    const live = ownerProofHook({ signer: liveSigner({ stateDir: state, configFile, env: {} }), isLead: () => true })
     const send = () => {
       const event = { tool: "bromigos_stop_builder", input: { company: "bromigos", builder: "bld_x", key: "stop-x-00001" }, agent: "lead", sessionID: "s", messageID: "m" }
       live(event)
       return event.input.owner_proof
     }
-    kept.write({ sub: "acct-a" })
+    kept.write({ sub: "acct-a", access_token: "t" })
     keepOwnerAccount(state, "acct-a")
     assert.equal(payloadOf(send()).sub, "acct-a")
+    kept.write({ sub: "acct-a", access_token: "t", revoked: true })
+    assert.equal(send(), undefined, "revoked at the account service: nothing is signed")
     kept.remove()
     assert.equal(send(), undefined, "signed out: account.json is still there, nothing is signed")
-    kept.write({ sub: "acct-b" })
+    kept.write({ sub: "acct-b", access_token: "t" })
     assert.equal(send(), undefined, "another account signed in: the old account's key file signs nothing")
   } finally {
     fs.rmSync(state, { recursive: true, force: true })
