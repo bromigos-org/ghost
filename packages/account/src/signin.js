@@ -121,7 +121,10 @@ export function keptSignIn({ configFile, store = null, env = process.env }) {
   }
 }
 
-// One refresh at a time across ghost processes: a lock file beside the sign-in, taken over after 30 s.
+// One refresh at a time across ghost processes: a lock file beside the sign-in, taken over after STALE_LOCK_MS, longer
+// than a refresh can take (discovery 15 s, the token call 20 s, the keyring's read 15 s and write 30 s). Signing in and
+// signing out take it too, so no refresh on its way writes an older sign-in back over theirs.
+const STALE_LOCK_MS = 120_000
 async function withLock(lockFile, fn, { waitMs = 20_000 } = {}) {
   const until = Date.now() + waitMs
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 })
@@ -132,7 +135,7 @@ async function withLock(lockFile, fn, { waitMs = 20_000 } = {}) {
     } catch (error) {
       if (error.code !== "EEXIST") throw error
       try {
-        if (Date.now() - fs.statSync(lockFile).mtimeMs > 30_000) fs.rmSync(lockFile, { force: true })
+        if (Date.now() - fs.statSync(lockFile).mtimeMs > STALE_LOCK_MS) fs.rmSync(lockFile, { force: true })
       } catch {}
       if (Date.now() > until) throw new SignInError("busy", "another ghost is refreshing the sign-in")
       await new Promise((resolve) => setTimeout(resolve, 100))
@@ -171,7 +174,7 @@ async function userinfo(url, token, fetchImpl) {
 
 // The device flow. `show({ url, code, complete, expiresIn })` tells the person where to go; it never opens a
 // browser itself. Answers the kept record.
-export async function signIn({ kept, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
+export async function signIn({ kept, lockFile = null, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
   const issuer = issuerOf(env)
   const clientId = clientOf(env)
   const where = await endpoints(issuer, { fetchImpl })
@@ -193,7 +196,8 @@ export async function signIn({ kept, env = process.env, fetchImpl = fetch, show,
     if (polled.ok && polled.body?.access_token) {
       const who = await userinfo(where.userinfo, polled.body.access_token, fetchImpl)
       const kept_ = record(polled.body, { issuer, clientId, who, how: "device", now })
-      kept.write(kept_)
+      if (lockFile) await withLock(lockFile, () => kept.write(kept_), { waitMs: STALE_LOCK_MS + 10_000 })
+      else kept.write(kept_)
       return kept_
     }
     const error = polled.body?.error
@@ -254,5 +258,5 @@ export async function signOut({ kept, lockFile = null, env = process.env, fetchI
     kept.remove()
     return { was: true, name: saved.name }
   }
-  return lockFile ? withLock(lockFile, out) : out()
+  return lockFile ? withLock(lockFile, out, { waitMs: STALE_LOCK_MS + 10_000 }) : out()
 }

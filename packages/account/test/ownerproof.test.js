@@ -188,3 +188,15 @@ test("logout waits for a refresh on its way, and works with a broken key folder"
   assert.equal(fs.existsSync(path.join(path.dirname(configFile), "sign-in.json")), false, "then signs out")
   assert.ok(said.some((line) => line.startsWith("ghost logout: ")), "the key folder's trouble is said, and stopped nothing")
 })
+
+test("a store address login can't read is said, and the sign-in still worked", async () => {
+  const service = await fakeAccountService({ accounts: {}, sub: "acct-new", name: "new" })
+  const lines = []
+  try {
+    const code = await loginCommand([], { config: { account: { store: "not a url" } }, configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: temp(), env: { BROMIGOS_AUTH_URL: service.url }, sleep: () => Promise.resolve(), log: (line) => lines.push(line), error: (line) => lines.push(line) })
+    assert.equal(code, 0, lines.join("\n"))
+    assert.ok(lines.some((line) => /^Signed in as new/.test(line)))
+  } finally {
+    await service.close()
+  }
+})

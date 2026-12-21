@@ -98,6 +98,7 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
   try {
     const got = await signIn({
       kept,
+      lockFile: lockOf(configFile),
       env,
       fetchImpl,
       ...(sleep ? { sleep } : {}),
@@ -120,13 +121,13 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
 // you own, so the store takes your Lead's builder calls as your asks. Nothing here stops a sign-in that worked.
 async function registerThisComputer({ signedIn, config, configFile, stateDir, env, fetchImpl, log, error }) {
   if (!stateDir) return
-  const account = accountConfig(config, { env, where: configFile })
-  const sub = signedIn?.sub
-  const token = signedIn?.access_token
-  // A narrow sign-in (no session scopes yet) sends nothing to your store, as login says: nothing to register.
-  const sends = String(signedIn?.scope ?? "").split(" ").includes("ghosts:send")
-  if (!account || !sub || !token || !sends) return
   try {
+    const account = accountConfig(config, { env, where: configFile })
+    const sub = signedIn?.sub
+    const token = signedIn?.access_token
+    // A narrow sign-in (no session scopes yet) sends nothing to your store, as login says: nothing to register.
+    const sends = String(signedIn?.scope ?? "").split(" ").includes("ghosts:send")
+    if (!account || !sub || !token || !sends) return
     const key = ownerKey(stateDir)
     const done = await registerOwnerKey({ store: account.store, token, key, name: computerName(), fetchImpl })
     const good = done.companies.filter((one) => ["registered", "kept"].includes(one.status)).map((one) => one.company)
