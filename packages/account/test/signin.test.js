@@ -92,6 +92,13 @@ test("kept signed in: an access token about to run out is refreshed, the rotated
     assert.equal(kept.read().revoked, true, "kept as revoked: nothing here takes it as a sign-in any more")
     const again = await currentToken({ kept, lockFile, env, now, fetchImpl: () => assert.fail("asked the service again") })
     assert.deepEqual([again.token, again.why], [null, "revoked"])
+    // A refresh that read the record before it was marked, and waited on the lock meanwhile, finds it revoked there.
+    const marked = kept.read()
+    let reads = 0
+    const before = { ...kept, read: () => (reads++ === 0 ? { ...marked, revoked: undefined } : kept.read()) }
+    const waited = await currentToken({ kept: before, lockFile, env, now, fetchImpl: () => assert.fail("asked the service again") })
+    assert.deepEqual([waited.token, waited.why], [null, "revoked"])
+    assert.equal(reads, 2, "it read again under the lock")
   } finally {
     await service.close()
   }

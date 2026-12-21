@@ -228,6 +228,7 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
     // Another ghost may have refreshed it while this one waited.
     const again = kept.read()
     if (!again?.refresh_token) return { token: null, why: "signed_out" }
+    if (again.revoked) return { token: null, why: "revoked", message: REVOKED_WORDS }
     if (again.expires_at - REFRESH_EARLY_MS > now()) return { token: again.access_token, from: "kept", name: again.name, sub: again.sub }
     const where = await endpoints(again.issuer || issuerOf(env), { fetchImpl })
     let answer
