@@ -261,7 +261,9 @@ export async function computerCommand(args, {
     if (!got.token) {
       const signed = await signIn({
         kept, lockFile, env, fetchImpl, sleep,
-        afterWrite: keepInOneStore({ kept, configFile, env }),
+        afterWrite: () => {
+          if (!keepInOneStore({ kept, configFile, env })()) log("  - your login keyring kept an older sign-in it would not clear; it signs nothing for your builders")
+        },
         show: ({ url, code, complete }) => {
           log(`Sign in to your Bromigos account in the browser and approve the code ${code}: ${complete || url}`)
           open(complete || url)

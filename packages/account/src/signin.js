@@ -178,7 +178,12 @@ async function userinfo(url, token, fetchImpl) {
 // The device flow. `show({ url, code, complete, expiresIn })` tells the person where to go; it never opens a
 // browser itself. Answers the kept record.
 // A login's mark: when it was made (milliseconds, zero-padded so marks sort as text) and a random part.
-export const loginMark = (now = () => Date.now()) => `${String(Math.floor(now())).padStart(15, "0")}-${crypto.randomBytes(9).toString("base64url")}`
+// Never two alike, and never one older than the last made in this process (the same millisecond counts on).
+let lastMark = 0
+export const loginMark = (now = () => Date.now()) => {
+  lastMark = Math.max(Math.floor(now()), lastMark + 1)
+  return `${String(lastMark).padStart(15, "0")}-${crypto.randomBytes(9).toString("base64url")}`
+}
 
 // One sign-in, in one store: run as signIn's afterWrite, the other store's older sign-in goes under the lock the write
 // holds, so nothing reads it first (a file) or finds it again after a logout (the keyring). False when the keyring
@@ -216,8 +221,10 @@ export async function signIn({ kept, lockFile = null, afterWrite = () => {}, env
       const who = await userinfo(where.userinfo, polled.body.access_token, fetchImpl)
       // `login`: this sign-in's own mark, kept through its refreshes and new at each login, ordered by when it was made
       // (ghost's builder key is kept only for the login that registered it, and a newer login drops an older one's).
-      const kept_ = { ...record(polled.body, { issuer, clientId, who, how: "device", now }), login: loginMark(now) }
+      const kept_ = record(polled.body, { issuer, clientId, who, how: "device", now })
+      // The mark is made under the lock, so logins kept one after another get marks in that order.
       const keep = () => {
+        kept_.login = loginMark(now)
         kept.write(kept_)
         afterWrite()
       }
@@ -286,8 +293,8 @@ export async function signOut({ kept, lockFile = null, env = process.env, fetchI
       const where = await endpoints(saved.issuer || issuerOf(env), { fetchImpl })
       await form(where.revoke, { token: saved.refresh_token, token_type_hint: "refresh_token", client_id: saved.client_id || clientOf(env) }, { fetchImpl, timeoutMs: 5_000 }).catch(() => null)
     }
-    kept.remove()
-    return { was: true, name: saved.name }
+    const cleared = kept.remove() !== false
+    return { was: true, name: saved.name, cleared }
   }
   return lockFile ? withLock(lockFile, out, { waitMs: STALE_LOCK_MS + 10_000 }) : out()
 }

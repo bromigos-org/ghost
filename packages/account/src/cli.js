@@ -171,8 +171,16 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
   forget()
   const gone = await signOut({ kept: keptSignIn({ configFile, env }), lockFile: lockOf(configFile), env, fetchImpl })
   // Again once the sign-in is gone: a registration that came back while the revocation was on its way may have kept
-  // the account (it signs nothing anyway: ghost signs only while the kept sign-in names it).
-  forget()
+  // the account (it signs nothing anyway: ghost signs only while the kept sign-in names it). A keyring that would not
+  // let go of the sign-in: every registration here goes, so nothing signs for it.
+  if (gone.was && gone.cleared === false) {
+    error("ghost logout: your login keyring would not clear the sign-in; ghost signs nothing for your builders here until you sign in again")
+    try {
+      if (stateDir) forgetOwnerAccount(stateDir)
+    } catch (failure) {
+      error(`ghost logout: ${failure.message}`)
+    }
+  } else forget()
   log(gone.was ? `Signed out${gone.name ? ` of ${gone.name}` : ""}. ghost works the same, and keeps your sessions on this computer.` : "ghost was not signed in.")
   if ((env.BROMIGOS_TOKEN || "").trim()) error("BROMIGOS_TOKEN is still set here, and ghost uses it until you unset it.")
   return 0

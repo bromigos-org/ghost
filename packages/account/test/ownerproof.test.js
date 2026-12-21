@@ -368,6 +368,12 @@ esac
     assert.equal(await logoutCommand([], { configFile, stateDir: state, env, fetchImpl: store(200), ...quiet }), 0)
     assert.ok(fs.existsSync(vault), "the older keyring sign-in is still there")
     assert.equal(live(), null, "and it signs nothing: the newer login dropped its registration")
+    // Signed in to the keyring alone, then out, with the keyring still refusing to clear: nothing signs.
+    assert.equal(await loginCommand(["--store", "keyring"], { config, configFile, stateDir: state, env, fetchImpl: store(200), ...quiet }), 0)
+    assert.equal(live().sub, "acct-one")
+    assert.equal(await logoutCommand([], { configFile, stateDir: state, env, fetchImpl: store(200), ...quiet }), 0)
+    assert.ok(lines.some((line) => /keyring would not clear the sign-in/.test(line)))
+    assert.equal(live(), null, "the keyring kept the sign-in, and nothing signs")
   } finally {
     await service.close()
   }
