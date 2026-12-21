@@ -195,7 +195,7 @@ test("the Tickets view: now, waiting on whom (you first), not yet, each with its
 test("the view is for a folder of a company with an account; a personal folder or no account is off", () => {
   const config = { account: { store: "https://sessions.example.org" }, companyFolders: { "/work/acme": "acme" } }
   assert.deepEqual(placeOf({ config, folder: "/work/acme/app", env: {} }), { store: "https://sessions.example.org", company: "acme" })
-  assert.equal(placeOf({ config, folder: "/home/me/notes", env: {} }), null)
+  assert.equal(placeOf({ config, folder: "/srv/example/notes", env: {} }), null)
   assert.equal(placeOf({ config: { companyFolders: { "/work/acme": "acme" } }, folder: "/work/acme", env: {} }), null)
   assert.deepEqual(placeOf({ config: { account: { store: "https://s.example" } }, folder: "/x", env: { GHOST_COMPANY: "acme" } }), { store: "https://s.example", company: "acme" })
   assert.equal(placeOf({ config: { account: { store: "not a url" }, company: "acme" }, folder: "/x", env: {} }), null)
@@ -571,7 +571,7 @@ test("a sign-in being renewed when the folder has become personal keeps nothing"
 })
 
 test("ghost.json is the one ghost was started with, not whatever OpenCode's config folder links", () => {
-  assert.equal(userConfigFile({ GHOST_USER_CONFIG: "/home/me/.config/ghost-shift/ghost.json", XDG_CONFIG_HOME: "/elsewhere" }), "/home/me/.config/ghost-shift/ghost.json")
+  assert.equal(userConfigFile({ GHOST_USER_CONFIG: "/srv/example/.config/ghost-shift/ghost.json", XDG_CONFIG_HOME: "/elsewhere" }), "/srv/example/.config/ghost-shift/ghost.json")
   assert.equal(userConfigFile({ GHOST_USER_CONFIG: "relative.json", XDG_CONFIG_HOME: "/cfg" }), "/cfg/ghost-shift/ghost.json")
   assert.equal(userConfigFile({ XDG_CONFIG_HOME: "/cfg" }), "/cfg/ghost-shift/ghost.json")
 })
