@@ -13,6 +13,7 @@
 // never refreshed, as bromigOS does.
 
 import { spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -73,7 +74,7 @@ async function form(url, fields, { fetchImpl = fetch, timeoutMs = 20_000 } = {})
 
 // ------------------------------------------------------------------ where the sign-in is kept
 
-const hasSecretTool = (env) => (env.PATH || "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, "secret-tool")))
+export const hasSecretTool = (env) => (env.PATH || "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, "secret-tool")))
 export const signInFile = (configFile) => path.join(path.dirname(configFile), "sign-in.json")
 
 // { read(), write(record), remove(), where } for "keyring" or "file".
@@ -97,7 +98,8 @@ export function keptSignIn({ configFile, store = null, env = process.env }) {
         if (result.status !== 0) throw new SignInError("not_kept", `the login keyring did not take the sign-in (${(result.stderr || "").trim() || `secret-tool exit ${result.status}`}); try --store file`)
       },
       remove() {
-        spawnSync("secret-tool", ["clear", ...attrs], { encoding: "utf8", env, timeout: 15_000 })
+        const result = spawnSync("secret-tool", ["clear", ...attrs], { encoding: "utf8", env, timeout: 15_000 })
+        return result.status === 0
       },
     }
   }
@@ -121,7 +123,11 @@ export function keptSignIn({ configFile, store = null, env = process.env }) {
   }
 }
 
-// One refresh at a time across ghost processes: a lock file beside the sign-in, taken over after 30 s.
+// One refresh at a time across ghost processes: a lock file beside the sign-in, taken over after STALE_LOCK_MS, longer
+// than a refresh can take (discovery 15 s, the token call 20 s, the keyring's read 15 s and write 30 s). Signing in and
+// signing out take it too, so no refresh on its way writes an older sign-in back over theirs.
+const STALE_LOCK_MS = 120_000
+const REVOKED_WORDS = "the account service no longer takes this sign-in: run ghost login"
 async function withLock(lockFile, fn, { waitMs = 20_000 } = {}) {
   const until = Date.now() + waitMs
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 })
@@ -132,7 +138,7 @@ async function withLock(lockFile, fn, { waitMs = 20_000 } = {}) {
     } catch (error) {
       if (error.code !== "EEXIST") throw error
       try {
-        if (Date.now() - fs.statSync(lockFile).mtimeMs > 30_000) fs.rmSync(lockFile, { force: true })
+        if (Date.now() - fs.statSync(lockFile).mtimeMs > STALE_LOCK_MS) fs.rmSync(lockFile, { force: true })
       } catch {}
       if (Date.now() > until) throw new SignInError("busy", "another ghost is refreshing the sign-in")
       await new Promise((resolve) => setTimeout(resolve, 100))
@@ -171,7 +177,28 @@ async function userinfo(url, token, fetchImpl) {
 
 // The device flow. `show({ url, code, complete, expiresIn })` tells the person where to go; it never opens a
 // browser itself. Answers the kept record.
-export async function signIn({ kept, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
+// A login's mark: when it was made (milliseconds, zero-padded so marks sort as text) and a random part.
+// Never two alike, and never one older than the last made in this process (the same millisecond counts on).
+let lastMark = 0
+export const loginMark = (now = () => Date.now()) => {
+  lastMark = Math.max(Math.floor(now()), lastMark + 1)
+  return `${String(lastMark).padStart(15, "0")}-${crypto.randomBytes(9).toString("base64url")}`
+}
+
+// One sign-in, in one store: run as signIn's afterWrite, the other store's older sign-in goes under the lock the write
+// holds, so nothing reads it first (a file) or finds it again after a logout (the keyring). False when the keyring
+// would not clear (locked, or no secret service); what was kept for that older login signs nothing anyway, since a
+// newer login drops it.
+export const keepInOneStore = ({ kept, configFile, env = process.env }) => () => {
+  if (kept.where === "keyring") {
+    fs.rmSync(signInFile(configFile), { force: true })
+    return true
+  }
+  return hasSecretTool(env) ? keptSignIn({ configFile, store: "keyring", env }).remove() !== false : true
+}
+
+// `afterWrite`: run under the same lock right after the new sign-in is kept (login moves it between stores there).
+export async function signIn({ kept, lockFile = null, afterWrite = () => {}, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
   const issuer = issuerOf(env)
   const clientId = clientOf(env)
   const where = await endpoints(issuer, { fetchImpl })
@@ -192,8 +219,17 @@ export async function signIn({ kept, env = process.env, fetchImpl = fetch, show,
     const polled = await form(where.token, { grant_type: DEVICE_GRANT, device_code: flow.device_code, client_id: clientId }, { fetchImpl })
     if (polled.ok && polled.body?.access_token) {
       const who = await userinfo(where.userinfo, polled.body.access_token, fetchImpl)
+      // `login`: this sign-in's own mark, kept through its refreshes and new at each login, ordered by when it was made
+      // (ghost's builder key is kept only for the login that registered it, and a newer login drops an older one's).
       const kept_ = record(polled.body, { issuer, clientId, who, how: "device", now })
-      kept.write(kept_)
+      // The mark is made under the lock, so logins kept one after another get marks in that order.
+      const keep = () => {
+        kept_.login = loginMark(now)
+        kept.write(kept_)
+        afterWrite()
+      }
+      if (lockFile) await withLock(lockFile, keep, { waitMs: STALE_LOCK_MS + 10_000 })
+      else keep()
       return kept_
     }
     const error = polled.body?.error
@@ -215,6 +251,7 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
   if (pasted) return { token: pasted, from: "environment" }
   const saved = kept.read()
   if (!saved?.access_token) return { token: null, why: "signed_out" }
+  if (saved.revoked) return { token: null, why: "revoked", message: REVOKED_WORDS }
   if (saved.expires_at - REFRESH_EARLY_MS > now() || !saved.refresh_token) {
     return saved.expires_at > now() ? { token: saved.access_token, from: "kept", name: saved.name, sub: saved.sub } : { token: null, why: "expired" }
   }
@@ -222,6 +259,7 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
     // Another ghost may have refreshed it while this one waited.
     const again = kept.read()
     if (!again?.refresh_token) return { token: null, why: "signed_out" }
+    if (again.revoked) return { token: null, why: "revoked", message: REVOKED_WORDS }
     if (again.expires_at - REFRESH_EARLY_MS > now()) return { token: again.access_token, from: "kept", name: again.name, sub: again.sub }
     const where = await endpoints(again.issuer || issuerOf(env), { fetchImpl })
     let answer
@@ -236,19 +274,27 @@ export async function currentToken({ kept, lockFile, env = process.env, fetchImp
       kept.write(next)
       return { token: next.access_token, from: "kept", name: next.name, sub: next.sub }
     }
-    if (answer.body?.error === "invalid_grant") return { token: null, why: "revoked", message: "the account service no longer takes this sign-in: run ghost login" }
+    if (answer.body?.error === "invalid_grant") {
+      // Kept as revoked, so nothing here takes it as a sign-in any more (your ghost's builder signature included).
+      kept.write({ ...again, revoked: true })
+      return { token: null, why: "revoked", message: REVOKED_WORDS }
+    }
     return { token: again.expires_at > now() ? again.access_token : null, why: "unreachable", message: `the account service answered ${answer.status}` }
   })
 }
 
 // Sign out: tell the account service to forget the refresh token (not waited on for long), then forget it here.
-export async function signOut({ kept, env = process.env, fetchImpl = fetch }) {
-  const saved = kept.read()
-  if (!saved) return { was: false }
-  if (saved.refresh_token) {
-    const where = await endpoints(saved.issuer || issuerOf(env), { fetchImpl })
-    await form(where.revoke, { token: saved.refresh_token, token_type_hint: "refresh_token", client_id: saved.client_id || clientOf(env) }, { fetchImpl, timeoutMs: 5_000 }).catch(() => null)
+// With `lockFile` (the refresh's lock), signing out waits for a refresh on its way, so none writes the sign-in back after.
+export async function signOut({ kept, lockFile = null, env = process.env, fetchImpl = fetch }) {
+  const out = async () => {
+    const saved = kept.read()
+    if (!saved) return { was: false }
+    if (saved.refresh_token) {
+      const where = await endpoints(saved.issuer || issuerOf(env), { fetchImpl })
+      await form(where.revoke, { token: saved.refresh_token, token_type_hint: "refresh_token", client_id: saved.client_id || clientOf(env) }, { fetchImpl, timeoutMs: 5_000 }).catch(() => null)
+    }
+    const cleared = kept.remove() !== false
+    return { was: true, name: saved.name, cleared }
   }
-  kept.remove()
-  return { was: true, name: saved.name }
+  return lockFile ? withLock(lockFile, out, { waitMs: STALE_LOCK_MS + 10_000 }) : out()
 }

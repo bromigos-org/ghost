@@ -74,6 +74,13 @@ describe("an old single-gateway ghost.json", () => {
       // What ghost adds from your other tools (packages/context) came later and is the same for every sample.
       const { instructions, skills, ...rest } = JSON.parse(result.stdout)
       assert.deepEqual([instructions, skills.slice(0, 1)], [["CLAUDE.md"], [".github/skills"]])
+      // Where your ghost's builder signature reads its key (packages/account/src/ownerproof.js) came later too, the
+      // same for every sample but the paths.
+      for (const plugin of rest.plugins ?? []) {
+        if (!plugin.options?.ownerProof) continue
+        assert.deepEqual(Object.keys(plugin.options.ownerProof), ["stateDir", "configFile", "servers"])
+        delete plugin.options.ownerProof
+      }
       const normal = `${JSON.stringify(rest, null, 2)}\n`.replaceAll(gateway.url, "<LIVE>").replaceAll(home, "<HOME>").replaceAll(ROOT, "<HARNESS>")
       assert.equal(normal, fs.readFileSync(path.join(FIXTURES, `${sample.name}.json`), "utf8"))
     })

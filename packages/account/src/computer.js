@@ -23,7 +23,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { currentToken, issuerOf, keptSignIn, signIn } from "./signin.js"
+import { currentToken, issuerOf, keepInOneStore, keptSignIn, signIn } from "./signin.js"
 
 const trim = (url) => (url || "").trim().replace(/\/+$/, "")
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d+)?$/
@@ -260,7 +260,10 @@ export async function computerCommand(args, {
     if (!got.token && got.why === "unreachable") throw new Step(`${got.message}. Check this computer is online, then run this again`)
     if (!got.token) {
       const signed = await signIn({
-        kept, env, fetchImpl, sleep,
+        kept, lockFile, env, fetchImpl, sleep,
+        afterWrite: () => {
+          if (!keepInOneStore({ kept, configFile, env })()) log("  - your login keyring kept an older sign-in it would not clear; it signs nothing for your builders")
+        },
         show: ({ url, code, complete }) => {
           log(`Sign in to your Bromigos account in the browser and approve the code ${code}: ${complete || url}`)
           open(complete || url)

@@ -413,7 +413,7 @@ function baseSettings(user, extra) {
   const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)
   const { models, available, ...more } = extra
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ownerProof: { stateDir: path.join(stateHome, "ghost-shift"), configFile: userConfigPath(), servers: Object.keys(user.mcp?.servers ?? {}) }, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
   const config = {
     update: "disable",
     share: "disabled",
@@ -723,8 +723,8 @@ async function main(argv) {
     gateway()
     return dossierCommand(command, rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
-  if (command === "login") return loginCommand(rest, { configFile: userConfigPath() })
-  if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath() })
+  if (command === "login") return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
+  if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "context" || command === "skills") {
     const env = { cwd: process.cwd(), user: userConfig(), homes: contextHomes(), log: (line) => console.log(line), error: (line) => console.error(line) }

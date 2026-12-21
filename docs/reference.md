@@ -465,6 +465,20 @@ never `ghosts:answer` or `ghosts:share`: it does not answer your ghosts' questio
 company. `BROMIGOS_TOKEN` where ghost runs (a personal access token) stands in for the sign-in, used alone,
 as in bromigOS. `ghost logout` tells the account service to forget the sign-in and forgets it here.
 
+**Your ghost coordinates as you do.** `ghost login` also makes this computer a key (its private half stays here, in
+`$XDG_STATE_HOME/ghost-shift/ghost-owner/key.pem`, only you can read it) and registers the public half for your
+account in each company you own. From then on ghost's own code, never the model, signs each builder call your Lead
+makes to your companies' tools (the `bromigos` MCP server's `start_builder`, `steer_builder`, `stop_builder` and
+`queue_pr`, directly or through `act`). The signature covers exactly that call, its session and its message, and lives
+two minutes. The tools send it to your session store, which takes it as your own ask: your Lead starts, steers, stops
+and queues your builders with no step of yours, the way a coordinator you run yourself does. A signature the model
+writes is dropped from every call, and other jobs' calls go unsigned; only the account you signed in with signs, and
+`ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
+or run as you on this computer, can start builders in your name (the key is a file of yours, so "only the Lead" is what
+ghost's code does, not a wall against a program that runs as you); your store still allows each call
+once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,
+remove this computer's key in BRODEC's devices list; `ghost logout` stops this computer signing until you sign in again.
+
 While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
 soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
 the session's registration and its state (waiting, working, needs you, finished: the lanes `idle`,
