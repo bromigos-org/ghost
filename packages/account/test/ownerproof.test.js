@@ -318,3 +318,57 @@ test("a logout forgets only its own login's registration, never a newer one", ()
   forgetOwnerAccount(state, { onlyLogin: "login-newer" })
   assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "its own goes")
 })
+
+test("a newer login drops what an older one registered, never the other way round", () => {
+  const state = temp()
+  ownerKey(state)
+  const older = "000000000000001-aaaa"
+  const newer = "000000000000002-bbbb"
+  keepOwnerAccount(state, "acct", () => true, newer)
+  forgetOwnerAccount(state, { olderThan: older })
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, "ghost-owner", "account.json"), "utf8")).login, newer, "an older login, come back late, drops nothing newer")
+  forgetOwnerAccount(state, { olderThan: newer })
+  assert.ok(fs.existsSync(path.join(state, "ghost-owner", "account.json")), "the same login's stays at its own login")
+  forgetOwnerAccount(state, { olderThan: newer, orSame: true })
+  assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "its logout drops it")
+  keepOwnerAccount(state, "acct", () => true, older)
+  forgetOwnerAccount(state, { olderThan: newer })
+  assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "a newer login drops an older one's")
+})
+
+test("a keyring that won't clear leaves an older login that signs nothing", async () => {
+  const bin = temp()
+  const vault = path.join(temp(), "keyring.json")
+  fs.writeFileSync(path.join(bin, "secret-tool"), `#!/bin/sh
+case "$1" in
+  store) cat > ${JSON.stringify(vault)} ;;
+  lookup) [ -f ${JSON.stringify(vault)} ] && cat ${JSON.stringify(vault)} || exit 1 ;;
+  clear) exit 1 ;;
+esac
+`, { mode: 0o755 })
+  const service = await fakeAccountService({ accounts: {}, sub: "acct-one", name: "one" })
+  const state = temp()
+  const configFile = path.join(temp(), "ghost-shift", "ghost.json")
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+  const store = (keys) => async (url, options = {}) => {
+    if (!String(url).startsWith("https://sessions.example.org")) return fetch(url, options)
+    return new URL(url).pathname === "/v1/me" ? json(200, { tenants: [{ slug: "bromigos", role: "owner" }] }) : json(keys, keys === 200 ? { status: "registered" } : {})
+  }
+  const lines = []
+  const quiet = { log: (line) => lines.push(line), error: (line) => lines.push(line), sleep: () => Promise.resolve() }
+  const config = { account: { store: "https://sessions.example.org" } }
+  const env = { PATH: `${bin}:/usr/bin:/bin`, BROMIGOS_AUTH_URL: service.url }
+  const live = () => ownerSigner(state, { signedIn: () => keptSignIn({ configFile, env }).read() })
+  try {
+    assert.equal(await loginCommand(["--store", "keyring"], { config, configFile, stateDir: state, env, fetchImpl: store(200), ...quiet }), 0)
+    assert.equal(live().sub, "acct-one")
+    // A file login whose registration fails; the keyring won't clear its older sign-in.
+    assert.equal(await loginCommand(["--store", "file"], { config, configFile, stateDir: state, env, fetchImpl: store(503), ...quiet }), 0)
+    assert.ok(lines.some((line) => /keyring kept an older sign-in/.test(line)))
+    assert.equal(await logoutCommand([], { configFile, stateDir: state, env, fetchImpl: store(200), ...quiet }), 0)
+    assert.ok(fs.existsSync(vault), "the older keyring sign-in is still there")
+    assert.equal(live(), null, "and it signs nothing: the newer login dropped its registration")
+  } finally {
+    await service.close()
+  }
+})

@@ -23,7 +23,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { currentToken, issuerOf, keptSignIn, signIn } from "./signin.js"
+import { currentToken, issuerOf, keepInOneStore, keptSignIn, signIn } from "./signin.js"
 
 const trim = (url) => (url || "").trim().replace(/\/+$/, "")
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d+)?$/
@@ -261,6 +261,7 @@ export async function computerCommand(args, {
     if (!got.token) {
       const signed = await signIn({
         kept, lockFile, env, fetchImpl, sleep,
+        afterWrite: keepInOneStore({ kept, configFile, env }),
         show: ({ url, code, complete }) => {
           log(`Sign in to your Bromigos account in the browser and approve the code ${code}: ${complete || url}`)
           open(complete || url)

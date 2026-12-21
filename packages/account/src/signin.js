@@ -98,7 +98,8 @@ export function keptSignIn({ configFile, store = null, env = process.env }) {
         if (result.status !== 0) throw new SignInError("not_kept", `the login keyring did not take the sign-in (${(result.stderr || "").trim() || `secret-tool exit ${result.status}`}); try --store file`)
       },
       remove() {
-        spawnSync("secret-tool", ["clear", ...attrs], { encoding: "utf8", env, timeout: 15_000 })
+        const result = spawnSync("secret-tool", ["clear", ...attrs], { encoding: "utf8", env, timeout: 15_000 })
+        return result.status === 0
       },
     }
   }
@@ -176,6 +177,21 @@ async function userinfo(url, token, fetchImpl) {
 
 // The device flow. `show({ url, code, complete, expiresIn })` tells the person where to go; it never opens a
 // browser itself. Answers the kept record.
+// A login's mark: when it was made (milliseconds, zero-padded so marks sort as text) and a random part.
+export const loginMark = (now = () => Date.now()) => `${String(Math.floor(now())).padStart(15, "0")}-${crypto.randomBytes(9).toString("base64url")}`
+
+// One sign-in, in one store: run as signIn's afterWrite, the other store's older sign-in goes under the lock the write
+// holds, so nothing reads it first (a file) or finds it again after a logout (the keyring). False when the keyring
+// would not clear (locked, or no secret service); what was kept for that older login signs nothing anyway, since a
+// newer login drops it.
+export const keepInOneStore = ({ kept, configFile, env = process.env }) => () => {
+  if (kept.where === "keyring") {
+    fs.rmSync(signInFile(configFile), { force: true })
+    return true
+  }
+  return hasSecretTool(env) ? keptSignIn({ configFile, store: "keyring", env }).remove() !== false : true
+}
+
 // `afterWrite`: run under the same lock right after the new sign-in is kept (login moves it between stores there).
 export async function signIn({ kept, lockFile = null, afterWrite = () => {}, env = process.env, fetchImpl = fetch, show, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = () => Date.now() }) {
   const issuer = issuerOf(env)
@@ -198,9 +214,9 @@ export async function signIn({ kept, lockFile = null, afterWrite = () => {}, env
     const polled = await form(where.token, { grant_type: DEVICE_GRANT, device_code: flow.device_code, client_id: clientId }, { fetchImpl })
     if (polled.ok && polled.body?.access_token) {
       const who = await userinfo(where.userinfo, polled.body.access_token, fetchImpl)
-      // `login`: this sign-in's own mark, kept through its refreshes and new at each login (ghost's builder key is
-      // kept only for the login that registered it).
-      const kept_ = { ...record(polled.body, { issuer, clientId, who, how: "device", now }), login: crypto.randomBytes(12).toString("base64url") }
+      // `login`: this sign-in's own mark, kept through its refreshes and new at each login, ordered by when it was made
+      // (ghost's builder key is kept only for the login that registered it, and a newer login drops an older one's).
+      const kept_ = { ...record(polled.body, { issuer, clientId, who, how: "device", now }), login: loginMark(now) }
       const keep = () => {
         kept.write(kept_)
         afterWrite()

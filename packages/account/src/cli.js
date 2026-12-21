@@ -4,7 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { accountConfig, createAccountSync, lockHistory } from "./index.js"
-import { currentToken, hasSecretTool, keptSignIn, signIn, signInFile, signOut } from "./signin.js"
+import { currentToken, keepInOneStore, keptSignIn, signIn, signOut } from "./signin.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, registerOwnerKey } from "./ownerproof.js"
 import { computerName } from "./computer.js"
 
@@ -94,11 +94,8 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
     const got = await signIn({
       kept,
       lockFile: lockOf(configFile),
-      // One sign-in, in one store: the other store's older one goes, under the lock the write holds, so nothing reads
-      // it first (a file) or finds it again after a logout (the keyring).
       afterWrite: () => {
-        if (kept.where === "keyring") fs.rmSync(signInFile(configFile), { force: true })
-        else if (hasSecretTool(env)) keptSignIn({ configFile, store: "keyring", env }).remove()
+        if (!keepInOneStore({ kept, configFile, env })()) error("ghost login: your login keyring kept an older sign-in it would not clear; it signs nothing for your builders")
       },
       env,
       fetchImpl,
@@ -110,9 +107,14 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
       },
     })
     log(`Signed in as ${got.name || "your Bromigos account"}. ghost stays signed in on this computer until you run ghost logout (kept in ${kept.where === "keyring" ? "your login keyring" : "sign-in.json beside ghost.json, only you can read it"}).`)
-    // Signed in: whoever was registered before signs no more here, since ghost signs only for the login kept now (its
-    // mark is in account.json); this login signs once its own registration is kept. A login that didn't finish
-    // changes nothing.
+    // Signed in: whatever an older login registered here goes (a newer login's stays, if one finished first), so no
+    // older sign-in, wherever it is kept, signs again; this login signs once its own registration is kept. A login
+    // that didn't finish changes nothing.
+    try {
+      if (stateDir && got.login) forgetOwnerAccount(stateDir, { olderThan: got.login })
+    } catch (failure) {
+      error(`ghost login: ${failure.message}`)
+    }
     await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {
@@ -157,11 +159,11 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
   }
   // Signed out, ghost signs no builder call here: the key stays, registered, until you remove it in BRODEC. Nothing
   // about that key stops the sign-out itself.
-  // Only the login being signed out: a newer login's registration, kept while this logout waited, stays.
+  // The login being signed out and any older one: a newer login's registration, kept while this logout waited, stays.
   const login = keptSignIn({ configFile, env }).read()?.login ?? null
   const forget = () => {
     try {
-      if (stateDir) forgetOwnerAccount(stateDir, { onlyLogin: login })
+      if (stateDir) forgetOwnerAccount(stateDir, login ? { olderThan: login, orSame: true } : { onlyLogin: null })
     } catch (failure) {
       error(`ghost logout: ${failure.message}`)
     }
