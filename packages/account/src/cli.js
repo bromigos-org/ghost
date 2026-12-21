@@ -89,12 +89,6 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
   }
   if ((env.BROMIGOS_TOKEN || "").trim()) error("ghost login: BROMIGOS_TOKEN is set here, so ghost uses that token, not this sign-in, until you unset it.")
   const kept = keptSignIn({ configFile, store, env })
-  // Whoever signed in before stops signing here before anyone new is kept (ownerproof.js).
-  try {
-    if (stateDir) forgetOwnerAccount(stateDir)
-  } catch (failure) {
-    error(`ghost login: ${failure.message}`)
-  }
   try {
     const got = await signIn({
       kept,
@@ -109,6 +103,13 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
       },
     })
     log(`Signed in as ${got.name || "your Bromigos account"}. ghost stays signed in on this computer until you run ghost logout (kept in ${kept.where === "keyring" ? "your login keyring" : "sign-in.json beside ghost.json, only you can read it"}).`)
+    // Signed in: an account signed in before signs no more here (it no longer matches the sign-in kept here either),
+    // and the one just signed in signs once its key is registered. A login that didn't finish changes nothing.
+    try {
+      if (stateDir) forgetOwnerAccount(stateDir)
+    } catch (failure) {
+      error(`ghost login: ${failure.message}`)
+    }
     await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {

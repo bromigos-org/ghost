@@ -13,9 +13,10 @@ import { BUILDER_OPS, newAskKey, ownerSigner, signOwnerCall } from "../../../pac
 import { keptSignIn } from "../../../packages/account/src/signin.js"
 
 // The signer as the plugin reads it on each builder call: this computer's key and its account, only while the sign-in
-// kept beside ghost.json is live (not revoked) and names that same account.
+// kept beside ghost.json is live (not revoked) and names that same account. With BROMIGOS_TOKEN set, ghost uses that
+// token alone and can't tell whose it is, so it signs nothing.
 export const liveSigner = ({ stateDir, configFile, env = process.env }) => () =>
-  stateDir && configFile
+  stateDir && configFile && !(env.BROMIGOS_TOKEN || "").trim()
     ? ownerSigner(stateDir, {
         signedIn: () => {
           const kept = keptSignIn({ configFile, env }).read()

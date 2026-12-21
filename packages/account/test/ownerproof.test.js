@@ -200,3 +200,14 @@ test("a store address login can't read is said, and the sign-in still worked", a
     await service.close()
   }
 })
+
+test("a login that doesn't finish leaves the earlier account signing", async () => {
+  const state = temp()
+  ownerKey(state)
+  keepOwnerAccount(state, "acct-earlier")
+  const lines = []
+  const refuse = async () => new Response(JSON.stringify({ error: "invalid_client" }), { status: 400, headers: { "content-type": "application/json" } })
+  const code = await loginCommand([], { config: {}, configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: state, env: { BROMIGOS_AUTH_URL: "https://auth.invalid" }, fetchImpl: refuse, sleep: () => Promise.resolve(), log: (line) => lines.push(line), error: (line) => lines.push(line) })
+  assert.notEqual(code, 0)
+  assert.equal(ownerSigner(state).sub, "acct-earlier")
+})
