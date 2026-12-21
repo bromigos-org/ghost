@@ -375,7 +375,7 @@ function Company(props) {
           <Show when={state().state === "loading"}><text fg={c().ink3} wrapMode="none">Reading company…</text></Show>
           <Show when={unavailable()}>
             <text fg={c().amberText} wrapMode="none">company view unavailable</text>
-            <text fg={c().ink2} wrapMode="none">{fit(state().why, 36)}</text>
+            <text fg={c().ink2} wrapMode="word">{state().why}</text>
             <Show when={state().at}>{(at) => <text fg={c().amberText} wrapMode="none">{`As of ${clock(at())}`}</text>}</Show>
           </Show>
           <Show when={state().view}>

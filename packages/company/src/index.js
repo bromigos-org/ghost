@@ -189,7 +189,7 @@ export function createCompanyFeed({ folder, env = process.env, configFile = conf
       try {
         if (!got.token) {
           if (got.why === "expired") throw new CompanyError("renewing", "your sign-in is being renewed: ghost tries again in a minute")
-          throw new CompanyError("signed_out", got.why === "pasted" ? "ghost runs on BROMIGOS_TOKEN, which the sidebar doesn't read: ghost login shows your company here" : "not signed in: run ghost login")
+          throw new CompanyError("signed_out", got.why === "pasted" ? "ghost runs on BROMIGOS_TOKEN here: run ghost login to see your company" : "not signed in: run ghost login")
         }
         // A listener may have stopped looking while it was told the place is loading, or ghost.json may have
         // moved the folder to another store or company while the sign-in was read: check both once more, and
