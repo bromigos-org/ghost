@@ -1117,7 +1117,9 @@ async function runHost(all, { session = true } = {}) {
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
     // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
     // never shows a kept sign-in's company in its place.
-    ...((process.env.BROMIGOS_TOKEN || "").trim() ? { GHOST_ACCOUNT_PASTED: "1" } : {}) }
+    ...((process.env.BROMIGOS_TOKEN || "").trim() ? { GHOST_ACCOUNT_PASTED: "1" } : {}),
+    // Your ghost.json, by its own path: OpenCode's config folder is ghost's, and may link an older one.
+    GHOST_USER_CONFIG: userConfigPath() }
   const { key, keyFrom, ca } = session ? gatewayKey() : gateway()
   // What the plugin holds: your own overrides in the environment, then each server's key under its name.
   const keys = Object.fromEntries(Object.entries(process.env).filter(([name]) => isKeyName(name)))

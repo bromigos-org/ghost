@@ -19,6 +19,7 @@ import {
   readCompany,
   readToken,
   ticketsView,
+  userConfigFile,
   writerOf,
 } from "../src/index.js"
 import { tempDir } from "../../../test/temp.js"
@@ -567,4 +568,10 @@ test("a sign-in being renewed when the folder has become personal keeps nothing"
     await store.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("ghost.json is the one ghost was started with, not whatever OpenCode's config folder links", () => {
+  assert.equal(userConfigFile({ GHOST_USER_CONFIG: "/home/me/.config/ghost-shift/ghost.json", XDG_CONFIG_HOME: "/elsewhere" }), "/home/me/.config/ghost-shift/ghost.json")
+  assert.equal(userConfigFile({ GHOST_USER_CONFIG: "relative.json", XDG_CONFIG_HOME: "/cfg" }), "/cfg/ghost-shift/ghost.json")
+  assert.equal(userConfigFile({ XDG_CONFIG_HOME: "/cfg" }), "/cfg/ghost-shift/ghost.json")
 })

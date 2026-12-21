@@ -144,7 +144,10 @@ export async function readCompany({ store, token, company, fetchImpl = fetch, ti
 //   { state: "loading", company }                     the first read is on its way
 //   { state: "ok", company, view, tickets, at }       `at`: when the store answered
 //   { state: "unavailable", company, why, code, view?, tickets?, at? }   the last good answer, if any, stays
-export function createCompanyFeed({ folder, env = process.env, configFile = configFileOf(env), fetchImpl = fetch, every = REFRESH_MS, now = () => Date.now(), token = readToken } = {}) {
+// ghost.json: the path ghost was started with (GHOST_USER_CONFIG, set for OpenCode), else where it would be.
+export const userConfigFile = (env = process.env) => (path.isAbsolute(env.GHOST_USER_CONFIG ?? "") ? env.GHOST_USER_CONFIG : configFileOf(env))
+
+export function createCompanyFeed({ folder, env = process.env, configFile = userConfigFile(env), fetchImpl = fetch, every = REFRESH_MS, now = () => Date.now(), token = readToken } = {}) {
   const listeners = new Set()
   let current = { state: "loading" }
   let timer = null
