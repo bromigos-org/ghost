@@ -235,7 +235,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | Your instructions and skills from other tools | Read by default: AGENTS.md, CLAUDE.md, your own instructions file, and the Agent Skills of Claude Code, Codex, Copilot, Cursor and Gemini CLI. `ghost context` shows them; `context` turns parts off ([docs/context.md](docs/context.md)) |
 | MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
-| Your sessions in BRODEC (optional) | `account`. `{ "store": "https://sessions.example.org" }` says where your company's session store is; `ghost login` signs in to your Bromigos account and `ghost logout` forgets it ([docs/reference.md#your-sessions-in-brodec](docs/reference.md#your-sessions-in-brodec)) |
+| Your sessions in BRODEC (optional) | `account`. `{ "store": "https://sessions.example.org" }` says where your company's session store is; `ghost login` signs in to your Bromigos account and `ghost logout` forgets it; signed in, your Lead's builder calls are signed with this computer's key and count as your own asks ([docs/reference.md#your-sessions-in-brodec](docs/reference.md#your-sessions-in-brodec)) |
 
 The roles, the jobs and every option: [docs/reference.md](docs/reference.md).
 

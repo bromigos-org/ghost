@@ -48,6 +48,8 @@ import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
+import { ownerProofHook } from "./lib/ownerproof.js"
+import { ownerSigner } from "../../packages/account/src/ownerproof.js"
 
 export const id = "ghost-shift.harness"
 export const TOOL = "delegate"
@@ -75,6 +77,8 @@ export const TOOL = "delegate"
 //   jobs:      { "<job>": { shell } }: ghost.json's changes to a job's shell (packages/jobs policyOf), such as
 //              { "lead": { "shell": "full" } } for a Lead that runs long waits itself
 //   monitor:   { batchMs, timeoutMinutes, maxPerSession, maxWakesPerMinute }: the monitor tool (lib/monitor.js)
+//   ownerProof: { stateDir, server }: where this computer's key for your ghost's builder calls is (`ghost login` makes
+//              and registers it), and which MCP server is your companies' tools (default "bromigos"); lib/ownerproof.js
 //   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
 //              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
@@ -290,6 +294,15 @@ export async function setup(ctx) {
     const rulesOf = (job) => permissionRules(policyOf(job, options.jobs ?? {}), { delegateTool: TOOL, mcp: options.mcpReadOnly ?? {} })
     registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies })))
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
+  }
+
+  // Your Lead's builder calls, signed by ghost with this computer's key; a signature the model wrote is dropped from
+  // every job's call (lib/ownerproof.js; the owner's decision of 21 December 2026).
+  if (typeof ctx.tool?.hook === "function") {
+    const signer = options.ownerProof?.stateDir ? ownerSigner(options.ownerProof.stateDir) : null
+    registrations.push(
+      await ctx.tool.hook("execute.before", ownerProofHook({ signer, server: options.ownerProof?.server ?? "bromigos", isLead: (agent) => agent === agentId("lead") })),
+    )
   }
 
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))

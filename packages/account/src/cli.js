@@ -4,6 +4,8 @@
 import path from "node:path"
 import { accountConfig, createAccountSync, lockHistory } from "./index.js"
 import { currentToken, keptSignIn, signIn, signOut } from "./signin.js"
+import { forgetOwnerAccount, keepOwnerAccount, ownerKey, registerOwnerKey } from "./ownerproof.js"
+import { computerName } from "./computer.js"
 
 export const SYNC_USAGE = "usage: ghost sync [--json] [--history] [--quiet]"
 
@@ -77,7 +79,7 @@ export const LOGIN_USAGE = "usage: ghost login [--store keyring|file] | ghost lo
 const lockOf = (configFile) => path.join(path.dirname(configFile), "sign-in.lock")
 
 // `ghost login`: sign in to your Bromigos account with a code you approve on any device; kept until `ghost logout`.
-export async function loginCommand(args, { configFile, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
+export async function loginCommand(args, { config = {}, configFile, stateDir = null, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
   const at = args.indexOf("--store")
   const store = at >= 0 ? args[at + 1] : null
   const rest = args.filter((arg, i) => !(i === at || i === at + 1))
@@ -100,6 +102,7 @@ export async function loginCommand(args, { configFile, env = process.env, fetchI
       },
     })
     log(`Signed in as ${got.name || "your Bromigos account"}. ghost stays signed in on this computer until you run ghost logout (kept in ${kept.where === "keyring" ? "your login keyring" : "sign-in.json beside ghost.json, only you can read it"}).`)
+    await registerThisComputer({ config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {
     error(`ghost login: ${failure.message}`)
@@ -107,11 +110,37 @@ export async function loginCommand(args, { configFile, env = process.env, fetchI
   }
 }
 
-export async function logoutCommand(args, { configFile, env = process.env, fetchImpl = fetch, log = console.log, error = console.error }) {
+// Your own ghost coordinates as you do (ownerproof.js): this computer's key, registered for your account in each company
+// you own, so the store takes your Lead's builder calls as your asks. Nothing here stops a sign-in that worked.
+async function registerThisComputer({ config, configFile, stateDir, env, fetchImpl, log, error }) {
+  const account = stateDir ? accountConfig(config, { env, where: configFile }) : null
+  if (!account) return
+  try {
+    const kept = keptSignIn({ configFile, env })
+    const got = await currentToken({ kept, lockFile: lockOf(configFile), env, fetchImpl })
+    const sub = got.from === "kept" ? kept.read()?.sub : null
+    if (!got.token || !sub) return
+    const key = ownerKey(stateDir)
+    const done = await registerOwnerKey({ store: account.store, token: got.token, key, name: computerName(), fetchImpl })
+    const good = done.companies.filter((one) => ["registered", "kept"].includes(one.status)).map((one) => one.company)
+    if (good.length) {
+      keepOwnerAccount(stateDir, sub)
+      log(`Your ghost here may start your builders in ${good.join(", ")} (this computer's key ${key.fingerprint}; remove it in BRODEC's devices list to stop that).`)
+    }
+    const not = done.companies.filter((one) => !good.includes(one.company))
+    if (done.error || not.length) error(`ghost login: this computer's key for your builders: ${done.error ?? not.map((one) => `${one.company} ${one.status.replace("_", " ")}`).join(", ")}`)
+  } catch (failure) {
+    error(`ghost login: this computer's key for your builders was not registered: ${failure.message}`)
+  }
+}
+
+export async function logoutCommand(args, { configFile, stateDir = null, env = process.env, fetchImpl = fetch, log = console.log, error = console.error }) {
   if (args.length) {
     error(LOGIN_USAGE)
     return 2
   }
+  // Signed out, ghost signs no builder call here: the key stays, registered, until you remove it in BRODEC.
+  if (stateDir) forgetOwnerAccount(stateDir)
   const gone = await signOut({ kept: keptSignIn({ configFile, env }), env, fetchImpl })
   log(gone.was ? `Signed out${gone.name ? ` of ${gone.name}` : ""}. ghost works the same, and keeps your sessions on this computer.` : "ghost was not signed in.")
   if ((env.BROMIGOS_TOKEN || "").trim()) error("BROMIGOS_TOKEN is still set here, and ghost uses it until you unset it.")

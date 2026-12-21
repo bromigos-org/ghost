@@ -1,0 +1,74 @@
+import assert from "node:assert/strict"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import test from "node:test"
+import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
+
+const made = []
+const temp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-owner-"))
+  made.push(dir)
+  return dir
+}
+test.after(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true })
+})
+const open = (proof) => {
+  const [body, sig] = proof.split(".")
+  return { text: Buffer.from(body, "base64url"), sig: Buffer.from(sig, "base64url"), payload: JSON.parse(Buffer.from(body, "base64url").toString("utf8")) }
+}
+
+test("a builder call is signed over exactly the call, its session and its turn", () => {
+  const key = ownerKey(temp())
+  const args = { company: "bromigos", card: "BROMI-4526", kind: "engine", key: "ghost-key-0001", text: "words are not signed" }
+  const proof = signOwnerCall({ key, sub: "owner-sub", company: "bromigos", op: "start", args, session: "ses_1", turn: "msg_2", now: () => 1_800_000_000_000, jti: "j".repeat(24) })
+  const { text, sig, payload } = open(proof)
+  assert.deepEqual(payload, { v: 1, sub: "owner-sub", company: "bromigos", op: "start", key: "ghost-key-0001", machine: key.key, session: "ses_1", turn: "msg_2", iat: 1_800_000_000, exp: 1_800_000_120, jti: "j".repeat(24), card: "BROMI-4526", kind: "engine" })
+  const publicKey = crypto.createPublicKey(key.privateKey)
+  assert.ok(crypto.verify(null, Buffer.concat([Buffer.from(OWNER_DOMAIN), text]), publicKey, sig))
+  assert.ok(!crypto.verify(null, text, publicKey, sig), "the domain is part of what is signed")
+})
+
+test("a call ghost can't sign goes unsigned", () => {
+  const key = ownerKey(temp())
+  const good = { key, sub: "owner-sub", company: "bromigos", op: "stop", args: { key: "ghost-key-0001", builder: "bld_x" }, session: "ses_1", turn: "msg_1" }
+  assert.ok(signOwnerCall(good))
+  for (const bad of [{ company: "Bromigos" }, { company: undefined }, { sub: "" }, { session: "a b" }, { turn: undefined }, { args: { key: "short" } }, { args: { key: "ghost-key-0001", card: 7 } }, { args: { key: "ghost-key-0001", card: "é" } }, { key: null }])
+    assert.equal(signOwnerCall({ ...good, ...bad }), null, JSON.stringify(Object.keys(bad)))
+  assert.match(newAskKey(), /^ghost-[A-Za-z0-9_-]{20}$/)
+})
+
+test("the signer is this computer's key and the account login kept, and only both", () => {
+  const dir = temp()
+  assert.equal(ownerSigner(dir), null, "nothing yet")
+  const key = ownerKey(dir)
+  assert.equal(ownerSigner(dir), null, "a key, no account")
+  keepOwnerAccount(dir, "owner-sub")
+  assert.deepEqual({ ...ownerSigner(dir), key: ownerSigner(dir).key.key }, { sub: "owner-sub", key: key.key })
+  assert.equal(fs.statSync(path.join(dir, "ghost-owner", "account.json")).mode & 0o077, 0, "this user only")
+  forgetOwnerAccount(dir)
+  assert.equal(ownerSigner(dir), null, "signed out: nothing is signed")
+})
+
+test("login registers the key in each company you own and says what each answered", async () => {
+  const key = ownerKey(temp())
+  const seen = []
+  const fetchImpl = async (url, options = {}) => {
+    seen.push([options.method ?? "GET", new URL(url).pathname, options.body ? JSON.parse(options.body) : null, options.redirect])
+    const at = new URL(url).pathname
+    const json = (status, body) => ({ status, json: async () => body })
+    if (at === "/v1/me") return json(200, { tenants: [{ slug: "bromigos", role: "owner" }, { slug: "nolgia", role: "member" }, { slug: "other", role: "owner" }] })
+    if (at === "/v1/t/bromigos/own/ghost-owner-keys") return json(200, { status: "registered" })
+    return json(409, { error: { code: "taken" } })
+  }
+  const done = await registerOwnerKey({ store: "https://sessions.example.org", token: "t", key, name: "workstation", fetchImpl })
+  assert.deepEqual(done, { companies: [{ company: "bromigos", status: "registered" }, { company: "other", status: "taken" }] })
+  assert.deepEqual(seen.slice(1).map(([method, at, body]) => [method, at, body]), [
+    ["POST", "/v1/t/bromigos/own/ghost-owner-keys", { key: key.key, name: "workstation" }],
+    ["POST", "/v1/t/other/own/ghost-owner-keys", { key: key.key, name: "workstation" }],
+  ])
+  assert.ok(seen.every((call) => call[3] === "error"), "no redirect carries the token")
+  assert.deepEqual(await registerOwnerKey({ store: "https://x", token: "t", key, name: "w", fetchImpl: async () => ({ status: 503, json: async () => null }) }), { error: "the session store answered 503", companies: [] })
+})
