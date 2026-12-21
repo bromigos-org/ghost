@@ -24,6 +24,8 @@ import { companyView, ticketsView } from "./view.js"
 
 export * from "./view.js"
 export * from "./open.js"
+export * from "./work.js"
+export * from "./workfeed.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000
@@ -110,7 +112,7 @@ export class CompanyError extends Error {
   }
 }
 
-async function get({ store, token, route, fetchImpl, timeoutMs }) {
+export async function get({ store, token, route, fetchImpl = fetch, timeoutMs = TIMEOUT_MS }) {
   let answer
   try {
     answer = await fetchImpl(`${store}${route}`, { headers: { authorization: `Bearer ${token}`, accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) })
@@ -119,6 +121,7 @@ async function get({ store, token, route, fetchImpl, timeoutMs }) {
   }
   if (answer.status === 401) throw new CompanyError("signed_out", "the store did not take your sign-in: run ghost login")
   if (answer.status === 403) throw new CompanyError("refused", "your sign-in may not read this company: ghost login asks for lab:read")
+  if (answer.status === 404) throw new CompanyError("not_found", "the session store has no such thing")
   if (!answer.ok) throw new CompanyError("unreachable", `the session store answered ${answer.status}`)
   try {
     return await answer.json()

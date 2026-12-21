@@ -246,6 +246,13 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
   is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **Work I started.** Each builder and ticket this session started (a `start_builder` or `file_ticket` it called,
+  ghost's own `ticket` tool, a pull request its jobs opened with the GitHub CLI), first in the sidebar, with a
+  rail of its steps from filed to live: started, writing, PR, review, CI (checks done of all), the merge line
+  (its place), merged, pinned, live; `…` where it waits, `!` and the reason in one line where it is blocked. It
+  moves as the store says it changed (its change stream), and a notice in the chat says when one merges, goes
+  live or is blocked. Click one, or Enter on it under **Started here** in `/tickets`, to open its pull request
+  or its session. How it reads: [below](#following-the-work-you-started).
 - **Your company at a glance.** With your Bromigos account, the sidebar's **Company** block shows the
   session's company: its work from ticket to live (Queued, Working, Review, Merge line, Lab pin, Roll-out,
   Publish, Check, Live), each with its count, a bar and a mark (● healthy, ◇ slow, ! blocked, · nothing
@@ -491,6 +498,18 @@ turn on `transcripts` or `history` (below); the title only with `"shareTitles": 
 Code and Codex sessions ghost mirrors (their own hooks register those). The log on disk is the source, so
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
+
+### Following the work you started
+
+"Work I started" reads the session's own tool calls (the Lead's and every job it handed work to) for what it
+started, and asks the store where each stands, with the same sign-in: the session behind each ticket or pull
+request (`GET /v1/t/<company>/resolve`, then `/sessions/<id>`), the builders (`/v1/t/<company>/builders`), the
+checks on its pull request (`GET /v1/checks`) and its place in the merge line (`GET /v1/line`). It reads again
+when the company's change stream (`GET /v1/t/<company>/changes/stream`) says something it follows changed, and
+once a minute besides, while a session that started work is open (its notices come even with the sidebar
+folded). Nothing is sent. A store that keeps no checks or no
+merge line leaves those steps out; a store that can't be reached keeps the last word with its time, and
+another account sees nothing of it.
 
 ### Your company in the sidebar
 
