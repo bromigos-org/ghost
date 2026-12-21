@@ -23,6 +23,7 @@ import { companyResolver, PERSONAL } from "../../transfer/src/mirror.js"
 import { companyView, ticketsView } from "./view.js"
 
 export * from "./view.js"
+export * from "./open.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000

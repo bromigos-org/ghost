@@ -165,6 +165,11 @@ test("titles and words lose their ids: names on the screen, the tracker key kept
   assert.equal(plainWords("GS-40 needs you: a decision"), "needs you: a decision")
   assert.equal(plainWords("Revert 3f9c2ab1 in SES_0000000000000000000000000A"), "Revert in")
   assert.equal(plainWords("Add a decade of history"), "Add a decade of history")
+  assert.equal(plainWords("Waits for acme/app#1234567 to land"), "Waits for a pull request in app to land")
+  assert.equal(plainWords("Waits for A-12 to be done"), "Waits for another ticket to be done")
+  assert.equal(plainWords("Waits for ACME-1234567 to be done"), "Waits for another ticket to be done")
+  assert.equal(plainWords("Route GPT-6 and UTF-8 names"), "Route GPT-6 and UTF-8 names")
+  assert.equal(plainWords("GitHub cost us 62.4 hours in the week of 2026-12-14"), "GitHub cost us 62.4 hours in the week of 2026-12-14")
   const one = cardOf(COMMAND.now[0])
   assert.equal(one.title, "Wire the planner to the tracker")
   assert.equal(one.ref, "ACME-3031")
@@ -182,7 +187,7 @@ test("the Tickets view: now, waiting on whom (you first), not yet, each with its
   assert.deepEqual(groups.map((group) => [group.key, group.total]), [["now", 171], ["waiting", 382], ["not_yet", 21]])
   assert.deepEqual(groups[0].cards.map((one) => one.title), ["Wire the planner to the tracker", "Restart edited tickets"])
   assert.deepEqual(groups[1].movers.map((group) => [group.who, group.cards.length, group.total]), [["you", 1, 1], ["VECTOR", 1, 193], ["a builder", 1, 188]])
-  assert.equal(groups[2].cards[0].waitsFor, "Waits for ACME-540 to be done")
+  assert.equal(groups[2].cards[0].waitsFor, "Waits for another ticket to be done")
   // A mover the 50 listed cards don't reach still counts, with its true number.
   const doctor = { ...COMMAND, held_counts: [...COMMAND.held_counts, { company: "acme", section: "others", mover: "doctor", waits_for: "Keeps failing", count: 2 }] }
   const waiting = ticketsView(doctor, "acme").groups[1]
@@ -574,4 +579,37 @@ test("ghost.json is the one ghost was started with, not whatever OpenCode's conf
   assert.equal(userConfigFile({ GHOST_USER_CONFIG: "/srv/example/.config/ghost-shift/ghost.json", XDG_CONFIG_HOME: "/elsewhere" }), "/srv/example/.config/ghost-shift/ghost.json")
   assert.equal(userConfigFile({ GHOST_USER_CONFIG: "relative.json", XDG_CONFIG_HOME: "/cfg" }), "/cfg/ghost-shift/ghost.json")
   assert.equal(userConfigFile({ XDG_CONFIG_HOME: "/cfg" }), "/cfg/ghost-shift/ghost.json")
+})
+
+test("Enter opens a card's own page, else its session through the bromigos-shift: link; a failed opener says so", async () => {
+  const { EventEmitter } = await import("node:events")
+  const { addressOf, opener } = await import("../src/open.js")
+  assert.equal(addressOf({ url: "https://tracker.example/acme/ACME-9", route: "/c/acme/s/ses_x" }), "https://tracker.example/acme/ACME-9")
+  assert.equal(addressOf({ url: null, route: "/c/acme/s/ses_0000000000000000000000000a" }), "bromigos-shift:/c/acme/s/ses_0000000000000000000000000a")
+  assert.equal(addressOf({ url: "file:///etc/passwd" }), null)
+  const ran = []
+  const child = (outcome) => (program, args) => {
+    ran.push([program, ...args])
+    const it = Object.assign(new EventEmitter(), { unref() {} })
+    setImmediate(() => (outcome === "error" ? it.emit("error", new Error("ENOENT")) : it.emit("exit", outcome)))
+    return it
+  }
+  const linux = { env: { WAYLAND_DISPLAY: "w" }, platform: "linux" }
+  assert.deepEqual(await opener({ ...linux, run: child(0) })({ url: "https://tracker.example/x" }), { opened: true, address: "https://tracker.example/x" })
+  assert.deepEqual(ran, [["xdg-open", "https://tracker.example/x"]])
+  assert.equal((await opener({ ...linux, run: child(4) })({ url: "https://tracker.example/x" })).opened, false, "no handler: xdg-open exits 4")
+  assert.equal((await opener({ ...linux, run: child("error") })({ url: "https://tracker.example/x" })).opened, false, "no xdg-open at all")
+  assert.equal((await opener({ env: {}, platform: "linux", run: child(0) })({ url: "https://tracker.example/x" })).opened, false, "no screen")
+  assert.equal((await opener({ env: {}, platform: "darwin", run: child(0) })({ route: "/c/acme/s/ses_y" })).opened, true)
+  // Still running at the wait, then failing: taken as opened, and told late.
+  const slow = () => {
+    const it = Object.assign(new EventEmitter(), { unref() {} })
+    setTimeout(() => it.emit("exit", 3), 40)
+    return it
+  }
+  const told = []
+  const first = await opener({ ...linux, run: slow, waitMs: 10 })({ url: "https://tracker.example/x" }, { late: (address) => told.push(address) })
+  assert.equal(first.opened, true)
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.deepEqual(told, ["https://tracker.example/x"])
 })

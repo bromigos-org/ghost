@@ -252,6 +252,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   there); the biggest blocker in one line; and the writers' room, each model account's use of its week
   against how much of the week has passed (`│`). Click its title, or "Company panel: show or hide" in the
   command list (ctrl+p), to fold it; ghost keeps your choice. How it reads: [below](#your-company-in-the-sidebar).
+- **The open cards, by state.** `/tickets`, or "Tickets" in the command list (ctrl+p), opens the company's open
+  cards full screen (the store lists the first 50 of each kind; every count is the true one): **Now** (moving), **Waiting on** (by who moves it next: you, VECTOR, a builder, the shift
+  doctor) and **Not yet** (parked), each card with its state, who moves it next and the crew on it, and each
+  group's true count beside the cards listed. ↑↓ or j/k, Tab between groups, Enter opens the card's page (its
+  tracker item, else its session through the `bromigos-shift:` link; with no browser its address is copied),
+  `y` copies its address, Esc goes back. Cards read by name: another ticket a card waits for reads "another ticket".
 - **Who answers and who pays.** Under the prompt: the job's mark and name, and who pays for its model (ChatGPT
   plan, Copilot plan, Gemini API, own model); on a key billed by the token, the dollars the session has cost
   once there are any. ghost doesn't know how much of a plan you have used, so it names the plan and nothing

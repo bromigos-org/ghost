@@ -157,9 +157,16 @@ export function companyView({ stats, command, company = null, now = Date.now() }
 const TAIL_ID = /\s*\((?:[A-Z][A-Z0-9]{0,11}-[0-9]+|GS-[0-9]+|#[0-9]+)[^)]*\)\s*$/
 // Session numbers, session ids and hashes (7 to 64 hex characters with a digit in them, as a commit or a key).
 const ANY_ID = /\b(?:GS-[0-9]+|ses_[0-9a-z]{26}|(?=[0-9a-f]*[0-9])[0-9a-f]{7,64})\b/gi
+// Names, never ids: the store's sentences that name another ticket or a pull request ("Waits for ACME-540 to be
+// done", "Waits for acme/app#12 to land") read as what it is; the card's own key stays behind the copy action.
+// Only those sentences: a version or a standard in a title ("GPT-6", "UTF-8") is not a ticket.
+const WAITS_FOR_TICKET = /\bWaits for ([A-Z][A-Z0-9]{0,11}-[0-9]+) to be done\b/g
+const WAITS_FOR_PR = /\bWaits for [A-Za-z0-9][A-Za-z0-9-]{0,38}\/([A-Za-z0-9._-]{1,100})#[0-9]+ to land\b/g
 export function plainWords(text) {
   return String(text ?? "")
     .replace(TAIL_ID, "")
+    .replace(WAITS_FOR_TICKET, "Waits for another ticket to be done")
+    .replace(WAITS_FOR_PR, "Waits for a pull request in $1 to land")
     .replace(ANY_ID, "")
     .replace(/\s+/g, " ")
     .trim()
