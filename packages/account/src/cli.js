@@ -5,7 +5,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { accountConfig, createAccountSync, lockHistory } from "./index.js"
 import { currentToken, keepInOneStore, keptSignIn, signIn, signOut } from "./signin.js"
-import { forgetOwnerAccount, keepOwnerAccount, ownerKey, registerOwnerKey } from "./ownerproof.js"
+import { forgetOwnerAccount, keepOwnerAccount, markSignedOut, ownerKey, registerOwnerKey } from "./ownerproof.js"
 import { computerName } from "./computer.js"
 
 export const SYNC_USAGE = "usage: ghost sync [--json] [--history] [--quiet]"
@@ -171,6 +171,12 @@ export async function logoutCommand(args, { configFile, stateDir = null, env = p
     }
   }
   forget()
+  // From here, no login made before now signs again here, whatever comes back late (ownerproof.js).
+  try {
+    if (stateDir) markSignedOut(stateDir)
+  } catch (failure) {
+    error(`ghost logout: ${failure.message}`)
+  }
   const gone = await signOut({ kept: keptSignIn({ configFile, env }), lockFile: lockOf(configFile), env, fetchImpl })
   // Again once the sign-in is gone: a registration that came back while the revocation was on its way may have kept
   // the account (it signs nothing anyway: ghost signs only while the kept sign-in names it). A keyring that would not

@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { forgetOwnerAccount, keepOwnerAccount, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
+import { forgetOwnerAccount, keepOwnerAccount, markSignedOut, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
 import { loginCommand, logoutCommand } from "../src/cli.js"
 import { keptSignIn } from "../src/signin.js"
 import { fakeAccountService } from "./fakes.mjs"
@@ -390,4 +390,19 @@ test("a logout that can't read the sign-in leaves nothing signing", async () => 
   const code = await logoutCommand([], { configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: state, env: { PATH: `${bin}:/usr/bin:/bin` }, fetchImpl: () => assert.fail("no call"), log: (line) => lines.push(line), error: (line) => lines.push(line) })
   assert.equal(code, 0)
   assert.equal(fs.existsSync(path.join(state, "ghost-owner", "account.json")), false, "every registration went")
+})
+
+test("after a logout, no login made before it is kept or signs, even when its sign-in comes back", () => {
+  const state = temp()
+  ownerKey(state)
+  const before = "000000000000010-mark"
+  keepOwnerAccount(state, "acct", () => true, before)
+  const live = (kept) => ownerSigner(state, { signedIn: () => kept })
+  assert.equal(live({ sub: "acct", login: before }).sub, "acct")
+  markSignedOut(state, () => 20)
+  assert.equal(live({ sub: "acct", login: before }), null, "its sign-in came back (a keyring that answers again): nothing signs")
+  assert.equal(keepOwnerAccount(state, "acct", () => true, before), false, "a late registration of it keeps nothing")
+  const after = "000000000000030-mark"
+  assert.equal(keepOwnerAccount(state, "acct", () => true, after), true, "a login after the logout is kept")
+  assert.equal(live({ sub: "acct", login: after }).sub, "acct")
 })

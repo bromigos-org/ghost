@@ -77,11 +77,31 @@ function locked(stateDir, fn, { waitMs = 10_000, onTimeout = null } = {}) {
   }
 }
 
+// Logout leaves a line here (<state>/ghost-owner/signed-out: when, as a login mark's time part): no login made before it
+// is kept or signs again, whatever comes back late or whatever store still holds it.
+const signedOutFile = (stateDir) => path.join(ownerKeyDir(stateDir), "signed-out")
+const signedOutAt = (stateDir) => {
+  try {
+    return fs.readFileSync(signedOutFile(stateDir), "utf8").trim()
+  } catch {
+    return ""
+  }
+}
+const afterLogout = (stateDir, login) => Boolean(login) && login > signedOutAt(stateDir)
+
+export function markSignedOut(stateDir, now = () => Date.now()) {
+  return locked(stateDir, () => {
+    const file = signedOutFile(stateDir)
+    fs.writeFileSync(`${file}.tmp`, `${String(Math.floor(now())).padStart(15, "0")}\n`, { mode: 0o600 })
+    fs.renameSync(`${file}.tmp`, file)
+  })
+}
+
 // Keeps `sub` (and `login`, the mark of the login that registered the key) as the account this computer signs for,
-// only if `stillSignedIn()` says so under the lock: true if kept.
+// only if `stillSignedIn()` says so under the lock and the login came after the last logout: true if kept.
 export function keepOwnerAccount(stateDir, sub, stillSignedIn = () => true, login = null) {
   return locked(stateDir, () => {
-    if (!stillSignedIn()) return false
+    if (!stillSignedIn() || (login && !afterLogout(stateDir, login))) return false
     const file = path.join(ownerKeyDir(stateDir), "account.json")
     fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ sub, ...(login ? { login } : {}) })}\n`, { mode: 0o600 })
     fs.renameSync(`${file}.tmp`, file)
@@ -123,7 +143,7 @@ export function ownerSigner(stateDir, { signedIn = null } = {}) {
     if (!key || !SUB.test(sub ?? "")) return null
     if (!signedIn) return { key, sub }
     const now = signedIn()
-    return now?.sub === sub && Boolean(kept.login) && now.login === kept.login ? { key, sub } : null
+    return now?.sub === sub && Boolean(kept.login) && now.login === kept.login && afterLogout(stateDir, kept.login) ? { key, sub } : null
   } catch {
     return null
   }
