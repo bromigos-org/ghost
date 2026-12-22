@@ -6,7 +6,7 @@
 //   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, reason= (and to $GITHUB_OUTPUT)
 //   node scripts/release.mjs notes [--to REF]           the notes: merged pull requests' titles since the last tag, grouped
 //   node scripts/release.mjs bump VERSION               package.json's version set to VERSION
-//   node scripts/release.mjs tag-due                    tag=vX.Y.Z when main's head is a version merge not yet tagged
+//   node scripts/release.mjs tag-due [--sha SHA]        tag=vX.Y.Z when SHA (main's head) is a version merge not yet tagged
 //                                                       (existing=1: tagged, but its GitHub Release never came)
 //   node scripts/release.mjs status --due 0|1 --reason TEXT [--run-url URL] [--dry-run]
 //
@@ -125,10 +125,12 @@ export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
 /** Whether main's head is a version to tag: {tag, existing, reason}. existing: the tag is there, on this commit, but its
  *  GitHub Release never came (a start that failed after the tag), so the release is started again. */
 export function tagDecision({ subject, version, onMain, tagAt, head, released, newest }) {
-  // onMain: the commit is main's or one main has since moved past (a push run reads the commit pushed)
+  // onMain: the commit is main's or one main has since moved past (a push run reads the commit pushed).
+  // newest: the newest version tag anywhere, so an old push run never tags or retries a superseded version.
   const m = subject.match(VERSION_SUBJECT)
   const tag = `v${version}`
-  if (!onMain) return { tag: "", reason: "the commit checked out isn't on main: only main's version merges are tagged" }
+  if (!onMain) return { tag: "", reason: "the commit isn't on main: only main's version merges are tagged" }
+  if (newest && newest !== tag && !newer(version, newest.slice(1))) return { tag: "", reason: `${version} is superseded: ${newest} is newer` }
   // the subject is someone's words: it stays out of the (public) log
   if (!m || m[1] !== version) return { tag: "", reason: "this commit isn't a version merge (\"ghost X.Y.Z\" with package.json at X.Y.Z)" }
   if (tagAt && tagAt !== head) return { tag: "", reason: `${tag} exists on another commit (${tagAt.slice(0, 7)})` }
@@ -234,8 +236,10 @@ function main(argv) {
     const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red })
     emit({ due: d.due ? "1" : "0", version: d.version ?? "", reason: d.reason })
   } else if (cmd === "tag-due") {
-    const head = git("rev-parse", "HEAD")
-    const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version
+    // the commit a push run was for (--sha), else main's head; read from git, never checked out (a detached
+    // checkout prints its subject)
+    const head = git("rev-parse", `${arg(args, "--sha") || "origin/main"}^{commit}`)
+    const version = JSON.parse(git("show", `${head}:package.json`)).version
     const tag = `v${version}`
     let onMain = false
     try {
@@ -253,8 +257,10 @@ function main(argv) {
     // whether its GitHub Release exists: only a 404 says no; any other failure stops here, rather than release twice
     let released = false
     if (tagAt === head) released = releaseExists(tag)
-    const d = tagDecision({ subject: git("log", "-1", "--format=%s", "HEAD"), version, onMain, tagAt, head, released, newest: newestTag("HEAD") })
-    emit({ tag: d.tag, existing: d.existing ? "1" : "", reason: d.reason })
+    const tags = git("tag", "-l", "v*").split("\n").filter((t) => TAG.test(t))
+    const newest = tags.reduce((a, t) => (!a || newer(t.slice(1), a.slice(1)) ? t : a), null)
+    const d = tagDecision({ subject: git("log", "-1", "--format=%s", head), version, onMain, tagAt, head, released, newest })
+    emit({ tag: d.tag, sha: d.tag ? head : "", existing: d.existing ? "1" : "", reason: d.reason })
   } else if (cmd === "status") {
     const due = arg(args, "--due") === "1"
     const runUrl = arg(args, "--run-url")

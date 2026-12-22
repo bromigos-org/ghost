@@ -37,12 +37,12 @@ jobs:
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
     steps:
-      # a push: the commit pushed, even when main has moved on since; by hand: main's head, whatever ref the run
-      # names. Only a commit on main is tagged (tag-due checks it).
+      # main as a branch; tag-due reads the commit a push run was for (even when main has moved on since), or
+      # main's head by hand, from git. Only a commit on main is tagged (tag-due checks it).
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+          ref: main
           fetch-depth: 0
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -52,23 +52,25 @@ jobs:
         id: due
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release.mjs tag-due
+          SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: node scripts/release.mjs tag-due ${SHA:+--sha "$SHA"}
       - name: Tag, and start the release
         if: steps.due.outputs.tag != ''
         env:
           TAG: ${{ steps.due.outputs.tag }}
+          SHA: ${{ steps.due.outputs.sha }}
           EXISTING: ${{ steps.due.outputs.existing }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          if [ -n "$DRY_RUN" ]; then echo "would: ${EXISTING:+(tagged already) }tag $TAG on $(git rev-parse --short HEAD), then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if [ -n "$DRY_RUN" ]; then echo "would: ${EXISTING:+(tagged already) }tag $TAG on ${SHA%"${SHA#???????}"}, then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ -z "$EXISTING" ]; then
             git config user.name "ghost release"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "ghost ${TAG#v}" HEAD
+            git tag -a "$TAG" -m "ghost ${TAG#v}" "$SHA"
             git push -q origin "refs/tags/$TAG"
           fi
           gh workflow run release.yml -R "$REPO" --ref "$TAG"
           gh workflow run publish.yml -R "$REPO" --ref "$TAG"
-          echo "Tagged $TAG on $(git rev-parse --short HEAD); release.yml and publish.yml started" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Tagged $TAG on ${SHA%"${SHA#???????}"}; release.yml and publish.yml started" | tee -a "$GITHUB_STEP_SUMMARY"

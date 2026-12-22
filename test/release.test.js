@@ -140,7 +140,9 @@ describe("the tag", () => {
     assert.equal(tagDecision({ ...base, version: "0.1.25" }).tag, "", "the subject and package.json agree")
     assert.equal(tagDecision({ ...base, tagAt: "other" }).tag, "", "a tag on another commit stops it")
     assert.equal(tagDecision({ ...base, tagAt: "h", released: true }).tag, "")
-    assert.equal(tagDecision({ ...base, newest: "v0.1.24" }).tag, "")
+    assert.equal(tagDecision({ ...base, newest: "v0.1.25" }).tag, "", "an old push run never tags a superseded version")
+    assert.equal(tagDecision({ ...base, newest: "v0.1.25", tagAt: "h" }).tag, "", "nor retries one")
+    assert.equal(tagDecision({ ...base, newest: "v0.1.24", tagAt: "h" }).existing, true, "its own tag is no reason to stop")
   })
 
   it("starts the release again when the tag came and its release didn't", () => {
