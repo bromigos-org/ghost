@@ -310,6 +310,10 @@ export async function setup(ctx) {
           server: options.ownerProof?.server ?? "bromigos",
           servers: options.ownerProof?.servers ?? [],
           isLead: (agent) => agent === agentId("lead"),
+          agentOf: async (sessionID) => {
+            const info = await ctx.session.get({ sessionID })
+            return (info?.data ?? info)?.agent ?? null
+          },
         }),
       ),
     )

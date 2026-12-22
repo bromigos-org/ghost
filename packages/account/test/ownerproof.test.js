@@ -86,6 +86,11 @@ test("login registers the key in each company you own and says what each answere
   ])
   assert.ok(seen.every((call) => call[3] === "error"), "no redirect carries the token")
   assert.deepEqual(await registerOwnerKey({ store: "https://x", token: "t", key, name: "w", fetchImpl: async () => ({ status: 503, json: async () => null }) }), { error: "the session store answered 503", companies: [] })
+  const untrusted = async () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }) })
+  }
+  const said = await registerOwnerKey({ store: "https://x", token: "t", key, name: "w", fetchImpl: untrusted })
+  assert.match(said.error, /doesn't trust the session store's certificate \(UNABLE_TO_VERIFY_LEAF_SIGNATURE\).*ghost login again/)
 })
 
 test("login registers for the account just signed in, and a failed registration leaves no one signing", async () => {

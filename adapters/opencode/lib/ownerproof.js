@@ -42,11 +42,12 @@ const ambiguous = (name, server, servers) => servers.some((other) => other !== s
 //
 // Lead-only is what ghost's code does, not a wall: the key is a file of yours, and any job or program that runs as you
 // on this computer could read it and sign. You chose that trust (the store's docs/sessions.md, "From the owner's ghost").
-export function ownerProofHook({ signer, server = "bromigos", servers = [], isLead, now, onSigned = () => {} }) {
+// agentOf(sessionID): the session's agent, for a tool event that doesn't carry one (read from OpenCode).
+export function ownerProofHook({ signer, server = "bromigos", servers = [], isLead, agentOf = async () => null, now, onSigned = () => {} }) {
   const read = typeof signer === "function" ? signer : () => signer
   const direct = new Map(Object.entries(BUILDER_OPS).map(([tool, op]) => [mcpAction(server, tool), op]))
   const act = mcpAction(server, "act")
-  return (event) => {
+  return async (event) => {
     let op = direct.get(event.tool)
     let args = op ? event.input : null
     if (!op && event.tool === act && isObject(event.input) && typeof event.input.tool === "string" && Object.hasOwn(BUILDER_OPS, event.input.tool)) {
@@ -56,10 +57,11 @@ export function ownerProofHook({ signer, server = "bromigos", servers = [], isLe
     if (!op || !isObject(args)) return
     const clean = { ...args }
     delete clean.owner_proof
-    const me = !ambiguous(event.tool, server, servers) && isLead(event.agent) ? read() : null
+    const agent = event.agent ?? (await agentOf(event.sessionID).catch(() => null))
+    const me = !ambiguous(event.tool, server, servers) && isLead(agent) ? read() : null
     if (me) {
       if (clean.key === undefined || clean.key === null) clean.key = newAskKey()
-      const proof = signOwnerCall({ key: me.key, sub: me.sub, company: clean.company, op, args: clean, session: event.sessionID, turn: event.messageID, ...(now ? { now } : {}) })
+      const proof = signOwnerCall({ key: me.key, sub: me.sub, company: clean.company, op, args: clean, session: event.sessionID, turn: event.messageID ?? event.id ?? event.callID, ...(now ? { now } : {}) })
       if (proof) {
         clean.owner_proof = proof
         onSigned({ op, company: clean.company, session: event.sessionID })

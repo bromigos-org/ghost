@@ -186,8 +186,8 @@ async function call(url, { token, method = "GET", body, fetchImpl = fetch, timeo
       signal: AbortSignal.timeout(timeoutMs),
     })
     return { status: answer.status, body: await answer.json().catch(() => null) }
-  } catch {
-    return { status: 0, body: null }
+  } catch (error) {
+    return { status: 0, body: null, why: error?.cause?.code ?? error?.cause?.message ?? error?.message ?? "no answer" }
   }
 }
 
@@ -196,7 +196,15 @@ async function call(url, { token, method = "GET", body, fetchImpl = fetch, timeo
 // companies are yours.
 export async function registerOwnerKey({ store, token, key, name, fetchImpl = fetch }) {
   const me = await call(`${store}/v1/me`, { token, fetchImpl })
-  if (me.status !== 200) return { error: me.status ? `the session store answered ${me.status}` : "the session store did not answer", companies: [] }
+  if (me.status !== 200) {
+    const tls = /CERT|SELF_SIGNED|VERIFY|ISSUER/.test(me.why ?? "")
+    const why = me.status
+      ? `the session store answered ${me.status}`
+      : tls
+        ? `this computer doesn't trust the session store's certificate (${me.why}): put your lab's CA in ghost.json (ghost setup) or NODE_EXTRA_CA_CERTS, then run ghost login again`
+        : `the session store did not answer (${me.why})`
+    return { error: why, companies: [] }
+  }
   const owned = (Array.isArray(me.body?.tenants) ? me.body.tenants : []).filter((tenant) => tenant?.role === "owner" && COMPANY.test(tenant.slug ?? "")).map((tenant) => tenant.slug)
   const companies = []
   for (const company of owned) {
