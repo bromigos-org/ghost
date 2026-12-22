@@ -223,11 +223,15 @@ test("a model request's text body has held keys blanked, with its own length; an
 
 test("a key is blanked in a property's name, and however deep it is", async () => {
   const { blankKeys, BLANK } = await import("../src/index.js")
-  let deep = { [KEY]: KEY }
-  for (let n = 0; n < 100; n++) deep = { next: deep }
-  const out = JSON.stringify(blankKeys(deep, [KEY]))
+  const nest = (levels) => {
+    let deep = { [KEY]: KEY }
+    for (let n = 0; n < levels; n++) deep = { next: deep }
+    return deep
+  }
+  const out = JSON.stringify(blankKeys(nest(100), [KEY]))
   assert.ok(!out.includes(KEY))
-  assert.ok(out.includes(`{"${BLANK}":"${BLANK}"}`))
+  assert.ok(out.includes(`{"${BLANK}":"${BLANK}"}`), "the name and the value")
+  assert.ok(!JSON.stringify(blankKeys(nest(300), [KEY])).includes(KEY), "deeper than any result: the mark in its place")
 })
 
 test("a big shell output is read in chunks, and a key across two chunks is still found", async () => {
@@ -269,4 +273,15 @@ test("a key with a quote or a backslash is blanked inside a JSON body too, and a
   } finally {
     fs.rmSync(data, { recursive: true, force: true })
   }
+})
+
+test("a JSON body stays valid JSON: a key that looks like a number in it isn't replaced raw", async () => {
+  const { blankRequest, BLANK } = await import("../src/index.js")
+  const digits = "123456789012"
+  const body = JSON.stringify({ max_tokens: 123456789012, messages: [{ role: "user", content: `x ${digits} y` }] })
+  const event = { request: new Request("https://gateway.example/v1", { method: "POST", body, headers: { "content-type": "application/json" } }) }
+  await blankRequest(event, [digits])
+  const sent = JSON.parse(await event.request.text())
+  assert.equal(sent.max_tokens, 123456789012, "a number is a number, not a key in text")
+  assert.equal(sent.messages[0].content, `x ${BLANK} y`)
 })

@@ -214,29 +214,19 @@ export function blankKeys(value, given = heldValues()) {
   if (!given.length) return value
   const values = [...given].sort((a, b) => b.length - a.length)
   const text = (item) => values.reduce((out, key) => (out.includes(key) ? out.split(key).join(BLANK) : out), item)
-  const escapedText = (item) => blankKeys(item, inJson(values))
   const walk = (item, depth) => {
     if (typeof item === "string") return text(item)
     if (item === null || typeof item !== "object") return item
     const proto = Object.getPrototypeOf(item)
     if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) return item
-    // Deeper than any tool's result: blanked whole, as its JSON (a key's escaped form too).
-    if (depth > 64) {
-      try {
-        return JSON.parse(escapedText(JSON.stringify(item)))
-      } catch {
-        return item
-      }
-    }
+    // Deeper than any tool's result: never kept unread, the whole of it is the mark.
+    if (depth > 256) return BLANK
     if (Array.isArray(item)) return item.map((entry) => walk(entry, depth + 1))
     // A property's name too.
     return Object.fromEntries(Object.entries(item).map(([name, entry]) => [text(name), walk(entry, depth + 1)]))
   }
   return walk(value, 0)
 }
-
-// Each value as it is and as it appears inside a JSON string (a quote or a backslash in it escaped), longest first.
-const inJson = (values) => [...new Set(values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]))].sort((a, b) => b.length - a.length)
 
 // OpenCode's tool "execute.after" hook: the result (or the error) with every held key blanked.
 export function blankToolOutput(event) {
@@ -263,7 +253,15 @@ export async function blankRequest(event, given = heldValues()) {
   const type = (request.headers.get("content-type") ?? "").toLowerCase()
   if (type && !/^(application\/([a-z0-9.+-]*\+)?json|text\/)/.test(type)) return
   const text = await request.clone().text()
-  const blanked = blankKeys(text, inJson(given))      // a JSON body holds a key escaped
+  // JSON: blanked in its strings and names as parsed (escapes undone), written again; never a raw replace that could
+  // break a number or a quote. Any other text: as text.
+  let blanked
+  try {
+    blanked = JSON.stringify(blankKeys(JSON.parse(text), given))
+    if (blanked === JSON.stringify(JSON.parse(text))) blanked = text
+  } catch {
+    blanked = blankKeys(text, given)
+  }
   if (blanked === text) return
   const headers = new Headers(request.headers)
   headers.delete("content-length")         // the new body's own length is sent

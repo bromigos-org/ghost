@@ -68,6 +68,7 @@ async function wayIn(name, { binary, start, keyIn }) {
   const secrets = { gateway: secret("gateway"), desk: secret("desk"), tickets: secret("tickets"), account: secret("account") }
   fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify(secrets))
   toModel.length = 0
+  const lateLeak = []
   monitorSeen.blanked = false
   const gateway = await startFakeModel({ key: secrets.gateway, answer: script(dir, secrets), models: ["chatgpt-main"] })
   const desk = await startFakeModel({ key: secrets.desk, answer: script(dir, secrets), models: ["desk-model"] })
@@ -116,7 +117,6 @@ async function wayIn(name, { binary, start, keyIn }) {
     // The monitor's message did reach the model, blanked (so a key's absence below means something); then every
     // request so far is judged, the late ones too.
     if (keyIn === "file" && !(await until(() => monitorSeen.blanked, 30_000))) problems.push("the monitor's output never reached the model with the keys blanked")
-    for (const key of new Set(toModel)) leak.push(`${key} reached the model in a tool's output`)
     // Nothing ghost or OpenCode wrote holds a key either (the key files themselves aside).
     const walk = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : entry.isFile() ? [path.join(folder, entry.name)] : []))
     for (const file of walk(home)) {
@@ -138,7 +138,8 @@ async function wayIn(name, { binary, start, keyIn }) {
       }
       for (const [key, value] of Object.entries(secrets)) if (body.includes(value)) leak.push(`${key} in ${path.relative(home, file)}`)
     }
-    return { name, keyIn, ok: !problems.length && !leak.length, problems, leak }
+    // The model requests are judged in `finally`, after the models close (lateLeak): read when the result is used.
+    return { name, keyIn, problems, get leak() { return [...leak, ...lateLeak] }, get ok() { return !this.problems.length && !this.leak.length } }
   } finally {
     try {
       process.kill(-child.pid, "SIGTERM")
@@ -148,6 +149,8 @@ async function wayIn(name, { binary, start, keyIn }) {
       process.kill(-child.pid, "SIGKILL")
     } catch {}
     await Promise.all([gateway.close(), desk.close()])
+    // Every request the models got, the ones during teardown included, judged once nothing more can come.
+    for (const key of new Set(toModel)) lateLeak.push(`${key} reached the model in a tool's output`)
     fs.closeSync(log)
     fs.rmSync(runtime, { recursive: true, force: true })
     if (process.argv.includes("--keep")) console.log(`kept ${home}`)
