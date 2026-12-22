@@ -211,14 +211,14 @@ export function signInBinds(folder, { settings }) {
 const ownSwitches = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => /^(CLAUDE_CODE_|DISABLE_|ENABLE_TOOL_SEARCH$|MCP_TOOL_TIMEOUT$|MAX_MCP_OUTPUT_TOKENS$)/.test(name)))
 
 // The one way a Claude box is made, for a session and for the check: { command, args, env }.
-function claudeBoxRun({ bwrap, conf, program, way, binds, env, args, ghost, node }) {
+function claudeBoxRun({ bwrap, conf, program, way, binds, env, args, ghost, node, info = false }) {
   const own = [["--ro-bind", node, `${BOX.node}/node`], ["--ro-bind", path.join(ghost, "packages/box/src/inside.mjs"), IN_BOX.inside], ["--ro-bind", path.join(ghost, "packages/claude/src/bridge.mjs"), IN_BOX.bridge]]
   return {
     command: bwrap,
-    // bubblewrap says on descriptor 3 the pid of the box's own first process (its "child-pid"), so a stop can end the
-    // whole box, not only bubblewrap (packages/claude child.js).
-    infoFd: 3,
-    args: ["--info-fd", "3", ...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), PATH: `${BOX.node}:/usr/local/bin:/usr/bin:/bin`, HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
+    // A session's box (`info`): bubblewrap says on descriptor 3 the pid of the box's own first process (its
+    // "child-pid"), so a stop can end the whole box, not only bubblewrap (packages/claude child.js), which opens it.
+    ...(info ? { infoFd: 3 } : {}),
+    args: [...(info ? ["--info-fd", "3"] : []), ...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), PATH: `${BOX.node}:/usr/local/bin:/usr/bin:/bin`, HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
   }
 }
@@ -231,7 +231,7 @@ export function claudeBox({ bwrap = "bwrap", conf, program, folder, way, setting
     command: ({ args, env, dir }) => {
       const why = recheck()
       if (why) throw new Error(`the sandbox's sign-in folder changed: ${why}`)
-      return claudeBoxRun({ bwrap, conf, program, way, ghost, node, args, binds: [["--bind", dir, IN_BOX.child], ...signInBinds(folder, { settings }), ["--dir", BOX.home], ["--dir", IN_BOX.work]], env: { ...env, box: { HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}` } } })
+      return claudeBoxRun({ bwrap, conf, program, way, ghost, node, args, info: true, binds: [["--bind", dir, IN_BOX.child], ...signInBinds(folder, { settings }), ["--dir", BOX.home], ["--dir", IN_BOX.work]], env: { ...env, box: { HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}` } } })
     },
   }
 }
