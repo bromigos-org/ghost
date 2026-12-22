@@ -252,6 +252,13 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   back ("16 cards can retry"), an account's week resetting ("a writer is back"); two pools starting in the same
   beat say "parallel starts". Under it, what the clock doesn't release: the merge line, the pin, the publish.
   It reads the schedules board (`GET /v1/schedules/board`) once a minute while open.
+- **How the work moved.** `/stages`, or "Stage lines" in the command list, draws the last hour as a railway
+  time–distance graph: stages down (Ticket to Live), one column a minute across, one line per ticket (this
+  session's own first, then the cards moving now, up to eight), each in its ghost's colour. A flat stretch is
+  time spent waiting at a stage; a line going back up is a retry. Each stage's hold count is at the right (it
+  includes tickets not drawn). ↑↓ picks a line and says its path ("Review → Writing (retry) → Merge line, 12
+  min"), Enter opens it, `b` switches the lines from box glyphs (`━ ╲ ╱ ╳`, the default) to Braille's finer dots. It reads each
+  drawn ticket's events (`GET /v1/t/<company>/sessions/<id>/events`) once a minute while open.
 - **The fleet, live.** `/fleet`, or "Fleet" in the command list, shows every ghost and builder at work as a small
   ghost (ghost's own mark, in its job's colour) drifting along a track from ticket to live: writing, PR, review,
   CI, the merge line. Each stop shows how many wait there. A ghost glides on when its work moves, shows `…` while
