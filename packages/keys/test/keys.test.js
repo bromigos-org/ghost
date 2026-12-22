@@ -247,3 +247,26 @@ test("a big shell output is read in chunks, and a key across two chunks is still
     fs.rmSync(data, { recursive: true, force: true })
   }
 })
+
+test("a key with a quote or a backslash is blanked inside a JSON body too, and a multibyte key across a chunk", async () => {
+  const { blankRequest, blankShellFiles, BLANK } = await import("../src/index.js")
+  const odd = `${KEY}"q\\b`
+  const body = JSON.stringify({ messages: [{ role: "user", content: `<monitor>${odd}</monitor>` }] })
+  const event = { request: new Request("https://gateway.example/v1", { method: "POST", body, headers: { "content-type": "application/json" } }) }
+  await blankRequest(event, [odd])
+  const sent = await event.request.text()
+  assert.ok(!sent.includes(JSON.stringify(odd).slice(1, -1)) && sent.includes(BLANK), sent)
+  const wide = "κλειδί-" + KEY           // two bytes a letter for the first six
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "keys-wide-"))
+  const folder = path.join(data, "opencode", "shell", "abc")
+  fs.mkdirSync(folder, { recursive: true })
+  const out = path.join(folder, "sh_w.out")
+  const at = (1 << 20) - 8
+  fs.writeFileSync(out, Buffer.concat([Buffer.alloc(at, "a"), Buffer.from(wide), Buffer.alloc(64, "b")]))
+  try {
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY, wide], since: 0, seen: new Map() }), [out])
+    assert.equal(fs.readFileSync(out).indexOf(Buffer.from(wide)), -1)
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true })
+  }
+})

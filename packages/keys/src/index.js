@@ -214,15 +214,16 @@ export function blankKeys(value, given = heldValues()) {
   if (!given.length) return value
   const values = [...given].sort((a, b) => b.length - a.length)
   const text = (item) => values.reduce((out, key) => (out.includes(key) ? out.split(key).join(BLANK) : out), item)
+  const escapedText = (item) => blankKeys(item, inJson(values))
   const walk = (item, depth) => {
     if (typeof item === "string") return text(item)
     if (item === null || typeof item !== "object") return item
     const proto = Object.getPrototypeOf(item)
     if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) return item
-    // Deeper than any tool's result: blanked whole, as its JSON.
+    // Deeper than any tool's result: blanked whole, as its JSON (a key's escaped form too).
     if (depth > 64) {
       try {
-        return JSON.parse(text(JSON.stringify(item)))
+        return JSON.parse(escapedText(JSON.stringify(item)))
       } catch {
         return item
       }
@@ -233,6 +234,9 @@ export function blankKeys(value, given = heldValues()) {
   }
   return walk(value, 0)
 }
+
+// Each value as it is and as it appears inside a JSON string (a quote or a backslash in it escaped), longest first.
+const inJson = (values) => [...new Set(values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]))].sort((a, b) => b.length - a.length)
 
 // OpenCode's tool "execute.after" hook: the result (or the error) with every held key blanked.
 export function blankToolOutput(event) {
@@ -259,7 +263,7 @@ export async function blankRequest(event, given = heldValues()) {
   const type = (request.headers.get("content-type") ?? "").toLowerCase()
   if (type && !/^(application\/([a-z0-9.+-]*\+)?json|text\/)/.test(type)) return
   const text = await request.clone().text()
-  const blanked = blankKeys(text, given)
+  const blanked = blankKeys(text, inJson(given))      // a JSON body holds a key escaped
   if (blanked === text) return
   const headers = new Headers(request.headers)
   headers.delete("content-length")         // the new body's own length is sent
@@ -278,8 +282,8 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
   const changed = []
   if (!given.length) return changed
   const root = path.join(dataHome, "opencode", "shell")
-  const values = [...given].sort((a, b) => b.length - a.length).map((value) => Buffer.from(value))
-  const longest = values[0].length
+  const values = [...given].map((value) => Buffer.from(value)).sort((a, b) => b.length - a.length)
+  const longest = values[0].length        // in bytes: the overlap a key across two chunks needs
   const mark = (length) => Buffer.from(BLANK.padEnd(length, "#").slice(0, length))
   let projects = []
   try {

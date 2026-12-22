@@ -113,9 +113,10 @@ async function wayIn(name, { binary, start, keyIn }) {
         leak.push(...seen.found.map((entry) => `${where}: ${entry}`))
       }
     }
-    for (const key of new Set(toModel)) leak.push(`${key} reached the model in a tool's output`)
-    // The monitor's message did reach the model, blanked (so its absence above means something).
+    // The monitor's message did reach the model, blanked (so a key's absence below means something); then every
+    // request so far is judged, the late ones too.
     if (keyIn === "file" && !(await until(() => monitorSeen.blanked, 30_000))) problems.push("the monitor's output never reached the model with the keys blanked")
+    for (const key of new Set(toModel)) leak.push(`${key} reached the model in a tool's output`)
     // Nothing ghost or OpenCode wrote holds a key either (the key files themselves aside).
     const walk = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : entry.isFile() ? [path.join(folder, entry.name)] : []))
     for (const file of walk(home)) {
