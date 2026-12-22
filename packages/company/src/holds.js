@@ -16,7 +16,7 @@ export const GATES = [
   { key: "review", label: "Review", hint: "Work waiting for the reviewer" },
   { key: "line", label: "Merge line", hint: "Pull requests waiting to be tested together and merged" },
   { key: "lead", label: "The Lead", hint: "Cards the Lead is sorting out or deciding" },
-  { key: "builders", label: "Builders", hint: "Cards a builder (engine or lab work) or the coordinator takes" },
+  { key: "builders", label: "Builders", hint: "Work waiting for a builder" },
   { key: "engine", label: "The engine", hint: "Cards the engine's own checks hold (a plan, a size check, a scope) or parked with nobody to move them" },
   { key: "parts", label: "Other work", hint: "Cards waiting for other tickets or for their own parts" },
   { key: "doctor", label: "Shift doctor", hint: "Work that keeps failing, for the shift doctor to find the cause" },
@@ -71,7 +71,8 @@ export function gateOf(row) {
   }
 }
 
-// The board for one company: { gates: [gate], top, held, moving, readAt } (held and moving null when not known). A gate:
+// The board for one company: { gates: [gate], top, cause, held, moving, readAt } (held and moving null when not known;
+// `cause`: { key, words, at } when the board can name why the work waits, else null). A gate:
 // { key, label, hint, state: "hold" | "go" | "unknown", cards, why, reasons: [{ words, count }], frees, gauge }.
 // `gauge`: { used, of, unit, words } where the store gives a measure (calls left of the hour's, slots in use, runs of
 // a pool's size), else null; `pools` on the runners' gate, one gauge each. `unknown`: the store has no reading for it.
@@ -95,7 +96,10 @@ export function holdBoard({ command, stats, line, company, now }) {
   const reasonsOf = (key) => {
     const said = new Map()
     for (const row of rows.get(key)) {
-      const words = plainWords(row.waits_for).replace(/\s*\(\d[\d,]* of \d[\d,]* left\)/, "").replace(/,? and it is kept for .*$/, "")
+      let words = plainWords(row.waits_for).replace(/\s*\(\d[\d,]* of \d[\d,]* left\)/, "").replace(/,? and it is kept for .*$/, "")
+      // The role the store still names "the coordinator" is not one the people reading this see: in their words, the
+      // card waits for an answer to a ghost's question.
+      if (/\bthe coordinator\b/i.test(words)) words = "Waits for an answer to a ghost's question"
       if (words) said.set(words, (said.get(words) ?? 0) + (whole(row.count) ?? 0))
     }
     // What needs a person, by kind, from the Command Center's own list (its cards are not in the grouped counts).
@@ -194,10 +198,14 @@ export function holdBoard({ command, stats, line, company, now }) {
   if (needs !== null) you.cards = Math.max(you.cards, needs)
   if (you.cards && !you.why) you.why = "Waits for your answer"
 
-  // Free slots with a queue that doesn't start: the starts wait for GitHub's allowance, not for a ghost.
+  // Free slots with a queue that doesn't start: the starts wait for GitHub's allowance, not for a ghost. That is the
+  // board's cause, named first.
+  let cause = null
   if (slots.gauge && slots.gauge.used < slots.gauge.of && slots.cards && github.cards) {
-    slots.why = `${slots.gauge.of - slots.gauge.used} slots free: starts wait for GitHub's allowance`
+    const free = slots.gauge.of - slots.gauge.used
+    slots.why = `${free} slots free: starts wait for GitHub's allowance`
     slots.frees = github.frees
+    cause = { key: "github", words: `GitHub's hourly limit is holding starts: ${free} slots free, ${slots.cards} queued`, at: github.frees?.at ?? null }
   }
 
   // An answer with no cards in it (neither grouped counts nor card lists) says nothing of what they wait for: every
@@ -217,6 +225,7 @@ export function holdBoard({ command, stats, line, company, now }) {
   return {
     gates,
     top: holding[0] ?? null,
+    cause,
     // Open cards held, each once (a gauge's runs and pull requests are not cards).
     // Not known (null) when the answer had no cards in it.
     held: cardsKnown ? cardsHeld + Math.max(0, (needs ?? 0) - rows.get("you").reduce((n, row) => n + (whole(row.count) ?? 0), 0)) : null,
