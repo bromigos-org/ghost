@@ -218,6 +218,20 @@ test("VECTOR's record: its own sentences newest first, each ticket by its name, 
   for (const none of [null, {}, COMMAND, { mode: "off", record: [] }]) assert.equal(vectorView(none), null, "a store without it, or a company it was never on for, shows nothing")
 })
 
+test("VECTOR's record is a store's text: no terminal controls, no odd shape and no odd address gets through", () => {
+  const view = vectorView({ mode: "watch", company: "acme", record: [
+    { line: "\u001b[31mRed\u001b[0m and\u0007 \u202eback", title: { toString: null }, ref: 7, link: 9, at: {}, kind: [] },
+    { line: "A-1 ".repeat(1000), ref: "A-1", title: "x".repeat(100_000), link: "https://user:secret@tracker.example/1", at: "2026-12-22T20:00:00Z", kind: "saw" },
+    { line: "Fine.", link: "https://tracker.example/1\u0007" }, null, "x", { line: { toString: null } },
+  ] }, "acme")
+  assert.equal(view.lines.length, 3)
+  assert.doesNotMatch(JSON.stringify(view.lines.map((line) => [line.text, line.title, line.url])), /[\u0000-\u001f\u007f-\u009f\u202e]|\\u00/)
+  assert.ok(view.lines[1].text.length < 40_000)
+  assert.deepEqual(view.lines.map((line) => line.url), [null, null, "https://tracker.example/1"])
+  assert.deepEqual([view.lines[0].at, view.lines[0].kind, view.lines[0].title], [null, null, null])
+  assert.equal(vectorView({ mode: "watch", company: "other", record: [{ line: "Theirs." }] }, "acme"), null, "another company's record is not this one's")
+})
+
 test("the newest line ends where a sentence does, and never inside a ticket's name", () => {
   const line = "97 tickets are ready and not started. Nothing starts because all 24 slots are in use. Also 31 merged and not live, 6 stopped."
   assert.equal(wholeSentences(line, 104), "97 tickets are ready and not started. Nothing starts because all 24 slots are in use.")

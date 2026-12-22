@@ -158,7 +158,7 @@ export function writerOfPlan(plan, now) {
 }
 
 // VECTOR's record: what the lab's coordinating agent did for this company and why, newest first, in its own
-// sentences. { mode, lines: [{ at, text, title, url, kind, model }] }, or null for a store without one, or one
+// sentences. { mode, lines: [{ at, text, title, url, kind }] }, or null for a store without one, or one
 // where VECTOR has never been on. A ticket is named by its title, never its key.
 const VECTOR_MODES = {
   watch: "Watching: it writes down what it would ask, and asks nothing yet",
@@ -179,16 +179,30 @@ export function wholeSentences(text, most) {
   }
   return end ? text.slice(0, end) : text
 }
-export function vectorView(answer) {
-  if (!Array.isArray(answer?.record)) return null
+// A store's words as one plain line: no terminal controls, no marks that turn the direction of writing, no more than `most`.
+const plainLine = (value, most) => (typeof value === "string" ? plainWords(value.slice(0, most).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")) : "")
+const pageOf = (link) => {
+  const url = typeof link === "string" && link.length <= 2000 && URL.canParse(link) ? new URL(link) : null
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : null
+}
+export function vectorView(answer, company = null) {
+  if (!Array.isArray(answer?.record) || (company && typeof answer.company === "string" && answer.company !== company)) return null
   const lines = answer.record
-    .filter((row) => typeof row?.line === "string" && row.line.trim())
+    .slice(0, 200)
+    .filter((row) => row && typeof row === "object")
     .map((row) => {
-      const title = plainWords(row.title) || null
-      const ref = typeof row.ref === "string" && row.ref ? row.ref : null
-      const text = ref ? row.line.split(ref).join(title ? `“${title}”` : "a ticket") : row.line
-      return { at: row.at ?? null, text: plainWords(text), title, kind: row.kind ?? null, model: typeof row.model === "string" && row.model ? row.model : null, url: /^https:\/\//.test(row.link ?? "") ? row.link : null }
+      const title = plainLine(row.title, 200) || null
+      const ref = typeof row.ref === "string" && /^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$/.test(row.ref) ? row.ref : null
+      const line = plainLine(row.line, 600)
+      return {
+        at: typeof row.at === "string" && Number.isFinite(Date.parse(row.at)) ? row.at : null,
+        text: ref ? line.split(ref).join(title ? `“${title}”` : "a ticket") : line,
+        title,
+        kind: typeof row.kind === "string" ? row.kind : null,
+        url: pageOf(row.link),
+      }
     })
+    .filter((row) => row.text)
   if (!lines.length && !VECTOR_MODES[answer.mode]) return null
   return { mode: answer.off_by_an_owner ? "Switched off by an owner" : (VECTOR_MODES[answer.mode] ?? "Off"), lines }
 }
@@ -231,7 +245,7 @@ export function companyView({ stats, command, plans = null, vector = null, compa
     needsYou: Number.isInteger(command?.counts?.needs_you) ? command.counts.needs_you : null,
     // Every open card counted by who moves it and what it waits for (Next Turn reads the clock's waits from it).
     held,
-    vector: vectorView(vector),
+    vector: vectorView(vector, company),
   }
 }
 
