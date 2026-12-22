@@ -141,7 +141,8 @@ export function createGuard(options = {}) {
           break
         case "tool.started": {
           s.runUsedTool = true
-          const key = `${data.tool}\u0000${data.summary ?? ""}`
+          // The whole input when the event has it (a read's lines, an edit's text), else the summary.
+          const key = `${data.tool}\u0000${data.key ?? data.summary ?? ""}`
           s.calls.set(data.call, data.tool)
           s.callRun = s.lastCall === key ? s.callRun + 1 : 1
           s.lastCall = key

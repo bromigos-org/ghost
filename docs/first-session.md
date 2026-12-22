@@ -297,8 +297,8 @@ PASS  chatgpt: when the plan resets the session moves back to its first model â€
 `models` map.) Your own chains, which rung spends which plan, and `fallover: false` to turn it off are options of the
 plugin ([reference.md](reference.md)).
 
-**When a run goes in circles.** The loop guard watches the session's own events: the same tool call three
-times in a row, the same failure three times, or five runs with no tool and no message from you. By
+**When a run goes in circles.** The loop guard watches the session's own events: the same tool call with the
+same input three times in a row (reading three different parts of one file is not a loop), the same failure three times, or five runs with no tool and no message from you. By
 default it stops the run at the first such loop and pauses the session for you (`stop_first`). With
 `"guard": { "mode": "redirect" }` the first time it tells the model to change approach, the second time it
 moves the job to a stronger model in its chain, and the third time it pauses the session. It also checks the model's "the tests pass"

@@ -17,7 +17,8 @@ export const STUCK_KINDS = ["limit", "repeat_call", "no_progress", "no_answer"]
 
 export function measure(events, { limitHit = false, changedFiles = 0 } = {}) {
   const sorted = [...events].sort((a, b) => a.seq - b.seq)
-  const calls = sorted.filter((e) => e.type === "tool.started").map((e) => `${e.data.tool}\u0000${e.data.summary ?? ""}`)
+  // The guard's own comparison: the call's key (its whole input) where the event has one, else its summary.
+  const calls = sorted.filter((e) => e.type === "tool.started").map((e) => `${e.data.tool}\u0000${e.data.key ?? e.data.summary ?? ""}`)
   let loops = 0
   let streak = 1
   for (let i = 1; i < calls.length; i++) {

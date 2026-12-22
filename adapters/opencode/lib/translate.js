@@ -6,6 +6,7 @@
 // session.created/permissions/inbox.enqueued/execution.*/text.ended/tool.*). Reasoning events are never read,
 // so a model's thinking never reaches the stream.
 
+import crypto from "node:crypto"
 import { fromAgentId, traitsOf } from "../../../packages/jobs/src/index.js"
 import { redact, redactDeep, TEXT_LIMITS } from "../../../packages/session/src/index.js"
 import { describePermission } from "../../../packages/control/src/index.js"
@@ -56,6 +57,30 @@ function summarizeInput(tool, input = {}) {
   if (input.url) return String(input.url)
   if (input.job && input.goal) return `${input.job}: ${input.goal}`
   return JSON.stringify(input)
+}
+
+// What tells one call from another for the loop guard: the whole input, keys in order; for a shell, without its words
+// about itself (description, title). A read of lines 100-200 and one of 300-400 of the same file are two calls, though
+// their summary is the same path; the same shell command with another description is the same call; three tickets with
+// different titles are three calls. Kept as an HMAC under a key of
+// this process's own, so the record can't be used to check a guess at what the input held (a masked secret).
+const SAYS_ITSELF = new Set(["description", "title"])
+const KEYED = crypto.randomBytes(32)
+export function inputKey(input = {}, tool = null) {
+  const words = SHELL_TOOLS.has(tool)
+  const sorted = (value, top) =>
+    Array.isArray(value)
+      ? value.map((entry) => sorted(entry, false))
+      : value && typeof value === "object"
+        ? Object.fromEntries(Object.keys(value).filter((key) => !(top && words && SAYS_ITSELF.has(key))).sort().map((key) => [key, sorted(value[key], false)]))
+        : value
+  let text
+  try {
+    text = JSON.stringify(sorted(input ?? null, true))
+  } catch {
+    text = String(input)
+  }
+  return crypto.createHmac("sha256", KEYED).update(text ?? "").digest("hex").slice(0, 16)
 }
 
 function changedFiles(input = {}) {
@@ -188,7 +213,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       // A destructive call (packages/jobs tools.js: an edit, a shell command that is not a plain search) is
       // marked in the record, so every one is logged where the session's reader sees it.
       const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
-      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), ...(destructive ? { destructive: true } : {}) }, "agent")
+      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), key: inputKey(data.input, tool), ...(destructive ? { destructive: true } : {}) }, "agent")
     },
     // A shell command OpenCode keeps running: one the model started in the background, or one that moved there.
     "session.shell.started": async (data) => {

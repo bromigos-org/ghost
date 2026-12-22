@@ -13,6 +13,7 @@
 import { createGuard, guardMessage } from "../../../packages/guard/src/index.js"
 import { getJob, isLab, parseRung, pickId, resolve } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
+import { waitsInRun } from "./runwait.js"
 
 export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {} }) {
   const guard = createGuard(options)
@@ -58,13 +59,15 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
       await log.emit(session, "model.switched", { job: action.job, lane: action.lane ?? null, from: action.model, to, reason: "stuck", plan: null, provider: null, status: null, resets_at: null, skipped: [] }, { actor: "engine" })
       return say(session, `${guardMessage(action)} This session now runs on ${to}, a stronger model.`)
     }
-    await ctx().session.interrupt({ sessionID: session }).catch(() => {})
-    await log.emit(session, "state.changed", { state: "blocked", why: "loop" }, { actor: "ghost" })
     const name = action.job ? getJob(action.job)?.name ?? "The session" : "The session"
     const what = { repeat_call: `kept making the same ${action.tool} call`, repeat_failure: `kept hitting the same ${action.tool} failure`, no_progress: "stopped making progress" }[action.kind]
     // In stop_first nothing was tried first; in redirect the note says what was.
     const own = guard.settingsOf(session)
     const tried = own.redirects === 0 && !own.escalate ? "" : `, and changing approach${own.escalate ? " and a stronger model" : ""} did not help`
+    // `ghost run`: said on the terminal before OpenCode's own "Session interrupted", which names no reason.
+    if (waitsInRun()) process.stderr.write(`ghost: the loop guard stopped this run: ${name} ${what}${action.kind === "no_progress" ? "" : ` (${action.count} times in a row)`}${tried}.\n`)
+    await ctx().session.interrupt({ sessionID: session }).catch(() => {})
+    await log.emit(session, "state.changed", { state: "blocked", why: "loop" }, { actor: "ghost" })
     await log.emit(session, "note", { text: `${name} is paused: it ${what}${tried}. Look at the session and send it a new instruction to carry on.` }, { actor: "ghost" })
   }
 
