@@ -174,6 +174,9 @@ export function failureLine(cmd, error) {
   return `release: ${cmd} stopped: ${what} failed (${why})`
 }
 const ghJson = (p) => JSON.parse(gh("api", "-H", "Accept: application/vnd.github+json", p) || "null")
+// every page of a list, as one list: a version pull request on page two still holds the release
+export const flatPages = (text) => (JSON.parse(text || "[]") || []).flat()
+const ghPages = (p) => flatPages(gh("api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github+json", p))
 
 function newestTag(ref = "origin/main") {
   try {
@@ -246,7 +249,7 @@ function main(argv) {
     const merges = changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject))
     const pkgVersion = JSON.parse(git("show", "origin/main:package.json")).version
     // this repository's own branches only: a fork's pull request named like one holds nothing
-    const openPulls = ghJson(`repos/${REPO}/pulls?state=open&per_page=100`)
+    const openPulls = ghPages(`repos/${REPO}/pulls?state=open&per_page=100`)
       .filter((p) => p.head?.repo?.full_name === REPO && (VERSION_SUBJECT.test(p.title) || p.head.ref.startsWith("release-")))
     const red = merges.length ? redOnMain() : []
     const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red })

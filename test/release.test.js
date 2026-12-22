@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, failureLine, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
+import { bumpPatch, decide, failureLine, flatPages, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -204,5 +204,15 @@ describe("a failure", () => {
       stderr = error.stderr
     }
     assert.match(stderr, /^release: notes stopped: git failed \(exit \d+\)\n$/)
+  })
+})
+
+describe("open pull requests", () => {
+  it("are read from every page", () => {
+    const page = (n, from) => Array.from({ length: n }, (_, i) => ({ number: from + i, title: "t", head: { ref: "x" } }))
+    const pulls = flatPages(JSON.stringify([page(100, 1), [{ number: 160, title: "ghost 0.1.25", head: { ref: "release-0.1.25" } }]]))
+    assert.equal(pulls.length, 101)
+    assert.equal(decide({ now: new Date("2026-12-21T16:00:00Z"), event: "schedule", tag: "v0.1.24", pkgVersion: "0.1.24", merges: [{ subject: "x (#1)" }],
+      openPulls: pulls.filter((p) => /^ghost \d/.test(p.title)), red: [] }).due, false)
   })
 })
