@@ -15,7 +15,7 @@ import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCl
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
-import { readHolds } from "../../packages/company/src/index.js"
+import { readHolds, readThroughput, SPANS, throughputOf } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -1496,10 +1496,12 @@ function holdPage(reading, width, picked) {
   const github = gates[0]
   const release = (g) => g.frees ? g.frees.words + (g.frees.at == null ? "" : ` ${turnTime.format(g.frees.at)}`) : ""
   const selected = gates.find((g) => g.key === picked) ?? top ?? github
-  const headline = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${top.cards} ${top.key === "runners" ? "runs" : "cards"}` : "No known holds"
-  const extra = github.cards && top !== github ? `GitHub holds ${github.cards} starts` : ""
-  const until = github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""
-  line(partOf(fit(headline + (extra ? `   /   ${extra}` : "") + until, size), "ink"))
+  // The cause first when the board can name it (free slots, starts held by GitHub's hourly limit), else the biggest pile.
+  const pile = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${top.cards} ${top.key === "runners" ? "runs" : "cards"}` : "No known holds"
+  const headline = board.cause
+    ? `${board.cause.words}${board.cause.at ? `, back ${turnTime.format(board.cause.at)}` : ""}   /   ${pile}`
+    : pile + (github.cards && top !== github ? `   /   GitHub holds ${github.cards} starts${github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""}` : "")
+  line(partOf(fit(headline, size), "ink"))
   rule(`GATES  /  ${held ?? "?"} held  ·  ${moving ?? "?"} moving     ▪ 1+   ■ 10+   ◆ 100+`)
   for (const gate of gates) {
     const { key, state, cards, gauge, pools } = gate
@@ -1555,6 +1557,138 @@ function holdPage(reading, width, picked) {
   return finish("↑↓ pick gate  ·  PgUp/PgDn scroll  ·  Esc back")
 }
 
+const flowTones = { started: "accentText", merged: "info", live: "done", ready: "info" }
+const dailyKeys = ["started", "merged", "live"]
+
+// Daily counts as steps: each day a flat run across its own columns at its count, a vertical joint where the next day
+// starts; nothing between days is invented, and a day the store didn't measure is a gap. Two by four dots a cell in
+// Braille, box glyphs otherwise. `starts`: each day's first column, for the labels.
+function dailyPlot(days, keys, width, height, peak, blocks) {
+  const grid = Array.from({ length: height }, () => Array.from({ length: width }, () => partOf(" ")))
+  const dots = [[1, 2, 4, 64], [8, 16, 32, 128]]
+  const bottom = height * 4 - 1
+  const starts = days.map((_, i) => Math.floor((i * width) / days.length))
+  const mark = (x, y, key, glyph) => {
+    const cell = grid[y >> 2][x >> 1]
+    cell.bits = (cell.bits ?? 0) | dots[x % 2][y % 4]
+    cell.tone = flowTones[key]
+    cell.action = key
+    cell.text = blocks ? glyph : String.fromCharCode(0x2800 + cell.bits)
+  }
+  for (const key of keys) {
+    let before = null
+    days.forEach((day, i) => {
+      const n = day[key]
+      if (n == null) return (before = null)
+      const y = bottom - Math.round((bottom * n) / peak)
+      const from = starts[i] * 2
+      const to = (i + 1 < days.length ? starts[i + 1] : width) * 2
+      // The joint from the day before, at this day's first column.
+      if (before !== null && before !== y) for (let p = Math.min(y, before); p <= Math.max(y, before); p++) mark(from, p, key, "┃")
+      // In box glyphs a cell is two dot columns wide: the joint's cell keeps its joint.
+      const joint = before !== null && before !== y
+      for (let x = from; x < to; x++) if (!(blocks && joint && x >> 1 === from >> 1)) mark(x, y, key, ["▔", "━", "━", "▁"][y % 4])
+      before = y
+    })
+  }
+  return { grid, starts }
+}
+
+// Time labels under a chart: at each sample's own column when `at` gives them (the ticks' bars), else spread over the
+// width end to end (the days' lines), skipping a label that would overlap the one before.
+function flowAxis(samples, width, ticks, at = null) {
+  let axis = ""
+  samples.forEach((sample, i) => {
+    const last = i === samples.length - 1
+    const label = ticks ? turnTime.format(sample.at) : sample.at.slice(5, 10) + (sample.partial ? "*" : "")
+    const x = at
+      ? Math.max(0, Math.min(width - label.length, at[i] - 1))
+      : last ? width - label.length : Math.max(0, Math.round((i * (width - 1)) / Math.max(1, samples.length - 1)) - 2)
+    const fits = x + label.length <= width && (!i || !axis || x > axis.length)
+    if ((at ? fits : last || ((!i || x > axis.length + 1) && x + label.length < width - 6)) && (at || x >= axis.length)) axis = axis.padEnd(x) + label
+  })
+  return axis
+}
+
+function dailyChart(frame, view, height, hidden, blocks) {
+  const { size, line, rule } = frame
+  const { days, totals } = view
+  const keys = dailyKeys.filter((key) => !hidden.has(key))
+  const width = size - 27
+  const max = Math.max(1, ...days.flatMap((day) => keys.map((k) => day[k])))
+  const step = 10 ** Math.max(0, Math.floor(Math.log10(max)) - 1)
+  const peak = Math.ceil(max / step) * step
+  const { grid, starts } = dailyPlot(days, keys, width, height, peak, blocks)
+  // Per day: a ticket worked on several days counts on each, so the totals are day counts, not tickets.
+  rule(field("BY DAY  /  one step a day  ·  * today so far", width + 9) + "DAY COUNTS")
+  const legend = []
+  for (const key of dailyKeys) {
+    const tone = hidden.has(key) ? "ink3" : flowTones[key]
+    const name = `${key[0]} ${key[0].toUpperCase()}${key.slice(1)}`
+    const total = totals[key] === null ? "?" : totals[key].toLocaleString("en-US")
+    legend.push(partOf(field(name, 10) + (hidden.has(key) ? "off" : total.length > 7 ? "…" : total).padStart(7), tone, key))
+    const values = days.map((d) => d[key]), high = Math.max(1, ...values)
+    const spark = values.map((v) => v == null ? "?" : v === 0 ? "·" : "▁▂▃▄▅▆▇█"[Math.ceil(8 * v / high) - 1]).join("")
+    for (let i = 0; i < spark.length; i += 14) legend.push(partOf("  " + spark.slice(i, i + 14), tone, key))
+    if (days.length <= 14) legend.push(partOf(""))
+  }
+  grid.forEach((cells, y) => {
+    const label = y % 2 && y !== height - 1 ? "" : number(Math.round(peak * (1 - y / (height - 1))))
+    line(partOf(label.padStart(5) + " ┊"), ...cells, partOf(" │ "), legend[y] ?? partOf(""))
+  })
+  line(partOf("       " + flowAxis(days, width, false, starts.map((x) => x + 1)), "ink2"))
+}
+
+// Each engine tick: how many tickets were ready (a number over its column) and how many it started (a bar, on its own
+// scale, since a tick starts a few of the hundred ready). ✕ marks a tick that started nothing with work ready, or failed.
+function tickChart({ size, rule, line }, ticks, height, hidden) {
+  rule("ENGINE TICKS  /  started (bars) of ready (numbers)   ·   ✕ stalled   ·   ? not read")
+  const width = size - 9
+  const limit = Math.max(1, Math.floor(width / 5))
+  for (let i = 0; i < ticks.length; i += limit) {
+    const group = ticks.slice(i, i + limit)
+    const edge = (j) => Math.floor(j * width / group.length)
+    const at = group.map((_, j) => edge(j) + Math.max(0, Math.floor((edge(j + 1) - edge(j) - 3) / 2)))
+    const peak = Math.max(1, ...group.map((t) => t.started ?? 0))
+    const row = () => Array.from({ length: width }, () => partOf(" "))
+    const ready = row()
+    group.forEach((tick, j) => {
+      const text = tick.ready == null ? "?" : number(tick.ready)
+      ;[...text].forEach((ch, k) => { if (at[j] + k < width) ready[at[j] + k] = partOf(ch, "info") })
+    })
+    line(partOf("Ready  ┊", "info"), ...ready)
+    if (!hidden.has("started")) {
+      for (let y = height - 1; y >= 0; y--) {
+        const bars = row()
+        group.forEach((tick, j) => {
+          const n = tick.started
+          const amount = n == null ? 0 : Math.ceil((n * height * 8) / peak) - y * 8
+          const ch = n == null ? (y ? " " : "?") : !n && !y ? "·" : " ▁▂▃▄▅▆▇█"[Math.max(0, Math.min(8, amount))]
+          for (let k = 0; k < 2; k++) bars[at[j] + k] = partOf(ch, "accentText", "started")
+        })
+        line(partOf(y === height - 1 ? `${String(peak).padStart(6)} ┊` : y ? "       ┊" : "Started┊", "accentText"), ...bars)
+      }
+    }
+    const marks = row()
+    group.forEach((t, j) => { marks[at[j]] = partOf(t.stalled ? "✕" : "·", t.stalled ? "amberText" : "ink2") })
+    line(partOf("       ┊"), ...marks)
+    line(partOf("        " + flowAxis(group, width, true, at), "ink2"))
+  }
+}
+
+function flowPage(reading, width, height, span, hidden, blocks) {
+  const frame = instrumentFrame(width, "THROUGHPUT  /  FLEET", reading)
+  frame.line(...SPANS.map(({ key }, i) => partOf(key === span ? `[${i + 1}  ${key}]    ` : ` ${i + 1}  ${key}     `, key === span ? "accentText" : "ink2", key)))
+  const view = reading.data
+  if (view) {
+    frame.line(partOf(fit(view.words, frame.size), "ink"))
+    const h = Math.max(10, Math.min(24, height - 8))
+    if (view.days?.length) dailyChart(frame, view, h, hidden, blocks)
+    if (view.ticks?.length) tickChart(frame, view.ticks, Math.max(4, Math.min(10, h - 8)), hidden)
+  }
+  return frame.finish(span === "2h" ? "←→ window  ·  s started  ·  PgUp/PgDn scroll  ·  Esc back" : `←→ window  ·  s m l toggle lines  ·  b ${blocks ? "Braille" : "lines"}  ·  Esc back`)
+}
+
 function Instrument(props) {
   const dims = useTerminalDimensions()
   const c = () => ({ ...colours(props.context), ink: props.context.theme?.text?.base ?? colours(props.context).ink })
@@ -1597,6 +1731,30 @@ function HoldBoard(props) {
   }
   return <Instrument {...props} pick={pick} keys={{ up: () => move(-1), down: () => move(1) }}
     draw={(width) => holdPage(reading(), width, picked())} />
+}
+
+function Throughput(props) {
+  const reading = useInstrument(props, readThroughput, 300000)
+  const [span, choose] = createSignal("7d")
+  const [hidden, hide] = createSignal(new Set())
+  // Box-glyph lines by default (they read apart in every font); Braille's finer dots on `b`, as Stage Lines.
+  const [blocks, toggle] = createSignal(true)
+  function activate(key) {
+    if (SPANS.some((s) => s.key === key)) return choose(key)
+    const next = new Set(hidden())
+    if (!next.delete(key)) next.add(key)
+    hide(next)
+  }
+  const move = (by) => choose(SPANS[(SPANS.findIndex((s) => s.key === span()) + by + SPANS.length) % SPANS.length].key)
+  const keys = { left: () => move(-1), right: () => move(1), b: () => toggle(!blocks()) }
+  SPANS.forEach(({ key }, i) => { keys[i + 1] = () => choose(key) })
+  dailyKeys.forEach((key) => { keys[key[0]] = () => activate(key) })
+  const view = createMemo(() => {
+    const result = reading()
+    return { ...result, data: result.data && throughputOf({ stats: result.data, company: result.slug, span: span(), now: result.now }) }
+  })
+  return <Instrument {...props} keys={keys} activate={activate}
+    draw={(width, height) => flowPage(view(), width, height, span(), hidden(), blocks())} />
 }
 
 function registerTimeline(context, feedFor, useWork, Page, command, title) {
@@ -1815,6 +1973,7 @@ export default {
       registerTimeline(context, feedFor, useWork, NextTurn, "next", "Next turn"),
       registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
       registerTimeline(context, feedFor, useWork, HoldBoard, "holds", "Why it waits"),
+      registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
       startScreen(context, feedFor), exitNote(context),
     ]
     offs.push(

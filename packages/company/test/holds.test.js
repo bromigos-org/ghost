@@ -85,6 +85,16 @@ test("free slots and a queue that doesn't start: it says the starts wait for Git
   const slots = gate(holdBoard({ command: COMMAND, stats, line: LINE, company: "acme", now: NOW }), "slots")
   assert.equal(slots.why, "12 slots free: starts wait for GitHub's allowance")
   assert.equal(slots.frees.at, Date.parse("2026-12-21T21:51:00Z"))
+  const board = holdBoard({ command: COMMAND, stats, line: LINE, company: "acme", now: NOW })
+  assert.deepEqual(board.cause, { key: "github", words: "GitHub's hourly limit is holding starts: 12 slots free, 156 queued", at: Date.parse("2026-12-21T21:51:00Z") })
+})
+
+test("no role the reader doesn't see: the store's 'the coordinator' reads as a ghost's question waiting", () => {
+  const command = { held_counts: [row("others", "builder", "Waits for the coordinator to answer a ghost's question", 10), row("others", "builder", "Waits for the coordinator, who leads the builders", 2)] }
+  const builders = gate(holdBoard({ command, stats: STATS, line: LINE, company: "acme", now: NOW }), "builders")
+  assert.deepEqual(builders.reasons, [{ words: "Waits for an answer to a ghost's question", count: 12 }])
+  assert.equal(builders.hint, "Work waiting for a builder")
+  assert.equal(holdBoard({ command, stats: STATS, line: LINE, company: "acme", now: NOW }).cause, null, "no cause it can't name")
 })
 
 test("a pool running more than its listed size has no known size: no rail from it", () => {

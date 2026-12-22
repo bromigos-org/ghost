@@ -258,10 +258,17 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   (not read: never a zero), with how many open cards wait on it (a glyph per size: ▪ 1+, ■ 10+, ◆ 100+), a rail
   where the store has a gauge (calls left of the hour's, slots in use, each pool's runs of its size; a pool running
   more than its listed size says "size not known"), the cards' own
-  words for why, and what frees it ("back 20:51", "when a ghost finishes"). The top line names the gate holding
-  most. Free slots with a queue that doesn't start say the starts wait for GitHub's allowance. ↑↓ picks a gate and
+  words for why, and what frees it ("back 20:51", "when a ghost finishes"). The top line names the cause when the
+  board can tell it ("GitHub's hourly limit is holding starts: 12 slots free, 113 queued, back 23:20": free slots
+  with a queue that doesn't start), then the gate holding most. ↑↓ picks a gate and
   lists every reason under it. It reads the open cards, the statistics' fleet row and the merge line once a minute
   (`GET /v1/command`, `/v1/stats`, `/v1/line`).
+- **Is the fleet moving.** `/throughput`, or "Throughput" in the command list: work started, merged and live by day
+  (`2` 7 days, `3` 28 days), one step a day, with each line's day counts beside (a ticket worked on three days counts
+  on each of them, so these are day counts, not tickets); and (`1`)
+  the last two hours tick by tick: how many tickets were ready and how many the engine started, a tick that started
+  nothing with work ready, or failed, marked ✕. `s`, `m`, `l` hide or show a line; `b` switches the lines from box
+  glyphs (the default) to Braille. It reads the statistics every five minutes.
 - **How the work moved.** `/stages`, or "Stage lines" in the command list, draws the last hour as a railway
   time–distance graph: stages down (Ticket to Live), one column a minute across, one line per ticket (this
   session's own first, then the cards moving now, up to eight), each in its ghost's colour. A flat stretch is
