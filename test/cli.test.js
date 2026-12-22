@@ -425,6 +425,52 @@ describe("ghost tickets over HTTPS with the lab's own CA", () => {
   })
 })
 
+describe("ghost login registers this computer with a session store behind the lab's CA", () => {
+  // The owner's first try (21 Dec): `ghost login` made the key but never reached the store, because Node checks its own
+  // bundle and this command trusted no CA. Now it trusts the system's and the one ghost.json names, as other commands do.
+  const canTrust = typeof tls.setDefaultCACertificates === "function"
+  for (const via of ["ghost.json", "system"]) it(`registers the key in each company you own and keeps the account (the lab's CA from ${via})`, { skip: !canTrust ? "this Node cannot add a CA at run time" : via === "system" && process.platform !== "linux" ? "the system's CAs come from OpenSSL's store on Linux only" : false }, async () => {
+    const dir = tempDir("ghost-login-ca-")
+    const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lab-test-ca",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
+      "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem")], { encoding: "utf8", ...SYNC })
+    assert.equal(made.status, 0, made.stderr)
+    const posted = []
+    const store = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "ca.pem")) }, (request, response) => {
+      let body = ""
+      request.on("data", (chunk) => (body += chunk))
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "application/json" })
+        if (request.url === "/v1/me") return response.end(JSON.stringify({ schema: 1, sub: "acct-ana", tenants: [{ slug: "acme", role: "owner" }] }))
+        posted.push([request.method, request.url, JSON.parse(body || "{}")])
+        response.end(JSON.stringify({ schema: 1, status: "registered" }))
+      })
+    })
+    await new Promise((resolve) => store.listen(0, "127.0.0.1", resolve))
+    const { fakeAccountService } = await import("../packages/account/test/fakes.mjs")
+    const service = await fakeAccountService({ accounts: {}, sub: "acct-ana", name: "ana" })
+    try {
+      const { env, config } = clean()
+      delete env.NODE_EXTRA_CA_CERTS
+      fs.mkdirSync(config, { recursive: true })
+      const account = { store: `https://127.0.0.1:${store.address().port}` }
+      // "system": the lab's CA installed on this computer, as on the owner's (OpenSSL's store; here SSL_CERT_FILE), and none in ghost.json.
+      fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify(via === "system" ? { account } : { gateway: { ca: path.join(dir, "ca.pem") }, account }))
+      const system = via === "system" ? { SSL_CERT_FILE: path.join(dir, "ca.pem"), SSL_CERT_DIR: dir } : {}
+      const result = await run(["login", "--store", "file"], { ...env, BROMIGOS_AUTH_URL: service.url, ...system })
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /Your ghost here may start your builders in acme/, result.stdout + result.stderr)
+      assert.deepEqual(posted.map(([method, url]) => [method, url]), [["POST", "/v1/t/acme/own/ghost-owner-keys"]])
+      assert.match(posted[0][2].key, /^ed25519:/)
+      const kept = JSON.parse(fs.readFileSync(path.join(env.XDG_STATE_HOME, "ghost-shift", "ghost-owner", "account.json"), "utf8"))
+      assert.equal(kept.sub, "acct-ana")
+    } finally {
+      store.close()
+      await service.close()
+    }
+  })
+})
+
 describe("your own Claude Code (ghost.json \"claude\")", () => {
   const FAKE = path.join(ROOT, "packages", "claude", "test", "fake-claude.mjs")
   const home = (claude, more = {}) => {

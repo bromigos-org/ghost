@@ -128,3 +128,16 @@ test("in a running ghost, a logout or another login stops the signing whatever a
     fs.rmSync(state, { recursive: true, force: true })
   }
 })
+
+test("an event with no agent or message: the session's agent is asked, and the call id stands for the turn", async () => {
+  const asked = []
+  const live = ownerProofHook({ signer, isLead: (agent) => agent === "lead", agentOf: async (id) => (asked.push(id), "lead") })
+  const event = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "EXA-1", key: "start-1-0001" }, sessionID: "ses_x", id: "call_9" }
+  await live(event)
+  assert.deepEqual(asked, ["ses_x"])
+  assert.equal(payloadOf(event.input.owner_proof).turn, "call_9")
+  const other = ownerProofHook({ signer, isLead: (agent) => agent === "lead", agentOf: async () => "scout" })
+  const theirs = { tool: "bromigos_start_builder", input: { company: "bromigos", card: "EXA-1", key: "start-1-0001" }, sessionID: "ses_y", id: "call_1" }
+  await other(theirs)
+  assert.equal(theirs.input.owner_proof, undefined, "another job's session: unsigned")
+})

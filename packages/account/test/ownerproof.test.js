@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { forgetOwnerAccount, keepOwnerAccount, markSignedOut, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall } from "../src/ownerproof.js"
+import { forgetOwnerAccount, keepOwnerAccount, markSignedOut, newAskKey, OWNER_DOMAIN, ownerKey, ownerSigner, registerOwnerKey, signOwnerCall, unreached } from "../src/ownerproof.js"
 import { loginCommand, logoutCommand } from "../src/cli.js"
 import { keptSignIn } from "../src/signin.js"
 import { fakeAccountService } from "./fakes.mjs"
@@ -86,6 +86,14 @@ test("login registers the key in each company you own and says what each answere
   ])
   assert.ok(seen.every((call) => call[3] === "error"), "no redirect carries the token")
   assert.deepEqual(await registerOwnerKey({ store: "https://x", token: "t", key, name: "w", fetchImpl: async () => ({ status: 503, json: async () => null }) }), { error: "the session store answered 503", companies: [] })
+  const untrusted = async () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }) })
+  }
+  const said = await registerOwnerKey({ store: "https://x", token: "t", key, name: "w", fetchImpl: untrusted })
+  assert.match(said.error, /doesn't trust the session store's certificate \(UNABLE_TO_VERIFY_LEAF_SIGNATURE\).*ghost login again/)
+  assert.match(unreached("CERT_HAS_EXPIRED"), /certificate is wrong \(CERT_HAS_EXPIRED\)/)
+  assert.match(unreached("ERR_TLS_CERT_ALTNAME_INVALID"), /made for another name/)
+  assert.match(unreached("ECONNREFUSED"), /did not answer \(ECONNREFUSED\)/)
 })
 
 test("login registers for the account just signed in, and a failed registration leaves no one signing", async () => {

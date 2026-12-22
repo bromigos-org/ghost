@@ -60,6 +60,8 @@ import { readEvents } from "../packages/session/src/index.js"
 import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { programIdentity } from "../packages/claude/src/child.js"
 import { CACHE, HARNESS, installHost } from "./host.mjs"
+import { keepOwnerAccount, ownerKey } from "../packages/account/src/ownerproof.js"
+import { keptSignIn, loginMark } from "../packages/account/src/signin.js"
 
 // The fake gateway serves Ollama-style ids ("chatgpt-main:latest"), and the plugin's `models` map says
 // which plays each role, so every check below also proves the map reaches OpenCode's requests.
@@ -121,6 +123,15 @@ export async function runContract(channel = "pin", { keep = false, log = console
   const runtime = fs.mkdtempSync(path.join(os.tmpdir().length < 40 ? os.tmpdir() : "/tmp", "gs-rt-"))
   const eventsDir = path.join(home, ".local", "state", "ghost-shift", "sessions")
 
+  // Signed in, with this computer's key registered for that login, as `ghost login` leaves it (2e).
+  const ownerPublic = (() => {
+    const stateDir = path.join(home, ".local", "state", "ghost-shift")
+    const login = loginMark()
+    const key = ownerKey(stateDir)
+    keepOwnerAccount(stateDir, "contract-owner", () => true, login)
+    keptSignIn({ configFile: path.join(home, ".config", "ghost-shift", "ghost.json"), store: "file", env: {} }).write({ sub: "contract-owner", access_token: "contract", login })
+    return key.key
+  })()
   const model = await startFakeModel()
   const desk = { port: await freePort() }
   desk.server = await startFakeModel({ port: desk.port })
@@ -135,7 +146,11 @@ export async function runContract(channel = "pin", { keep = false, log = console
     // Two copies of one MCP server: "probe" as if from ghost.json (its read-only tools passed to the plugin),
     // "proj" as a project's own server ghost was told nothing about. Tools called directly, not in Code Mode.
     mcp: {
-      servers: Object.fromEntries(["probe", "proj"].map((name) => [name, { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs")], codemode: false }])),
+      servers: {
+        ...Object.fromEntries(["probe", "proj"].map((name) => [name, { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs")], codemode: false }])),
+        // Your companies' tools, as `bromigos ghost setup coordinator` names them: what ghost signs (2e).
+        bromigos: { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs"), "builders", ownerPublic], codemode: false },
+      },
     },
     policies: [
       { action: "provider.use", resource: "*", effect: "deny" },
@@ -178,6 +193,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
           fallover: { minRetryMs: 5000, probeMs: 1000, chains: SERVER_CHAINS },
           tickets: tickets.config,
           mcpReadOnly: { probe: ["search"] },
+          ownerProof: { stateDir: path.join(home, ".local", "state", "ghost-shift"), configFile: path.join(home, ".config", "ghost-shift", "ghost.json"), servers: ["probe", "proj", "bromigos"] },
           company: "contract",
           mirror: { intervalMs: 2000 },
           engines: ["claude-code"],
@@ -279,6 +295,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 2d. A read-only job and MCP tools (packages/jobs tools.js, lib/permissions.js).
     await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
+
+    // 2e. Your Lead's builder calls, signed by ghost in a real OpenCode (lib/ownerproof.js).
+    await ownerProofChecks({ check, api, messagesText })
 
     // 3. The layer's keep-going behaviour, from the event stream.
     const build = await api("POST", "/api/session", { agent: "build", title: "contract: keep going" })
@@ -654,6 +673,20 @@ async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
   const events = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
   const filed = events.find((event) => event.type === "ticket.filed")?.data
   check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
+}
+
+async function ownerProofChecks({ check, api, messagesText }) {
+  const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: owner proof" })
+  const id = lead.data?.id ?? lead.id
+  await api("POST", `/api/session/${id}/prompt`, { text: "OWNER-PROBE: start a builder on EXA-1, then stop one" })
+  const said = await until("the Lead's answer after its builder calls", async () => ((await messagesText(id)) ?? "").match(/OWNER-DONE (.*)/)?.[1], { timeout: 60_000 }).catch(() => null)
+  const parts = (said ?? "").split(" | ")
+  const signed = (part, op) => part?.includes(`PROOF=signed op=${op} key=same session=${id} turn=yes`)
+  check(
+    "the Lead's builder calls reach your companies' tools signed by ghost, directly and through act, never with the model's own",
+    signed(parts[0], "start") && signed(parts[1], "stop"),
+    said ?? "no answer from the Lead",
+  )
 }
 
 async function mcpChecks({ check, api, messagesText, eventsDir, scoutRules }) {

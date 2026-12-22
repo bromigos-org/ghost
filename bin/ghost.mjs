@@ -132,6 +132,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import readline from "node:readline/promises"
 import crypto from "node:crypto"
+import tls from "node:tls"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -234,6 +235,25 @@ function gateway() {
   return gatewayCache
 }
 const gatewayUrl = () => gateway().url
+// The CAs this computer trusts (a lab's own CA, installed system-wide, included), in this process. Node reads only its
+// own bundle by default, which is why `ghost login` couldn't reach a lab's session store that curl reaches.
+function trustSystemCas() {
+  try {
+    if (typeof tls.setDefaultCACertificates === "function" && typeof tls.getCACertificates === "function") {
+      const system = tls.getCACertificates("system")
+      if (system.length) tls.setDefaultCACertificates([...new Set([...tls.getCACertificates("default"), ...system])])
+    }
+  } catch {}
+}
+// The private CAs ghost.json names (the gateway's and each named server's), in this process; never fails a command.
+function trustConfiguredCas() {
+  try {
+    gateway()
+    namedServers()
+  } catch (error) {
+    console.error(`ghost: ${error.message}`)
+  }
+}
 let gatewayKeyCache = null
 const gatewayKey = () => (gatewayKeyCache ??= resolveGateway({ config: userConfig(), configFile: userConfigPath() }))
 
@@ -723,7 +743,12 @@ async function main(argv) {
     gateway()
     return dossierCommand(command, rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
-  if (command === "login") return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
+  if (command === "login") {
+    // Signing in trusts what the system trusts. Only then, for registering this computer with your session store (a lab's,
+    // often under its own CA), the private CAs ghost.json names too, as every other command that reaches the store does.
+    trustSystemCas()
+    return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift"), beforeRegister: trustConfiguredCas })
+  }
   if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "context" || command === "skills") {

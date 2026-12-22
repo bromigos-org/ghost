@@ -24,6 +24,8 @@
 //   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
 //           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
 //           takes FANOUT_MS to answer "FANOUT-<JOB>", so the rig can see whether they overlap in time.
+//   Lead:   "OWNER-PROBE" -> `bromigos_start_builder` (with a made-up owner_proof) and `bromigos_act` (stop_builder),
+//           then "OWNER-DONE <what each answered>": whether ghost signed them.
 //   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
@@ -89,6 +91,12 @@ export function script(body) {
 
   if (system.includes("You are the Lead")) {
     if (all.includes("FALLOVER-PROBE")) return { text: "FALLOVER-DONE" }
+    if (all.includes("OWNER-PROBE")) {
+      const done = convo.filter((m) => m.role === "tool").length
+      if (done === 0) return { tool: { name: "bromigos_start_builder", args: { company: "contract", card: "EXA-1", kind: "engine", owner_proof: "made.up" } } }
+      if (done === 1) return { tool: { name: "bromigos_act", args: { tool: "stop_builder", arguments: { company: "contract", builder: "bld_x" } } } }
+      return { text: `OWNER-DONE ${convo.filter((m) => m.role === "tool").map(text).join(" | ")}` }
+    }
     if (all.includes("TICKET-PROBE")) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
       if (last?.role === "tool") return { text: "TICKET-FAILED" }
