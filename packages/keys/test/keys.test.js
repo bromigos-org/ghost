@@ -285,3 +285,11 @@ test("a JSON body stays valid JSON: a key that looks like a number in it isn't r
   assert.equal(sent.max_tokens, 123456789012, "a number is a number, not a key in text")
   assert.equal(sent.messages[0].content, `x ${BLANK} y`)
 })
+
+test("a key in a duplicated JSON property is blanked, and other numbers are left exactly as they were", async () => {
+  const { blankRequest, BLANK } = await import("../src/index.js")
+  const body = `{"s":"${KEY}","s":"ok","n":9007199254740993}`
+  const event = { request: new Request("https://gateway.example/v1", { method: "POST", body, headers: { "content-type": "application/json" } }) }
+  await blankRequest(event, [KEY])
+  assert.equal(await event.request.text(), `{"s":"${BLANK}","s":"ok","n":9007199254740993}`)
+})

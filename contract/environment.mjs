@@ -31,8 +31,8 @@ const text = (message) => (typeof message?.content === "string" ? message.conten
 // the database is held to holding none.
 const toModel = []
 const monitorSeen = { blanked: false }
-const script = (dir, secrets = {}) => (body) => {
-  const sent = JSON.stringify(body.messages ?? [])
+const script = (dir, secrets = {}) => (body, raw = JSON.stringify(body)) => {
+  const sent = raw            // the whole request as it came, not only its parsed messages
   for (const [name, value] of Object.entries(secrets)) if (sent.includes(value)) toModel.push(name)
   for (const message of body.messages ?? []) {
     const said = typeof message?.content === "string" ? message.content : JSON.stringify(message?.content ?? "")

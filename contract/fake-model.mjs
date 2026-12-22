@@ -261,8 +261,9 @@ export function startFakeModel({ port = 0, key = null, answer: scripted = script
         res.writeHead(limited.status, { "content-type": "application/json", ...limited.headers })
         return res.end(JSON.stringify(limited.body))
       }
-      const answer = scripted(body)
-      const record = { model: body.model, body, answer, at: Date.now() }
+      // `raw`: the request as it came, for a check that must see all of it (a key in a duplicated JSON property)
+      const answer = scripted(body, raw)
+      const record = { model: body.model, body, raw, answer, at: Date.now() }
       requests.push(record)
       const reply = () => {
         record.done = Date.now()
