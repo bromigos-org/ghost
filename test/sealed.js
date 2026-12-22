@@ -1,7 +1,9 @@
 // Tests that start or signal processes run only where a slip can't reach anything else (22 Dec 2026: a test run
 // on a person's own computer signalled what was not its own): in CI, or in a pid namespace of the run's own, where
 // a kill reaches only the run's processes. Checked, not taken from a variable: the computer's own pid namespace is
-// the kernel's first, whose number is fixed (PROC_PID_INIT_INO, 0xEFFFFFFC); any other is a namespace of its own.
+// the kernel's first, whose number is fixed (PROC_PID_INIT_INO, 0xEFFFFFFC); any other is a namespace of its own. A
+// container's namespace counts too: a slip there reaches the container's processes, never the person's own session,
+// which is what this keeps them from.
 import fs from "node:fs"
 import path from "node:path"
 

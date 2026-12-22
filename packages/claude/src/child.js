@@ -354,6 +354,7 @@ export async function createClaudeChild({ file, identity = null, node = process.
   // the box. Killing bubblewrap alone could leave it running if it lands while the box is being set up (it then
   // holds the program's output open, so "close" never came, and the relay kept the program's place: 22 Dec 2026).
   let inner = null
+  let resumedAt = 0 // when ghost last read the output again after holding it back
   // What bubblewrap says on descriptor 3, read as it comes.
   if (run?.infoFd === 3 && child.stdio[3]) {
     let said = ""
@@ -389,10 +390,12 @@ export async function createClaudeChild({ file, identity = null, node = process.
       if (!closed) killInner()
     }, 500).unref()
     // Never while ghost itself holds the output back (its reader can't take more: holds.held): what is unread is
-    // the program's, and waits; the 2 s count from when it is read again.
+    // the program's, and waits; the 2 s count again from when it is read again (a stop reads it again: below).
     const release = () => {
       if (closed) return
       if (holds.held) return void setTimeout(release, 2000).unref()
+      const wait = resumedAt + 2000 - Date.now()
+      if (wait > 0) return void setTimeout(release, wait).unref()
       killInner()
       child.stdout.destroy()
       child.stderr.destroy()
@@ -418,7 +421,7 @@ export async function createClaudeChild({ file, identity = null, node = process.
     answer: (id, content, isError = false) => drained(pipe, reply({ id, result: { content, ...(isError ? { isError: true } : {}) } })),
     // What the program says, held while its reader cannot take more.
     pause: () => (child.stdout.pause(), (holds.held = true), settle()),
-    resume: () => (child.stdout.resume(), (holds.held = false), settle()),
+    resume: () => (child.stdout.resume(), (holds.held = false), (resumedAt = Date.now()), settle()),
     offer(next) {
       if (JSON.stringify(next) === JSON.stringify(offered)) return Promise.resolve()
       offered = next
@@ -427,6 +430,12 @@ export async function createClaudeChild({ file, identity = null, node = process.
     stop() {
       if (closed) return
       child.stdin.end()
+      // Nobody reads what it says any more: nothing is held back from here on (else a leftover could keep its place).
+      if (holds.held) {
+        holds.held = false
+        resumedAt = Date.now()
+        child.stdout.resume()
+      }
       // A Claude box (packages/box claude.js) keeps nothing to put away, and bubblewrap does not pass SIGTERM on to
       // what runs in it: it is ended at once. The program itself gets a moment to end on its own.
       if (box) {

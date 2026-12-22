@@ -646,17 +646,19 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
   const env = { PATH: process.env.PATH, XDG_RUNTIME_DIR: base }
   const status = await claudeStatus({ command: FAKE }, { env })
   assert.equal(status.ready, true, status.why)
-  const run = async (script) => {
+  const run = async (script, { held = false } = {}) => {
     const marker = path.join(base, `${Math.random().toString(36).slice(2)}.pid`)
     const box = { paths: (here) => here, command: ({ env: given }) => ({ command: "/bin/sh", args: ["-c", script(marker)], env: given, infoFd: 3 }) }
     const events = []
     const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push(event) })
     for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    const held = Number(fs.readFileSync(marker, "utf8"))
-    assert.ok(Number.isInteger(held) && held > 1 && held !== process.pid, `a pid of its own: ${held}`)
+    const holdBack = held
+    const pid = Number(fs.readFileSync(marker, "utf8"))
+    assert.ok(Number.isInteger(pid) && pid > 1 && pid !== process.pid, `a pid of its own: ${pid}`)
+    if (holdBack) child.pause()      // ghost's reader can't take more just then (the relay's backpressure)
     child.stop()
     for (let i = 0; i < 160 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-    return { exit: events.find((event) => event.type === "exit"), held, letGo: child.streamsLetGo() }
+    return { exit: events.find((event) => event.type === "exit"), held: pid, letGo: child.streamsLetGo() }
   }
   // In bubblewrap's group (a box still being set up): ended with the group, its end said.
   const grouped = await run((marker) => `sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
@@ -669,9 +671,14 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
   assert.ok(away.exit, "its end was said")
   assert.equal(away.exit.leftover, true, "said as a leftover: the program may still be running")
   assert.equal(away.letGo, true, "its output and descriptor 3 were let go, though the leftover still holds them")
-  if (Number.isInteger(away.held) && away.held > 1 && away.held !== process.pid) {
-    try {
-      process.kill(away.held, "SIGKILL")     // the test's own leftover, named by its own marker
-    } catch {}
+  // Held back by ghost when it was stopped: a stop reads the output again, so the place is still freed.
+  const heldBack = await run((marker) => `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`, { held: true })
+  assert.equal(heldBack.exit?.leftover, true, "freed though its output was held back when it was stopped")
+  for (const left of [away.held, heldBack.held]) {
+    if (Number.isInteger(left) && left > 1 && left !== process.pid) {
+      try {
+        process.kill(left, "SIGKILL")      // the test's own leftovers, named by their own markers
+      } catch {}
+    }
   }
 })
