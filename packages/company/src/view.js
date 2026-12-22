@@ -157,8 +157,29 @@ export function writerOfPlan(plan, now) {
   }
 }
 
-// The Company panel: { company, name, stages, perDay, blocker, line, writers, needsYou }.
-export function companyView({ stats, command, plans = null, company = null, now = Date.now() }) {
+// VECTOR's record: what the lab's coordinating agent did for this company and why, newest first, in its own
+// sentences. { mode, lines: [{ at, text, title, url, kind, model }] }, or null for a store without one, or one
+// where VECTOR has never been on. A ticket is named by its title, never its key.
+const VECTOR_MODES = {
+  watch: "Watching: it writes down what it would ask, and asks nothing yet",
+  on: "Coordinating: it asks the Leads and the queue to move what stands still",
+}
+export function vectorView(answer) {
+  if (!Array.isArray(answer?.record)) return null
+  const lines = answer.record
+    .filter((row) => typeof row?.line === "string" && row.line.trim())
+    .map((row) => {
+      const title = plainWords(row.title) || null
+      const ref = typeof row.ref === "string" && row.ref ? row.ref : null
+      const text = ref ? row.line.split(ref).join(title ? `“${title}”` : "a ticket") : row.line
+      return { at: row.at ?? null, text: plainWords(text), title, kind: row.kind ?? null, model: typeof row.model === "string" && row.model ? row.model : null, url: /^https:\/\//.test(row.link ?? "") ? row.link : null }
+    })
+  if (!lines.length && !VECTOR_MODES[answer.mode]) return null
+  return { mode: answer.off_by_an_owner ? "Switched off by an owner" : (VECTOR_MODES[answer.mode] ?? "Off"), lines }
+}
+
+// The Company panel: { company, name, stages, perDay, blocker, line, writers, needsYou, vector }.
+export function companyView({ stats, command, plans = null, vector = null, company = null, now = Date.now() }) {
   const held = heldOf(command, company)
   const sum = (section, mover) => held.filter((row) => row.section === section && row.mover === mover).reduce((n, row) => n + row.count, 0)
   const perDay = livePerDay(stats, company)
@@ -195,6 +216,7 @@ export function companyView({ stats, command, plans = null, company = null, now 
     needsYou: Number.isInteger(command?.counts?.needs_you) ? command.counts.needs_you : null,
     // Every open card counted by who moves it and what it waits for (Next Turn reads the clock's waits from it).
     held,
+    vector: vectorView(vector),
   }
 }
 

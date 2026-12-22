@@ -308,6 +308,10 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   group's true count beside the cards listed. ↑↓ or j/k, Tab between groups, Enter opens the card's page (its
   tracker item, else its session through the `bromigos-shift:` link; with no browser its address is copied),
   `y` copies its address, Esc goes back. Cards read by name: another ticket a card waits for reads "another ticket".
+- **What VECTOR did, and why.** Where your lab runs VECTOR's rounds, the Company block starts with the newest line of
+  its record: how much is ready and not started and why nothing takes it, what it asked for, what moved. Click it, or
+  `/vector`, for the whole record, newest first. ↑↓ or j/k, Enter opens the ticket a line is about, Esc goes back.
+  The first line of the page says whether it is only watching, or asking too. Before its first round it reads "VECTOR hasn't gone a round yet"; a lab without it shows nothing here.
 - **Who answers and who pays.** Under the prompt: the job's mark and name, and who pays for its model (ChatGPT
   plan, Copilot plan, Gemini API, own model); on a key billed by the token, the dollars the session has cost
   once there are any. ghost doesn't know how much of a plan you have used, so it names the plan and nothing

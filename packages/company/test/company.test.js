@@ -20,6 +20,7 @@ import {
   readToken,
   ticketsView,
   userConfigFile,
+  vectorView,
   writerOf,
   writerOfPlan,
 } from "../src/index.js"
@@ -198,6 +199,37 @@ test("the Tickets view: now, waiting on whom (you first), not yet, each with its
   assert.deepEqual(ticketsView({ counts: {} }).groups.map((group) => group.total), [null, null, null])
 })
 
+test("VECTOR's record: its own sentences newest first, each ticket by its name, never its key", () => {
+  const row = (line, more = {}) => ({ at: "2026-12-22T20:00:00Z", kind: "saw", line, ref: null, title: null, link: null, model: null, ...more })
+  const view = vectorView({ mode: "watch", off_by_an_owner: false, record: [
+    row("97 tickets are ready and not started. Nothing starts because all 24 slots are in use.", { kind: "round" }),
+    row("I would ask the Lead to get ACME-12 moving. It has been merged and not live for 5 hours.", { ref: "ACME-12", title: "Port the gate (ACME-12)", link: "https://tracker.example/12" }),
+    row("ACME-13 has not moved.", { kind: "not_moved", ref: "ACME-13", link: "javascript:alert(1)" }),
+  ] })
+  assert.match(view.mode, /^Watching/)
+  assert.deepEqual(view.lines.map((line) => line.text), [
+    "97 tickets are ready and not started. Nothing starts because all 24 slots are in use.",
+    "I would ask the Lead to get “Port the gate” moving. It has been merged and not live for 5 hours.",
+    "a ticket has not moved.",
+  ])
+  assert.deepEqual(view.lines.map((line) => line.url), [null, "https://tracker.example/12", null])
+  assert.equal(vectorView({ mode: "off", off_by_an_owner: true, record: [row("I looked.")] }).mode, "Switched off by an owner")
+  for (const none of [null, {}, COMMAND, { mode: "off", record: [] }]) assert.equal(vectorView(none), null, "a store without it, or a company it was never on for, shows nothing")
+})
+
+test("VECTOR's record never takes the company view down: a store without it, or one that fails there, shows the rest", async () => {
+  for (const status of [404, 403, 500]) {
+    const store = await fakeStore((req) => (req.url.endsWith("/vector") ? [status, {}] : [200, req.url.startsWith("/v1/stats") ? STATS : COMMAND]))
+    try {
+      const read = await readCompany({ store: store.url, token: "t", company: "acme" })
+      assert.equal(read.vector, null)
+      assert.ok(read.command)
+    } finally {
+      await store.close()
+    }
+  }
+})
+
 test("the view is for a folder of a company with an account; a personal folder or no account is off", () => {
   const config = { account: { store: "https://sessions.example.org" }, companyFolders: { "/work/acme": "acme" } }
   assert.deepEqual(placeOf({ config, folder: "/work/acme/app", env: {} }), { store: "https://sessions.example.org", company: "acme" })
@@ -257,7 +289,7 @@ test("one read asks the store for the company's statistics and Command Center wi
     const { stats, command } = await readCompany({ store: store.url, token: "tok", company: "acme" })
     assert.equal(stats.flow.state, "ok")
     assert.equal(command.held_counts.length, 7)
-    assert.deepEqual(store.seen.map((one) => one.url).sort(), ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/plans?companies=acme", "/v1/stats?companies=acme&days=7&bucket=day"])
+    assert.deepEqual(store.seen.map((one) => one.url).sort(), ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/plans?companies=acme", "/v1/stats?companies=acme&days=7&bucket=day", "/v1/t/acme/vector"])
     assert.ok(store.seen.every((one) => one.auth === "Bearer tok"))
   } finally {
     await store.close()
@@ -505,7 +537,7 @@ test("ghost.json moving the folder to another store while the sign-in is read se
     await ok
     off()
     assert.deepEqual(old.seen, [], "nothing went to the store the folder left")
-    assert.equal(next.seen.length, 3)
+    assert.equal(next.seen.length, 4)
     assert.equal(seen.at(-1).store, next.url)
   } finally {
     await old.close()

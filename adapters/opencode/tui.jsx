@@ -365,6 +365,22 @@ function Writers(props) {
   )
 }
 
+const NO_ROUND = "VECTOR hasn't gone a round yet"
+// What VECTOR last did, in its own words, at most three lines of the 36; a click opens the whole record.
+function VectorLine(props) {
+  const newest = () => props.vector?.lines[0]
+  return (
+    <Show when={props.vector}>
+      <HoverRow c={props.c} visit={props.visit} hint={`${newest()?.at ? `${clock(newest().at)} · ` : ""}Click, or /vector, for all of it and why`}>
+        <text fg={props.c.ink} wrapMode="none"><b>VECTOR</b></text>
+        <text fg={props.c.ink2} wrapMode="word">{fit(newest()?.text ?? NO_ROUND, 104)}</text>
+      </HoverRow>
+    </Show>
+  )
+}
+
+const showVector = (context, folder, sessionID) => context.ui.router.navigate({ type: "plugin", name: "ghost.vector", data: { folder, sessionID } })
+
 function Company(props) {
   const c = () => colours(props.context)
   // The folder's feed reads the store only while this block is on screen; it keeps its last answer for the next time.
@@ -401,7 +417,7 @@ function Company(props) {
             <Show when={state().at}>{(at) => <text fg={c().amberText} wrapMode="none">{`As of ${clock(at())}`}</text>}</Show>
           </Show>
           <Show when={state().view}>
-            {(view) => <box><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
+            {(view) => <box><VectorLine c={c()} vector={view().vector} visit={() => showVector(props.context, folder(), props.sessionID)} /><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
           </Show>
         </Show>
       </box>
@@ -1768,6 +1784,67 @@ function Throughput(props) {
     draw={(width, height) => flowPage(view(), width, height, span(), hidden(), blocks())} />
 }
 
+const day = (at) => new Date(at).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })
+
+// VECTOR's record: every line it wrote for this company, newest first. Enter opens the ticket a line is about.
+function VectorRecord(props) {
+  const { context, close } = props
+  const c = () => colours(context)
+  const dims = useTerminalDimensions()
+  const width = () => Math.max(48, dims().width - 4)
+  const [state, setState] = createSignal({ state: "off" })
+  if (props.folder) onCleanup(props.feedFor(props.folder).subscribe(setState))
+  const vector = () => state().view?.vector
+  const lines = () => vector()?.lines ?? []
+  const [index, select] = createSignal(0)
+  let list
+  const move = (to) => {
+    if (!lines().length) return
+    select(Math.max(0, Math.min(lines().length - 1, to)))
+    list?.scrollChildIntoView(`vector-${index()}`, { inset: 1 })
+  }
+  const open = ticketVisitor(context)
+  const page = () => Math.max(1, Math.floor((list?.height || dims().height) / 3))
+  const visit = () => lines()[index()]?.url && open(lines()[index()])
+  const keys = {
+    up: () => move(index() - 1), k: () => move(index() - 1), down: () => move(index() + 1), j: () => move(index() + 1),
+    pageup: () => move(index() - page()), pagedown: () => move(index() + page()), home: () => move(0), end: () => move(Infinity),
+    return: visit, escape: close,
+  }
+  context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen, commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })) }))
+  const notice = () => {
+    if (state().state === "off") return "No company account configured or this is a personal folder."
+    if (state().state === "loading") return "Reading VECTOR's record…"
+    if (state().state === "unavailable" && !vector()) return `company view unavailable · ${state().why}`
+    if (!vector()) return "This company's store has no record of VECTOR's yet."
+    return lines().length ? null : NO_ROUND
+  }
+  return (
+    <box width="100%" height="100%" paddingX={1} backgroundColor={c().s1}>
+      <box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0}>
+        <text fg={c().ink}><span style={{ fg: c().accentText }}>{"▐>_▌"}</span><b>{" VECTOR"}</b>{` · ${fit(state().view?.name ?? state().company ?? "", width() - 42)}`}</text>
+        <text fg={state().state === "unavailable" ? c().amberText : c().ink2}>{state().at ? `${state().state === "unavailable" ? "~ As of" : "Updated"} ${clock(state().at)}` : ""}</text>
+      </box>
+      <Show when={vector()}><text fg={c().ink2} flexShrink={0} wrapMode="word">{vector().mode}</text></Show>
+      <Show when={notice()}><text fg={c().ink2} wrapMode="word">{notice()}</text></Show>
+      <scrollbox ref={list} flexGrow={1} flexBasis={0} marginY={1} scrollX={false}>
+        <For each={lines()}>{(line, i) => (
+          <box id={`vector-${i()}`} onMouseUp={() => (index() === i() ? visit() : select(i()))} backgroundColor={index() === i() ? c().s2 : undefined}>
+            <Show when={line.at && (i() === 0 || day(line.at) !== day(lines()[i() - 1].at))}><text fg={c().ink3} wrapMode="none">{day(line.at)}</text></Show>
+            <box flexDirection="row">
+              <text fg={c().ink3} width={10} flexShrink={0} wrapMode="none">{line.at ? clock(line.at) : ""}</text>
+              <text fg={line.kind === "not_moved" ? c().amberText : line.kind === "moved" ? c().done : c().ink} flexGrow={1} flexBasis={0} wrapMode="word">{line.text}</text>
+            </box>
+          </box>
+        )}</For>
+      </scrollbox>
+      <text fg={c().ink2} flexShrink={0} wrapMode="none">
+        <span style={{ fg: c().info }}>↑↓ j/k</span>{"  PgUp/Dn  Home/End  "}<span style={{ fg: c().info }}>Enter</span>{" open the ticket  Esc close"}
+      </text>
+    </box>
+  )
+}
+
 function registerTimeline(context, feedFor, useWork, Page, command, title) {
   const { router } = context.ui
   const name = `ghost.${command}`
@@ -1985,6 +2062,7 @@ export default {
       registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
       registerTimeline(context, feedFor, useWork, HoldBoard, "holds", "Why it waits"),
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
+      registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
       startScreen(context, feedFor), exitNote(context),
     ]
     offs.push(
