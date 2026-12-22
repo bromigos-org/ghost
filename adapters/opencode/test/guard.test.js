@@ -102,14 +102,16 @@ test("guard options turn parts off", async () => {
   assert.match(r.events("note").at(-1).data.text, /, and changing approach did not help\./)
 })
 
-test("in `ghost run` the terminal says the loop guard stopped it, and why, before OpenCode says it was interrupted", async () => {
-  const written = []
+test("in `ghost run` the terminal says the loop guard stopped it, and why, before the run is interrupted", async () => {
+  const order = []
   const write = process.stderr.write
   const before = process.env.GHOST_RUN
   process.env.GHOST_RUN = "1"
-  process.stderr.write = (text) => (written.push(String(text)), true)
+  process.stderr.write = (text) => (order.push(["said", String(text)]), true)
   try {
     const r = rig()
+    const interrupt = r.calls.push.bind(r.calls)
+    r.calls.push = (entry) => (order.push(entry), interrupt(entry))
     await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
     await r.loop()
   } finally {
@@ -117,20 +119,32 @@ test("in `ghost run` the terminal says the loop guard stopped it, and why, befor
     if (before === undefined) delete process.env.GHOST_RUN
     else process.env.GHOST_RUN = before
   }
-  assert.deepEqual(written, ["ghost: the loop guard stopped this run: Builder kept making the same shell call (3 times in a row).\n"])
+  assert.deepEqual(order, [["said", "ghost: the loop guard stopped this run: Builder kept making the same shell call (3 times in a row).\n"], ["interrupt"]])
 })
 
-test("reads of different parts of one file carry different keys to the guard, and no stop", async () => {
-  const { inputKey } = await import("../lib/translate.js")
+test("through the translator: reads of different parts of one file are no loop; the same part three times is", async () => {
+  const { createTranslator } = await import("../lib/translate.js")
   const r = rig()
+  const translator = createTranslator({ log: { emit: (session, type, data, options) => r.emit(type, data, options?.actor ?? "engine") }, sessionInfo: async () => ({ agent: "reviewer" }) })
   await r.emit("session.started", { job: "reviewer", model: "local" })
-  for (const [n, offset] of [[1, 11489], [2, 11781], [3, 12000]]) {
-    await r.emit("tool.started", { call: `r${n}`, tool: "read", summary: "planner.py", key: inputKey({ filePath: "planner.py", offset, limit: 135 }) }, "agent")
-    await r.emit("tool.finished", { call: `r${n}`, tool: "read", ok: true })
+  const read = async (id, input) => {
+    await translator.handle({ type: "session.tool.input.started", data: { sessionID: "s1", id, name: "read" } })
+    await translator.handle({ type: "session.tool.called", data: { sessionID: "s1", id, name: "read", input } })
   }
+  for (const [n, offset] of [[1, 11489], [2, 11781], [3, 12000]]) await read(`r${n}`, { filePath: "planner.py", offset, limit: 135 })
   await r.runner.idle()
-  assert.deepEqual(r.events("run.guarded"), [])
-  assert.deepEqual(r.calls, [])
-  assert.equal(inputKey({ limit: 135, offset: 1, filePath: "x" }), inputKey({ filePath: "x", offset: 1, limit: 135 }), "the same input in any key order")
-  assert.match(inputKey({ filePath: "x" }), /^[0-9a-f]{16}$/, "a hash: nothing of the input is shown")
+  assert.deepEqual(r.events("run.guarded"), [], "different lines: reading on")
+  assert.equal(new Set(r.events("tool.started").map((e) => e.data.key)).size, 3)
+  for (const n of [4, 5, 6]) await read(`r${n}`, { filePath: "planner.py", offset: 12000, limit: 135 })
+  await r.runner.idle()
+  assert.deepEqual(r.events("run.guarded").map((e) => [e.data.kind, e.data.tool]), [["repeat_call", "read"]], "the same lines three times: a loop")
+})
+
+test("the same shell command with other words about itself is the same call", async () => {
+  const { inputKey } = await import("../lib/translate.js")
+  assert.equal(inputKey({ command: "npm test", description: "Run the tests" }), inputKey({ command: "npm test", description: "Again" }))
+  assert.notEqual(inputKey({ command: "npm test" }), inputKey({ command: "npm run lint" }))
+  assert.equal(inputKey({ limit: 135, offset: 1, filePath: "x" }), inputKey({ filePath: "x", offset: 1, limit: 135 }), "any key order")
+  assert.match(inputKey({ filePath: "x" }), /^[0-9a-f]{16}$/)
+  assert.notEqual(inputKey({ filePath: "x" }), (await import("node:crypto")).createHash("sha256").update('{"filePath":"x"}').digest("hex").slice(0, 16), "keyed: no guess can be checked against the record")
 })

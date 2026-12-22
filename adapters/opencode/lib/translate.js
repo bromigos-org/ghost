@@ -59,17 +59,26 @@ function summarizeInput(tool, input = {}) {
   return JSON.stringify(input)
 }
 
-// What tells one call from another for the loop guard: the whole input, keys in order, hashed (never shown). A read of
-// lines 100-200 and one of 300-400 of the same file are two calls, though their summary is the same path.
+// What tells one call from another for the loop guard: the whole input but its words about itself (a description, a
+// title), keys in order. A read of lines 100-200 and one of 300-400 of the same file are two calls, though their summary
+// is the same path; the same shell command with another description is the same call. Kept as an HMAC under a key of
+// this process's own, so the record can't be used to check a guess at what the input held (a masked secret).
+const SAYS_ITSELF = new Set(["description", "title"])
+const KEYED = crypto.randomBytes(32)
 export function inputKey(input = {}) {
-  const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value)
+  const sorted = (value, top) =>
+    Array.isArray(value)
+      ? value.map((entry) => sorted(entry, false))
+      : value && typeof value === "object"
+        ? Object.fromEntries(Object.keys(value).filter((key) => !(top && SAYS_ITSELF.has(key))).sort().map((key) => [key, sorted(value[key], false)]))
+        : value
   let text
   try {
-    text = JSON.stringify(sorted(input ?? null))
+    text = JSON.stringify(sorted(input ?? null, true))
   } catch {
     text = String(input)
   }
-  return crypto.createHash("sha256").update(text ?? "").digest("hex").slice(0, 16)
+  return crypto.createHmac("sha256", KEYED).update(text ?? "").digest("hex").slice(0, 16)
 }
 
 function changedFiles(input = {}) {
