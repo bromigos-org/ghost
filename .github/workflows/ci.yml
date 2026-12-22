@@ -12,16 +12,21 @@ name: CI
 # the manifest, platform checks), and keeps the issue "macOS CI is red" up to date; release.yml never releases a
 # commit that has not passed there.
 #
-# GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
+# On GitHub, GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
 
 on:
   push:
     branches: [main]
   pull_request:
   merge_group:
-  # The lab forge's checks call this file as it is (.forgejo/workflows/lab-checks.yml), on a branch before it
+  # The lab forge's checks call this file (.forgejo/workflows/lab-checks.yml), with a runner of its own, on a branch before it
   # reaches GitHub. GitHub never starts it this way.
   workflow_call:
+    inputs:
+      runner:
+        description: The runner every job asks for. Empty is each job's own, which GitHub has.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -33,7 +38,7 @@ concurrency:
 jobs:
   privacy:
     name: Nothing private in the tree
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check out
@@ -49,7 +54,7 @@ jobs:
 
   unit:
     name: Unit tests (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.runner || matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -72,7 +77,7 @@ jobs:
 
   install:
     name: Installer in a clean home (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.runner || matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -105,7 +110,7 @@ jobs:
 
   latest:
     name: Contract on OpenCode latest
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     outputs:
       version: ${{ steps.contract.outputs.version }}
@@ -126,7 +131,7 @@ jobs:
     name: Say when the pin can move
     needs: latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check out
