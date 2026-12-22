@@ -34,12 +34,16 @@ const monitorSeen = { blanked: false }
 // Every request either stand-in model got, refused ones too, as it came: each key, as it is or escaped any way JSON can
 // write it (its strings decoded), counts as sent.
 const inspector = (secrets) => (raw) => {
-  let decoded = ""
-  try {
-    const strings = []
-    JSON.parse(raw, (_name, value) => (typeof value === "string" && strings.push(value), value))
-    decoded = strings.join("\n")
-  } catch {}
+  // Every JSON string literal on its own (a name, a value, a duplicated property's too), decoded.
+  const decoded = (raw.match(/"(?:[^"\\]|\\.)*"/g) ?? [])
+    .map((literal) => {
+      try {
+        return JSON.parse(literal)
+      } catch {
+        return ""
+      }
+    })
+    .join("\n")
   for (const [name, value] of Object.entries(secrets)) if (raw.includes(value) || decoded.includes(value)) toModel.push(name)
 }
 const script = (dir, secrets = {}) => (body) => {
