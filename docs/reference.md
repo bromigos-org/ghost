@@ -288,10 +288,13 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   output that is not a terminal; `FORCE_COLOR=0..3` sets it, and `GHOST_THEME=light` tells ghost your terminal
   is light. Nothing depends on colour alone: every state has its word.
 
-What a plugin cannot change: OpenCode's own wordmark in the middle of its start screen. OpenCode 2.4 gives
-plugins no place there (its slots are the footer, the prompt's status line, above the prompt and the
-sidebar), so ghost draws its ghost before the screen opens and in the footer instead, and leaves OpenCode's
-wordmark as it is rather than change OpenCode.
+**ghost's start screen.** A new session opens on ghost's own start screen: the ghost and its wordmark, ghost's
+version, your company and who answers (◆ Lead · VECTOR), and where to go next (`/tickets`, `/fleet`, ctrl+p);
+the prompt asks "Ask the Lead…", and the footer is ghost's, with its version. OpenCode 2.4 gives plugins no
+slot for its own wordmark there, so ghost's TUI plugin finds that wordmark among the screen's parts by its
+drawing, hides it, and puts the start screen in its place, without changing OpenCode. Where the wordmark is
+not the one ghost knows (another OpenCode build, or a terminal too narrow for it), the wordmark and the
+prompt are left as OpenCode draws them; the footer is ghost's either way.
 
 ## Long waits: background shells and monitors
 

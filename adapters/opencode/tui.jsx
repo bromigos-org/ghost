@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 // ghost's look inside the unmodified OpenCode TUI, through OpenCode's own plugin slots only (no fork):
-//   home.footer.status    the ghost mark, the crew and who answers on the home screen
+//   home.footer           ghost's own footer on the home screen: the mark, who answers, ghost's version (and the
+//                         start screen in place of OpenCode's wordmark, startScreen below)
 //   prompt.footer.status  who answers, who pays and what it cost, under the prompt
 //   session.composer.top  the jobs working for this session now, each with its latest steps as they happen
 //   sidebar.content       the crew, work this session started, then its company's work from queue to live
@@ -10,11 +11,13 @@
 // knows comes from the session data OpenCode gives every plugin: the sessions, their agents and models, and
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
-import { createEffect, createMemo, createRoot, createSignal, For, onCleanup, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
-import { costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
+import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
+import fs from "node:fs"
+import { findNode, findWordmark } from "../../packages/brand/src/screen.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
 function whoOf(session) {
@@ -1045,6 +1048,148 @@ function registerFleet(context, feedFor, useWork, update) {
   } })
 }
 
+// ghost's own start screen. OpenCode's home screen draws its wordmark in no slot a plugin can claim, so on the home
+// screen ghost finds that wordmark among the screen's parts, by its own drawing (OpenCode 2.4.5's: four rows of
+// "█▀▀█ █▀▀█ ..."), hides it, and puts its start screen in the same place. Nothing is changed when the wordmark is not
+// found as expected (another OpenCode): the screen stays OpenCode's own. The prompt's sample question becomes
+// ghost's, and the footer (OpenCode's version) ghost's line.
+const VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version ?? null
+  } catch {
+    return null
+  }
+})()
+const PLACEHOLDER = 'Ask the Lead… "What is in flight?"'
+
+function StartScreen(props) {
+  const c = () => colours(props.context)
+  const art = ART.medium.unicode
+  const tone = (key) => ({ G: c().accentText, F: c().canvas, W: c().ink })[key] ?? c().ink3
+  const lead = whoOf(null)
+  return (
+    <box flexDirection="column" alignItems="center" flexShrink={0}>
+      <For each={art.lines}>
+        {(line, row) => (
+          <text wrapMode="none">
+            <For each={[...line]}>{(ch, col) => {
+              const key = art.map[row()][col()]
+              return <span style={{ fg: tone(key), bg: key === "F" ? c().accentText : undefined }}>{ch}</span>
+            }}</For>
+          </text>
+        )}
+      </For>
+      <text fg={c().ink3} wrapMode="none">
+        {`ghost ${VERSION ?? ""}`}
+        <Show when={props.company()}>{(name) => ` · ${name()}`}</Show>
+        {"  "}<Mark context={props.context} mark={lead.mark} /><span style={{ fg: c().ink2 }}>{` ${lead.name}`}</span>
+      </text>
+      <text fg={c().ink3} wrapMode="none">
+        <span style={{ fg: c().info }}>/tickets</span>{" open cards   "}
+        <span style={{ fg: c().info }}>/fleet</span>{" the fleet, live   "}
+        <span style={{ fg: c().info }}>ctrl+p</span>{" everything else"}
+      </text>
+    </box>
+  )
+}
+
+// The home screen's footer, ghost's: its mark and who answers on the left, ghost's version on the right (in place
+// of OpenCode's own line and version).
+function HomeFooter(props) {
+  const c = () => colours(props.context)
+  return (
+    <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
+      <HomeLine context={props.context} />
+      <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
+    </box>
+  )
+}
+
+const homeOwner = { current: null }
+
+function startScreen(context, feedFor) {
+  let placed = null // { parent, logo, ours, dispose }
+  let prompt = null // { node, was }: the prompt whose sample question ghost changed, and what it said
+  const folder = () => context.location?.directory ?? context.data.location.default()?.directory
+  const [company, setCompany] = createSignal(null)
+  let unsubscribe = null
+  // The company's name only while the start screen is up: its feed reads nothing for it otherwise.
+  const follow = (on) => {
+    if (on && !unsubscribe) {
+      const where = folder()
+      if (where) unsubscribe = feedFor(where).subscribe((state) => setCompany(state.view?.name ?? (state.company && state.state !== "off" ? state.company : null)))
+    } else if (!on && unsubscribe) {
+      unsubscribe()
+      unsubscribe = null
+    }
+  }
+  // Each step on its own: a part OpenCode already took away can't keep the rest from being undone.
+  function restore() {
+    if (placed) {
+      const { parent, logo, ours, dispose } = placed
+      placed = null
+      try {
+        parent.remove?.(ours.id)
+      } catch {}
+      try {
+        logo.visible = true
+      } catch {}
+      try {
+        dispose()
+      } catch {}
+    }
+    if (prompt) {
+      try {
+        if (prompt.node.placeholder === PLACEHOLDER) prompt.node.placeholder = prompt.was
+      } catch {}
+      prompt = null
+    }
+  }
+  function place() {
+    const home = context.ui.router.current().type === "home"
+    follow(home)
+    if (!home) return restore()
+    // Still in place: nothing to do.
+    if (placed && placed.parent.getChildren?.().includes(placed.ours) && !placed.logo.visible) return
+    restore()
+    const logo = findWordmark(context.renderer.root)
+    const parent = logo?.parent
+    if (!logo || !parent?.add || !homeOwner.current) return
+    const index = parent.getChildren().indexOf(logo)
+    createRoot((dispose) => {
+      const ours = <StartScreen context={context} company={company} />
+      try {
+        parent.add(ours, index)
+        logo.visible = false
+        placed = { parent, logo, ours, dispose }
+      } catch {
+        try {
+          parent.remove?.(ours.id)
+        } catch {}
+        dispose()
+      }
+    }, homeOwner.current)
+    // Ghost's own words in the prompt, OpenCode's back when ghost leaves.
+    const node = findNode(context.renderer.root, (one) => typeof one.placeholder === "string" && /Ask anything/.test(one.placeholder))
+    if (node) {
+      prompt = { node, was: node.placeholder }
+      node.placeholder = PLACEHOLDER
+    }
+  }
+  // The home screen comes and goes (and redraws on resize): a light look twice a second.
+  const timer = setInterval(() => {
+    try {
+      place()
+    } catch {}
+  }, 500)
+  timer.unref?.()
+  return () => {
+    clearInterval(timer)
+    follow(false)
+    restore()
+  }
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
@@ -1059,9 +1204,13 @@ export default {
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
-    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip)]
+    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), startScreen(context, feedFor)]
     offs.push(
-      context.ui.slot({ append: "home.footer.status", render: () => <HomeLine context={context} /> }),
+      context.ui.slot({ replace: "home.footer", render: () => {
+        // The home screen's own owner: the start screen is drawn with it, so it has the screen's renderer.
+        homeOwner.current = getOwner()
+        return <HomeFooter context={context} />
+      } }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
       context.ui.slot({ append: "session.composer.top", render: (input) => (
         <box flexShrink={0}>
