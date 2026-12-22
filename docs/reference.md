@@ -246,6 +246,14 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
   is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **The fleet, live.** `/fleet`, or "Fleet" in the command list, shows every ghost and builder at work as a small
+  ghost (ghost's own mark, in its job's colour) drifting along a track from ticket to live: writing, PR, review,
+  CI, the merge line. Each stop shows how many wait there. A ghost glides on when its work moves, shows `…` while
+  it waits, flickers red with one word when it is blocked (`!CI`, `!stuck`), and fades out with a sparkle when
+  its change goes live. Yours come first. ↑↓ picks one, Enter opens it, `s` folds the view into a strip above
+  the prompt ("Fleet strip: show or hide" in the command list keeps it there). At most four frames a second, and
+  only while it is on screen; `GHOST_REDUCED_MOTION=1` or `REDUCE_MOTION` stops the motion, and `NO_COLOR` the
+  colour (every state keeps its glyph and word).
 - **Work I started.** Each builder and ticket this session started (a `start_builder` or `file_ticket` it called,
   ghost's own `ticket` tool, a pull request its jobs opened with the GitHub CLI), first in the sidebar, with a
   rail of its steps from filed to live: started, writing, PR, review, CI (checks done of all), the merge line

@@ -11,7 +11,7 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createRoot, createSignal, For, onCleanup, Show, untrack } from "solid-js"
-import { addressOf, createCompanyFeed, createWorkFeed, opener, sessionWork, STEPS } from "../../packages/company/src/index.js"
+import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -770,6 +770,267 @@ function registerTickets(context, feedFor, useWork) {
   } })
 }
 
+// Each station owns a slice of the rail. Its centre is also the destination of the ghost's face.
+function stations(width) {
+  const edge = (i) => Math.floor(i * width / STOPS.length)
+  return STOPS.map((stop, i) => {
+    const size = edge(i + 1) - edge(i)
+    return { ...stop, size, x: edge(i) + Math.floor(size / 2) }
+  })
+}
+
+function centred(value, size, fill = " ") {
+  const spare = Math.max(0, size - Bun.stringWidth(value))
+  return fill.repeat(Math.ceil(spare / 2)) + value + fill.repeat(Math.floor(spare / 2))
+}
+
+function fleetPose(old, ghost, move, target, tick, still) {
+  const x = still || !old ? target : old.x + (tick ? Math.sign(target - old.x) : 0)
+  const live = ghost.stop === "live"
+  let fade = 0
+  if (live && still) fade = 6
+  else if (live && x === target && move !== "live") {
+    fade = Math.min(6, (old?.fade ?? 0) + Number(tick && old?.x === target))
+  }
+  const flash = !ghost.blocked || still ? 6 : move === "blocked" || !old ? 0 : Math.min(6, old.flash + Number(tick))
+  return { x, fade, flash }
+}
+
+function fleetTone(c, ghost, pose) {
+  if (ghost.blocked && pose.flash % 2 === 0) return c.red
+  const tone = c[markOf(ghost.job).tone] ?? c.ink2
+  if (!tone || !pose.fade) return tone
+  let channel = 1
+  return tone.replace(/\w\w/g, (hex) => {
+    const end = parseInt(c.ink3.slice(channel, channel + 2), 16)
+    channel += 2
+    return Math.round(parseInt(hex, 16) * (1 - pose.fade / 5) + end * pose.fade / 5).toString(16).padStart(2, "0")
+  })
+}
+
+function useFleet(props, width, strip = false) {
+  const { context } = props
+  const c = () => process.env.NO_COLOR != null ? {} : colours(context)
+  const still = () => process.env.GHOST_REDUCED_MOTION === "1" || process.env.REDUCE_MOTION != null ||
+    context.config?.animations === false || context.config?.["prefers-reduced-motion"] === true
+  const [state, setState] = createSignal({})
+  const folder = createMemo(() => props.folder ?? context.data.session.get(props.sessionID)?.location?.directory)
+  createEffect(() => {
+    const where = folder()
+    if (!where) return setState({})
+    onCleanup(untrack(() => props.feedFor(where).subscribe(setState)))
+  })
+  const work = props.useWork(() => props.sessionID)
+  const fleet = createMemo(() => fleetView({ view: state().view, tickets: state().tickets, work: work().items, most: Infinity }))
+  const rail = createMemo(() => stations(width()))
+  const peak = createMemo(() => Math.max(1, ...fleet().stops.map((s) => s.count ?? 0)))
+  const [rows, setRows] = createSignal([])
+  const [beat, setBeat] = createSignal(0)
+  let previous, lastRail
+  // Reconcile only on feed changes or resize. Keep finished poses until the store drops them so a
+  // refresh doesn't replay the sparkle. A strip has no travelling lanes; only a new live mark fades.
+  createEffect(() => {
+    const next = fleet(), track = rail(), reduced = still()
+    const moves = movesOf(previous, next)
+    const prior = untrack(() => new Map(rows().map((row) => [row.ghost.key, row.pose()])))
+    const entries = next.ghosts.map((ghost) => {
+      const target = track.find((s) => s.key === ghost.stop).x
+      const old = prior.get(ghost.key)
+      const start = old && (strip || track !== lastRail) ? { ...old, x: target } : old
+      const initial = fleetPose(start, ghost, moves[ghost.key], target, false, reduced)
+      if (strip) initial.flash = 6
+      const [pose, update] = createSignal(initial)
+      return { ghost, pose, update, target }
+    })
+    previous = next
+    lastRail = track
+    setRows(entries)
+  })
+  const active = createMemo(() => rows().filter((row) => row.pose().fade < 6), [], {
+    equals: (a, b) => a.length === b.length && a.every((row, i) => row === b[i]),
+  })
+  // The timer runs for what is on screen only: lanes scrolled away never keep it going.
+  const [visible, setVisible] = createSignal(null)
+  createEffect(() => {
+    const keys = visible()
+    const list = keys ? active().filter((row) => keys.has(row.ghost.key)) : active()
+    if (still() || !list.length) return
+    const bobbing = !strip && list.some(({ ghost }) => !ghost.waiting && !ghost.blocked && ghost.stop !== "live")
+    const changing = ({ ghost, pose, target }) => ghost.stop === "live" || pose().x !== target || pose().flash < 6
+    if (!bobbing && !untrack(() => list.some(changing))) return
+    let ticks = 0
+    const timer = setInterval(() => {
+      if (bobbing && ++ticks % 4 === 0) setBeat((n) => 1 - n)
+      for (const row of list) {
+        if (changing(row)) row.update(fleetPose(row.pose(), row.ghost, null, row.target, true, false))
+      }
+      if (!bobbing && !list.some(changing)) clearInterval(timer)
+    }, 250)
+    onCleanup(() => clearInterval(timer))
+  })
+  return { c, state, work, active, rail, still, beat, setVisible, stop: (i) => fleet().stops[i],
+    stationTone: (i) => fleet().stops[i].count === peak() ? c().amberText : c().ink2 }
+}
+
+function FleetStrip(props) {
+  const [width, resize] = createSignal(70)
+  const { c, active, rail, stop, stationTone } = useFleet(props, width, true)
+  // The sidebar can change the composer's width independently of terminal resize.
+  function measure(box) {
+    box.onSizeChange = () => resize(box.width)
+  }
+  return (
+    <box ref={measure} width="100%" height={2} flexShrink={0} flexDirection="row" overflow="hidden">
+      <For each={rail()}>{(s, i) => {
+        const members = createMemo(() => active().filter((row) => row.ghost.stop === s.key))
+        const shown = () => members().slice(0, members().length > s.size ? Math.max(0, s.size - 1) : s.size)
+        const more = () => members().length > s.size
+        const spare = () => Math.max(0, s.size - Math.max(1, shown().length + Number(more())))
+        const label = () => {
+          const n = number(stop(i()).count)
+          const room = s.size - n.length - 1
+          const short = ["tkt", "write", "PR", "rev", "CI", "line", "live"][i()]
+          const name = room > s.label.length ? s.label : short.slice(0, Math.max(1, room - 1))
+          return centred((room < 1 ? n : `${name} ${n}`).slice(0, s.size), s.size)
+        }
+        return (
+          <box width={s.size} flexShrink={0}>
+            <text fg={c().ink3} wrapMode="none">
+              {"━".repeat(Math.ceil(spare() / 2))}
+              <For each={shown()} fallback={<span style={{ fg: stationTone(i()) }}>●</span>}>{({ ghost, pose }) => (
+                <span style={{ fg: fleetTone(c(), ghost, pose()), bold: ghost.mine }}>{ghost.blocked ? "!" : ghost.stop === "live" ? "✦" : ghost.waiting ? "…" : "▟"}</span>
+              )}</For>
+              {more() ? "+" : ""}{"━".repeat(Math.floor(spare() / 2))}
+            </text>
+            <text fg={stationTone(i())} wrapMode="none">{label()}</text>
+          </box>
+        )
+      }}</For>
+    </box>
+  )
+}
+
+function FleetLane(props) {
+  const { ghost, pose } = props.row
+  const { c, beat, still } = props.model
+  const tone = () => fleetTone(c(), ghost, pose())
+  const left = () => pose().x - 2
+  const before = () => pose().x > props.width / 2
+  const status = () => ghost.blocked ? `!${fit(ghost.blocked, 20)}` : ghost.stop === "live" && pose().x === props.row.target ? "·✦·" : ghost.waiting ? "…" : ""
+  const caption = () => {
+    const title = props.focus ? ghost.title || displayName(ghost.job) || "Ghost" : ""
+    const words = (before() ? [title, status()] : [status(), title]).filter(Boolean)
+    const room = (before() ? left() : props.width - left() - 4) - 4
+    return words.map((word) => word === title ? fit(word, Math.max(1, room - status().length)) : word).join("  ")
+  }
+  const bob = () => still() || ghost.blocked || ghost.waiting || ghost.stop === "live" ? 0 : (beat() + props.index) % 2
+  return (
+    <box height={still() ? 3 : 4} backgroundColor={props.focus ? c().s2 : undefined}
+      onMouseOver={props.enter} onMouseOut={props.leave} onMouseUp={props.pick}>
+      <box marginTop={bob()}>
+        <text fg={tone()}>{" ".repeat(left()) + "▄██▄"}</text>
+        <text fg={tone()} wrapMode="none">
+          <span style={{ fg: c().info }}>{props.selected ? "▸" : " "}</span>
+          {" ".repeat(Math.max(0, left() - 1 - (before() ? Bun.stringWidth(caption()) + 1 : 0)))}
+          <span style={{ fg: ghost.blocked ? c().amberText : c().ink2 }}>{before() ? caption() + " " : ""}</span>
+          <span style={{ bold: ghost.mine }}>{TINY.body}</span><span style={{ fg: c().canvas, bg: tone() }}>{TINY.face}</span><span style={{ bold: ghost.mine }}>{TINY.body}</span>
+          <span style={{ fg: ghost.blocked ? c().amberText : c().ink2 }}>{before() ? "" : " " + caption()}</span>
+        </text>
+        <text fg={tone()}>{" ".repeat(left()) + "▀█▀█"}</text>
+      </box>
+    </box>
+  )
+}
+
+function Fleet(props) {
+  const dims = useTerminalDimensions()
+  const width = () => Math.max(48, dims().width - 2)
+  const model = useFleet(props, width)
+  const { c, state, work, rail, active, still, stop, stationTone } = model
+  const [key, select] = createSignal()
+  const [over, hover] = createSignal()
+  const index = createMemo(() => Math.max(0, active().findIndex((row) => row.ghost.key === key())))
+  const selected = () => active()[index()]?.ghost
+  createEffect(() => select(selected()?.key))
+  const capacity = () => Math.max(1, Math.floor((dims().height - 7) / (still() ? 3 : 4)))
+  const lanes = createMemo(() => {
+    const start = Math.max(0, index() - capacity() + 1)
+    return active().slice(start, start + capacity())
+  })
+  createEffect(() => model.setVisible(new Set(lanes().map((row) => row.ghost.key))))
+  const detail = () => lanes().find((row) => row.ghost.key === over())?.ghost ?? selected()
+  const move = (by) => {
+    hover(undefined)
+    select(active()[index() + by]?.ghost.key ?? selected()?.key)
+  }
+  const visit = ticketVisitor(props.context)
+  function open() {
+    const ghost = selected()
+    if (!ghost) return
+    const card = ghost.mine ? work().items.find((item) => item.key === ghost.key)?.open :
+      state().tickets?.groups.find((group) => group.key === "now")?.cards.find((one) => (one.route ?? one.url ?? one.title) === ghost.key)
+    visit(card ?? {})
+  }
+  const keys = { up: () => move(-1), down: () => move(1), return: open, escape: props.close, s: props.strip }
+  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  const unavailable = () => state().state === "unavailable" || work().state === "unavailable"
+  return (
+    <box width="100%" height="100%" paddingX={1} backgroundColor={c().s1}>
+      <text fg={c().ink} wrapMode="none">
+        <span style={{ fg: c().info }}>{"▐>_▌"}</span><b> Fleet</b>
+        {` · ${fit(state().view?.name ?? state().company ?? "Company", width() - 44)} · ${active().filter((row) => row.ghost.stop !== "live").length} at work`}
+        <span style={{ fg: c().amberText }}>{unavailable() ? " · unavailable" : ""}</span>
+      </text>
+      <box flexGrow={1} flexBasis={0} justifyContent="flex-end" overflow="hidden">
+        <For each={lanes()} fallback={<text fg={c().ink3}>{state().state === "loading" ? "Reading company…" : state().state === "off" ? "No company in this folder" : "No ghosts at work"}</text>}>{(row, i) => (
+          <FleetLane row={row} model={model} width={width()} index={i()} selected={selected() === row.ghost} focus={detail() === row.ghost}
+            enter={() => hover(row.ghost.key)} leave={() => hover(undefined)} pick={() => select(row.ghost.key)} />
+        )}</For>
+      </box>
+      <text height={1} fg={c().ink3}>{active().length > lanes().length ? `+${active().length - lanes().length} more` : " "}</text>
+      <box height={3} flexDirection="row">
+        <For each={rail()}>{(s, i) => (
+          <box width={s.size}>
+            <text fg={c().ink3}><span style={{ fg: stationTone(i()) }}>{centred("●", s.size, "━")}</span></text>
+            <text fg={stationTone(i())}>{centred(s.label, s.size)}</text>
+            <text fg={stationTone(i())}><b>{centred(number(stop(i()).count), s.size)}</b></text>
+          </box>
+        )}</For>
+      </box>
+      <text height={1} fg={detail()?.blocked ? c().amberText : c().ink2} wrapMode="none">
+        {detail() ? fit([detail().mine && "Yours", displayName(detail().job) || "Ghost", detail().reason].filter(Boolean).join(" · "), width()) : " "}
+      </text>
+      <text fg={c().info} wrapMode="none">↑↓ select   Enter open   s strip   Esc close</text>
+    </box>
+  )
+}
+
+function registerFleet(context, feedFor, useWork, update) {
+  const { router } = context.ui
+  const name = "ghost.fleet"
+  const isOpen = () => router.current().type === "plugin" && router.current().name === name
+  function show() {
+    if (isOpen()) return
+    const current = router.current()
+    const sessionID = current.type === "session" ? current.sessionID : undefined
+    const session = sessionID && context.data.session.get(sessionID)
+    const folder = session?.location?.directory ?? context.location?.directory ?? context.data.location.default()?.directory
+    router.navigate({ type: "plugin", name, data: { folder, sessionID } })
+  }
+  context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: name, title: "Fleet", group: "ghost", palette: true, slash: { name: "fleet" }, run: show },
+    { id: "ghost.fleet.strip", title: "Fleet strip: show or hide", group: "ghost", palette: true,
+      run: () => update((draft) => { draft.visible = !draft.visible }) },
+  ] }))
+  return router.register({ name, render: ({ data }) => {
+    const close = () => router.navigate(data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
+    const strip = () => { update((draft) => { draft.visible = true }); close() }
+    return <Fleet context={context} folder={data.folder} sessionID={data.sessionID} feedFor={feedFor} useWork={useWork} isOpen={isOpen} close={close} strip={strip} />
+  } })
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
@@ -783,11 +1044,17 @@ export default {
     const useWork = workTracker(context)
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
-    const offs = [registerTickets(context, feedFor, useWork)]
+    const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
+    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip)]
     offs.push(
       context.ui.slot({ append: "home.footer.status", render: () => <HomeLine context={context} /> }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
-      context.ui.slot({ append: "session.composer.top", render: (input) => <Working context={context} sessionID={input.sessionID} useWork={useWork} /> }),
+      context.ui.slot({ append: "session.composer.top", render: (input) => (
+        <box flexShrink={0}>
+          <Working context={context} sessionID={input.sessionID} useWork={useWork} />
+          <Show when={strip.visible}><FleetStrip context={context} sessionID={input.sessionID} feedFor={feedFor} useWork={useWork} /></Show>
+        </box>
+      ) }),
       context.ui.slot({ prepend: "sidebar.content", render: (input) => (
         <box flexShrink={0}>
           <Crew context={context} sessionID={input.sessionID} />

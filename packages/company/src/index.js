@@ -26,6 +26,7 @@ export * from "./view.js"
 export * from "./open.js"
 export * from "./work.js"
 export * from "./workfeed.js"
+export * from "./fleet.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000
