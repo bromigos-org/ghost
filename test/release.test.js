@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, groupOf, line, notes, sayTime, setVersion, statusBody } from "../scripts/release.mjs"
+import { bumpPatch, decide, groupOf, headVerdict, line, notes, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -19,7 +19,7 @@ describe("the release decision", () => {
   it("says why not", () => {
     assert.match(decide({ ...base, merges: [] }).reason, /^nothing has merged since v0\.1\.23$/)
     assert.match(decide({ ...base, red: ["CI: failure (https://example.invalid/1)"] }).reason, /main isn't green.*CI: failure/)
-    assert.match(decide({ ...base, openPulls: [{ number: 160, title: "ghost 0.1.24" }] }).reason, /#160 \(ghost 0\.1\.24\) is still open/)
+    assert.match(decide({ ...base, openPulls: [{ number: 160, title: "ghost 0.1.24" }] }).reason, /#160 is still open/)
     assert.match(decide({ ...base, pkgVersion: "0.1.24" }).reason, /package\.json says 0\.1\.24/)
     for (const d of [{ merges: [] }, { red: ["x"] }, { openPulls: [{ number: 1, title: "t" }] }]) assert.equal(decide({ ...base, ...d }).due, false)
   })
@@ -109,5 +109,41 @@ describe("the command line", () => {
     run("tag", "-a", "v0.1.2", "-m", "v0.1.2")
     const out = execFileSync(process.execPath, [path.join(dir, "scripts", "release.mjs"), "notes", "--to", "v0.1.2"], { encoding: "utf8" })
     assert.equal(out.trim(), "<!-- changes -->\n### Docs\n\n- Docs: a page ([#2](https://github.com/bromigos-org/ghost/pull/2))\n<!-- /changes -->")
+  })
+})
+
+describe("main's head counts as green", () => {
+  const sha = "a".repeat(40)
+  const run = (name, conclusion = "success", status = "completed", more = {}) => ({ name, workflow_id: name, conclusion, status, created_at: "2026-12-21T16:00:00Z", html_url: `https://example.invalid/${name}`, ...more })
+
+  it("only when its own CI ran and passed", () => {
+    assert.deepEqual(headVerdict(sha, [run("CI"), run("macOS")], []), [])
+    assert.deepEqual(headVerdict(sha, [], []), ["CI hasn't run on main's head aaaaaaa yet"])
+    assert.match(headVerdict(sha, [run("CI", null, "in_progress")], [])[0], /CI is still running on aaaaaaa/)
+    assert.match(headVerdict(sha, [run("CI", "cancelled")], [])[0], /CI: cancelled/)
+    assert.deepEqual(headVerdict(sha, [run("CI", "failure"), run("CI", "success", "completed", { run_attempt: 2 })], []), [], "a re-run that passed stands")
+  })
+
+  it("with a workflow path filters left off the head judged by its newest run on main", () => {
+    assert.match(headVerdict(sha, [run("CI")], [{ name: "macOS", conclusion: "failure", html_url: "u" }])[0], /macOS: failure/)
+    assert.deepEqual(headVerdict(sha, [run("CI"), run("macOS")], [{ name: "macOS", conclusion: "failure", html_url: "u" }]), [], "the head's own run stands")
+    assert.deepEqual(headVerdict(sha, [run("CI"), run("Release", "failure")], []), [], "the release workflows aren't checks")
+  })
+})
+
+describe("the tag", () => {
+  const base = { subject: "ghost 0.1.24 (#160)", version: "0.1.24", onMain: true, tagAt: "", head: "h", released: false, newest: "v0.1.23" }
+  it("goes on main's head when it is a version merge, once", () => {
+    assert.equal(tagDecision(base).tag, "v0.1.24")
+    assert.equal(tagDecision({ ...base, onMain: false }).tag, "", "a run by hand on another branch tags nothing")
+    assert.equal(tagDecision({ ...base, subject: "Next Turn (#157)" }).tag, "")
+    assert.equal(tagDecision({ ...base, version: "0.1.25" }).tag, "", "the subject and package.json agree")
+    assert.equal(tagDecision({ ...base, tagAt: "other" }).tag, "", "a tag on another commit stops it")
+    assert.equal(tagDecision({ ...base, tagAt: "h", released: true }).tag, "")
+    assert.equal(tagDecision({ ...base, newest: "v0.1.24" }).tag, "")
+  })
+
+  it("starts the release again when the tag came and its release didn't", () => {
+    assert.deepEqual(tagDecision({ ...base, tagAt: "h" }), { tag: "v0.1.24", existing: true, reason: "v0.1.24 is tagged but has no GitHub Release: starting the release again" })
   })
 })

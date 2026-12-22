@@ -7,6 +7,7 @@
 //   node scripts/release.mjs notes [--to REF]           the notes: merged pull requests' titles since the last tag, grouped
 //   node scripts/release.mjs bump VERSION               package.json's version set to VERSION
 //   node scripts/release.mjs tag-due                    tag=vX.Y.Z when main's head is a version merge not yet tagged
+//                                                       (existing=1: tagged, but its GitHub Release never came)
 //   node scripts/release.mjs status --due 0|1 --reason TEXT [--run-url URL] [--dry-run]
 //
 // GitHub is read with gh (GH_TOKEN); git reads this checkout, which needs its tags (fetch-depth 0).
@@ -86,13 +87,51 @@ const newer = (a, b) => {
 export function decide({ now, event, tag, pkgVersion, merges, openPulls, red }) {
   const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }).format(now)
   if (event === "schedule" && (day === "Sat" || day === "Sun")) return { due: false, reason: "it's the weekend in California: releases are cut on weekdays" }
-  if (openPulls.length) return { due: false, reason: `the version pull request #${openPulls[0].number} (${openPulls[0].title}) is still open: the next waits until it lands through the merge line or is closed` }
+  if (openPulls.length) return { due: false, reason: `the version pull request #${openPulls[0].number} is still open: the next waits until it lands through the merge line or is closed` }
   const last = tag ? tag.slice(1) : "0.0.0"
   if (newer(pkgVersion, last)) return { due: false, reason: `package.json says ${pkgVersion} but ${tag || "no tag"} is the newest tag: release-tag tags it, or it needs a look` }
   if (!merges.length) return { due: false, reason: `nothing has merged since ${tag || "the start"}` }
   if (red.length) return { due: false, reason: `main isn't green, and no release is cut from a red main: ${red.join("; ")}` }
   const version = bumpPatch(last)
   return { due: true, version, reason: `${merges.length} merged since ${tag}, and main is green: ghost ${version}` }
+}
+
+/** Words for what keeps main's head from counting as green, from its own runs (each workflow's newest attempt) and
+ *  each check workflow's newest finished push run on main (for one that path filters left off the head): [] when
+ *  green. A head with no CI run of its own, or one still running, isn't green. */
+export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
+  const out = []
+  const newest = new Map()
+  for (const r of headRuns) {
+    if (NOT_CHECKS.has(r.name)) continue
+    const key = r.workflow_id ?? r.name
+    const had = newest.get(key)
+    if (!had || `${r.created_at}|${r.run_attempt ?? 1}` > `${had.created_at}|${had.run_attempt ?? 1}`) newest.set(key, r)
+  }
+  const runs = [...newest.values()]
+  const short = String(sha).slice(0, 7)
+  if (!runs.some((r) => r.name === required)) out.push(`${required} hasn't run on main's head ${short} yet`)
+  for (const r of runs) {
+    if (r.status !== "completed") out.push(`${r.name} is still running on ${short} (${r.html_url})`)
+    else if (!["success", "neutral", "skipped"].includes(r.conclusion)) out.push(`${r.name}: ${r.conclusion} on ${short} (${r.html_url})`)
+  }
+  const onHead = new Set(runs.map((r) => r.name))
+  for (const r of newestOnMain) if (!onHead.has(r.name) && !["success", "neutral", "skipped"].includes(r.conclusion)) out.push(`${r.name}: ${r.conclusion} (${r.html_url})`)
+  return out
+}
+
+/** Whether main's head is a version to tag: {tag, existing, reason}. existing: the tag is there, on this commit, but its
+ *  GitHub Release never came (a start that failed after the tag), so the release is started again. */
+export function tagDecision({ subject, version, onMain, tagAt, head, released, newest }) {
+  const m = subject.match(VERSION_SUBJECT)
+  const tag = `v${version}`
+  if (!onMain) return { tag: "", reason: "the commit checked out isn't on main: only main's version merges are tagged" }
+  if (!m || m[1] !== version) return { tag: "", reason: `main's head isn't a version merge ("${subject}")` }
+  if (tagAt && tagAt !== head) return { tag: "", reason: `${tag} exists on another commit (${tagAt.slice(0, 7)})` }
+  if (tagAt && released) return { tag: "", reason: `${tag} is tagged and released already` }
+  if (tagAt) return { tag, existing: true, reason: `${tag} is tagged but has no GitHub Release: starting the release again` }
+  if (newest && !newer(version, newest.slice(1))) return { tag: "", reason: `${version} isn't newer than ${newest}` }
+  return { tag, reason: `main's head is ghost ${version}, not yet tagged` }
 }
 
 export function statusBody(old, text) {
@@ -135,16 +174,18 @@ function changes(to = "origin/main", since = undefined) {
   })
 }
 
-/** Each check workflow's newest finished run from a push to main that wasn't green. */
+/** What keeps main's head from being green (headVerdict), read from GitHub. */
 function redOnMain() {
-  const red = []
+  const sha = git("rev-parse", "origin/main")
+  const headRuns = ghJson(`repos/${REPO}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs
+  const newestOnMain = []
   for (const w of ghJson(`repos/${REPO}/actions/workflows?per_page=100`).workflows) {
     if (w.state !== "active" || NOT_CHECKS.has(w.name)) continue
     const runs = ghJson(`repos/${REPO}/actions/workflows/${w.id}/runs?branch=main&event=push&status=completed&per_page=20`).workflow_runs
     const last = runs.find((r) => r.conclusion !== "cancelled")
-    if (last && !["success", "neutral", "skipped"].includes(last.conclusion)) red.push(`${w.name}: ${last.conclusion} (${last.html_url})`)
+    if (last) newestOnMain.push({ name: w.name, conclusion: last.conclusion, html_url: last.html_url })
   }
-  return red
+  return headVerdict(sha, headRuns, newestOnMain)
 }
 
 function emit(kv) {
@@ -171,21 +212,39 @@ function main(argv) {
     const tag = newestTag()
     const merges = changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject))
     const pkgVersion = JSON.parse(git("show", "origin/main:package.json")).version
-    const openPulls = ghJson(`repos/${REPO}/pulls?state=open&per_page=100`).filter((p) => VERSION_SUBJECT.test(p.title) || p.head.ref.startsWith("release-"))
+    // this repository's own branches only: a fork's pull request named like one holds nothing
+    const openPulls = ghJson(`repos/${REPO}/pulls?state=open&per_page=100`)
+      .filter((p) => p.head?.repo?.full_name === REPO && (VERSION_SUBJECT.test(p.title) || p.head.ref.startsWith("release-")))
     const red = merges.length ? redOnMain() : []
     const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red })
     emit({ due: d.due ? "1" : "0", version: d.version ?? "", reason: d.reason })
   } else if (cmd === "tag-due") {
-    const subject = git("log", "-1", "--format=%s", "HEAD")
-    const m = subject.match(VERSION_SUBJECT)
+    const head = git("rev-parse", "HEAD")
     const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version
     const tag = `v${version}`
-    const tagged = git("tag", "-l", tag) === tag
-    const last = newestTag("HEAD")
-    if (!m || m[1] !== version) emit({ tag: "", reason: `main's head isn't a version merge ("${subject}")` })
-    else if (tagged) emit({ tag: "", reason: `${tag} exists already` })
-    else if (last && !newer(version, last.slice(1))) emit({ tag: "", reason: `${version} isn't newer than ${last}` })
-    else emit({ tag, reason: `main's head is ghost ${version}, not yet tagged` })
+    let onMain = false
+    try {
+      onMain = git("rev-parse", "origin/main") === head
+    } catch {
+      onMain = false
+    }
+    let tagAt = ""
+    try {
+      tagAt = git("rev-parse", `refs/tags/${tag}^{commit}`)
+    } catch {
+      tagAt = ""
+    }
+    let released = false
+    if (tagAt === head) {
+      try {
+        gh("release", "view", tag, "-R", REPO, "--json", "tagName")
+        released = true
+      } catch {
+        released = false
+      }
+    }
+    const d = tagDecision({ subject: git("log", "-1", "--format=%s", "HEAD"), version, onMain, tagAt, head, released, newest: newestTag("HEAD") })
+    emit({ tag: d.tag, existing: d.existing ? "1" : "", reason: d.reason })
   } else if (cmd === "status") {
     const due = arg(args, "--due") === "1"
     const runUrl = arg(args, "--run-url")
