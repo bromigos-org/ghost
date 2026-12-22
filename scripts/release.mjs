@@ -129,7 +129,8 @@ export function tagDecision({ subject, version, onMain, tagAt, head, released, n
   const m = subject.match(VERSION_SUBJECT)
   const tag = `v${version}`
   if (!onMain) return { tag: "", reason: "the commit checked out isn't on main: only main's version merges are tagged" }
-  if (!m || m[1] !== version) return { tag: "", reason: `main's head isn't a version merge ("${subject}")` }
+  // the subject is someone's words: it stays out of the (public) log
+  if (!m || m[1] !== version) return { tag: "", reason: "this commit isn't a version merge (\"ghost X.Y.Z\" with package.json at X.Y.Z)" }
   if (tagAt && tagAt !== head) return { tag: "", reason: `${tag} exists on another commit (${tagAt.slice(0, 7)})` }
   if (tagAt && released) return { tag: "", reason: `${tag} is tagged and released already` }
   if (tagAt) return { tag, existing: true, reason: `${tag} is tagged but has no GitHub Release: starting the release again` }
