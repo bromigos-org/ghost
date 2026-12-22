@@ -213,13 +213,23 @@ const heldValues = () => [...new Set(Object.values(store.keys).filter((value) =>
 export function blankKeys(value, given = heldValues()) {
   if (!given.length) return value
   const values = [...given].sort((a, b) => b.length - a.length)
+  const text = (item) => values.reduce((out, key) => (out.includes(key) ? out.split(key).join(BLANK) : out), item)
   const walk = (item, depth) => {
-    if (typeof item === "string") return values.reduce((text, key) => (text.includes(key) ? text.split(key).join(BLANK) : text), item)
-    if (depth > 20 || item === null || typeof item !== "object") return item
-    if (Array.isArray(item)) return item.map((entry) => walk(entry, depth + 1))
+    if (typeof item === "string") return text(item)
+    if (item === null || typeof item !== "object") return item
     const proto = Object.getPrototypeOf(item)
-    if (proto !== Object.prototype && proto !== null) return item
-    return Object.fromEntries(Object.entries(item).map(([name, entry]) => [name, walk(entry, depth + 1)]))
+    if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) return item
+    // Deeper than any tool's result: blanked whole, as its JSON.
+    if (depth > 64) {
+      try {
+        return JSON.parse(text(JSON.stringify(item)))
+      } catch {
+        return item
+      }
+    }
+    if (Array.isArray(item)) return item.map((entry) => walk(entry, depth + 1))
+    // A property's name too.
+    return Object.fromEntries(Object.entries(item).map(([name, entry]) => [text(name), walk(entry, depth + 1)]))
   }
   return walk(value, 0)
 }
@@ -262,6 +272,7 @@ export async function blankRequest(event, given = heldValues()) {
 // before it, for a key split across two writes), of files changed since this session's OpenCode started. Returns the
 // files changed.
 const STARTED = Date.now()
+const CHUNK = 1 << 20
 const scanned = (store.shellScanned ??= new Map())
 export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), since = STARTED - 60_000, given = heldValues(), seen = scanned } = {}) {
   const changed = []
@@ -291,26 +302,36 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
         fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW)
         const stat = fs.fstatSync(fd)
         if (!stat.isFile() || stat.mtimeMs < since) continue
-        const from = Math.max(0, Math.min(seen.get(file) ?? 0, stat.size) - (longest - 1))
+        let from = Math.max(0, Math.min(seen.get(file) ?? 0, stat.size) - (longest - 1))
         if (stat.size <= from) continue
-        const body = Buffer.alloc(stat.size - from)
-        let got = 0
-        while (got < body.length) {
-          const read = fs.readSync(fd, body, got, body.length - got, from + got)
-          if (!read) break
-          got += read
-        }
-        const part = body.subarray(0, got)
+        // In chunks of at most CHUNK bytes, each overlapping the last by a key's length less one: a big output never
+        // in memory whole, and a key across two chunks still found.
+        const chunk = Buffer.alloc(Math.min(CHUNK, stat.size - from))
         let hit = false
-        for (const value of values) {
-          for (let at = part.indexOf(value); at !== -1; at = part.indexOf(value, at + value.length)) {
-            const blank = mark(value.length)
-            for (let done = 0; done < blank.length; ) done += fs.writeSync(fd, blank, done, blank.length - done, from + at + done)
-            part.fill(0, at, at + value.length)
-            hit = true
+        while (from < stat.size) {
+          let got = 0
+          while (got < chunk.length && from + got < stat.size) {
+            const read = fs.readSync(fd, chunk, got, Math.min(chunk.length - got, stat.size - from - got), from + got)
+            if (!read) break
+            got += read
           }
+          if (!got) break
+          const part = chunk.subarray(0, got)
+          for (const value of values) {
+            for (let at = part.indexOf(value); at !== -1; at = part.indexOf(value, at + value.length)) {
+              const blank = mark(value.length)
+              for (let done = 0; done < blank.length; ) done += fs.writeSync(fd, blank, done, blank.length - done, from + at + done)
+              part.fill(0, at, at + value.length)
+              hit = true
+            }
+          }
+          if (from + got >= stat.size) {
+            from += got
+            break
+          }
+          from += Math.max(1, got - (longest - 1))
         }
-        seen.set(file, from + got)
+        seen.set(file, from)
         if (hit) changed.push(file)
       } catch {
       } finally {

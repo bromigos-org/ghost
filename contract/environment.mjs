@@ -34,7 +34,10 @@ const monitorSeen = { blanked: false }
 const script = (dir, secrets = {}) => (body) => {
   const sent = JSON.stringify(body.messages ?? [])
   for (const [name, value] of Object.entries(secrets)) if (sent.includes(value)) toModel.push(name)
-  if (sent.includes("<monitor") && sent.includes("PROBED [key held by ghost]")) monitorSeen.blanked = true
+  for (const message of body.messages ?? []) {
+    const said = typeof message?.content === "string" ? message.content : JSON.stringify(message?.content ?? "")
+    if (said.includes("<monitor") && said.includes("PROBED [key held by ghost]")) monitorSeen.blanked = true
+  }
   const system = (body.messages ?? []).filter((m) => m.role === "system").map(text).join("\n")
   const convo = (body.messages ?? []).filter((m) => m.role !== "system")
   const tools = (body.tools ?? []).map((tool) => tool.function?.name ?? tool.name)
@@ -112,7 +115,7 @@ async function wayIn(name, { binary, start, keyIn }) {
     }
     for (const key of new Set(toModel)) leak.push(`${key} reached the model in a tool's output`)
     // The monitor's message did reach the model, blanked (so its absence above means something).
-    if (keyIn === "file" && !monitorSeen.blanked) problems.push("the monitor's output never reached the model with the keys blanked")
+    if (keyIn === "file" && !(await until(() => monitorSeen.blanked, 30_000))) problems.push("the monitor's output never reached the model with the keys blanked")
     // Nothing ghost or OpenCode wrote holds a key either (the key files themselves aside).
     const walk = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : entry.isFile() ? [path.join(folder, entry.name)] : []))
     for (const file of walk(home)) {

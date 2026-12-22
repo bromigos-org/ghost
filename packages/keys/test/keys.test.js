@@ -220,3 +220,30 @@ test("a model request's text body has held keys blanked, with its own length; an
   await blankRequest(clean, [KEY])
   assert.equal(clean.request, same, "nothing held in it: the same request")
 })
+
+test("a key is blanked in a property's name, and however deep it is", async () => {
+  const { blankKeys, BLANK } = await import("../src/index.js")
+  let deep = { [KEY]: KEY }
+  for (let n = 0; n < 100; n++) deep = { next: deep }
+  const out = JSON.stringify(blankKeys(deep, [KEY]))
+  assert.ok(!out.includes(KEY))
+  assert.ok(out.includes(`{"${BLANK}":"${BLANK}"}`))
+})
+
+test("a big shell output is read in chunks, and a key across two chunks is still found", async () => {
+  const { blankShellFiles } = await import("../src/index.js")
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "keys-big-"))
+  const folder = path.join(data, "opencode", "shell", "abc")
+  fs.mkdirSync(folder, { recursive: true })
+  const out = path.join(folder, "sh_big.out")
+  const cut = (1 << 20) - 5          // the key starts 5 bytes before the first chunk ends
+  fs.writeFileSync(out, Buffer.concat([Buffer.alloc(cut, "a"), Buffer.from(KEY), Buffer.alloc(3 << 20, "b"), Buffer.from(KEY)]))
+  try {
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since: 0, seen: new Map() }), [out])
+    const after = fs.readFileSync(out)
+    assert.equal(after.indexOf(KEY), -1)
+    assert.equal(after.length, cut + KEY.length * 2 + (3 << 20))
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true })
+  }
+})

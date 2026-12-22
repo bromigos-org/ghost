@@ -780,9 +780,10 @@ password of the local server a session runs on is kept out of the same places.
 
 A key a program finds some other way and prints is blanked (`[key held by ghost]`) in what goes back: a tool's result
 or error, a monitor's output in any request to a model, the session's log (and what reads it, such as BRODEC), and
-OpenCode's own copy of a shell's output on disk, overwritten in place once the call ends. On Linux, OpenCode's process
-is made non-dumpable, so its memory, environment and maps in `/proc` are closed to the programs a job starts, whatever
-`kernel.yama.ptrace_scope` says. `contract/environment.mjs` checks all of this through `ghost run`, the terminal screen
+OpenCode's own copy of a shell's output on disk, overwritten in place once the call ends. On Linux, ghost asks the system to make OpenCode's
+process non-dumpable (`prctl`), so its memory, environment and maps in `/proc` are closed to the programs a job
+starts, whatever `kernel.yama.ptrace_scope` says. Where that call can't be made (no C library to load, or it is
+refused), OpenCode stays as readable to your own programs as any other of yours. `contract/environment.mjs` checks all of this through `ghost run`, the terminal screen
 and `ghost serve`, with stand-in keys.
 
 Only what talks to a model reads a key: a session, `ghost doctor --models --check` and `ghost config --check`. `ghost
