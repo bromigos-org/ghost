@@ -229,5 +229,8 @@ describe("the last release", () => {
     assert.equal(newestOf([]), null)
     const d = decide({ now: new Date("2026-12-21T16:00:00Z"), event: "schedule", tag: newestOf(["v0.1.23", "v0.2.0"]), pkgVersion: "0.1.23", merges: [{ subject: "x (#1)" }], openPulls: [], red: [] })
     assert.equal(d.version, "0.2.1", "never a v0.1.24 under a released v0.2.0")
+    const off = decide({ now: new Date("2026-12-21T16:00:00Z"), event: "schedule", tag: "v0.2.0", pkgVersion: "0.1.23", merges: [{ subject: "x (#1)" }], openPulls: [], red: [], tagOnMain: false })
+    assert.equal(off.due, false, "a newest release that isn't on main stops the schedule")
+    assert.match(off.reason, /v0\.2\.0 isn't on main/)
   })
 })
