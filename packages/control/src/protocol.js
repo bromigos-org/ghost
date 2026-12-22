@@ -163,15 +163,21 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       const folder = params.folder ?? (meta.folder && fs.statSync(meta.folder, { throwIfNoEntry: false })?.isDirectory() ? meta.folder : null)
       need(folder, "the session's own folder is not on this computer: name one (params.folder)")
       need(fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory(), `no folder ${folder}`)
+      let started = null
       const opened = await mirror.fork(key, {
         folder,
         again: params.again === true,
-        startSession: ({ folder: where, text, title }) => engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny" }),
+        startSession: ({ folder: where, text, title }) => ((started = { folder: where, title }), engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny" })),
       })
       // The session handed back is one the socket answers for at once: its event stream exists, so
-      // events.read, events.follow, steer and diff all find it (an imported one has run nothing yet).
+      // sessions.list lists it and events.read, events.follow, steer and diff all find it (an imported one
+      // has run nothing yet). The engine starts the stream when it can (`track`); when it did not, the
+      // stream starts here, so it never depends on which engine runs the session.
       const session = opened.already ? opened.already.session : opened.session
       await engine.track?.(session)
+      if (log && !sessionInfo(eventsDir, session)) {
+        await log.emit(session, "session.started", { job: "lead", folder: started?.folder ?? folder, title: started?.title ?? null, mode: "ask" }, { actor: "ghost" })
+      }
       if (opened.already) return { session, continued: false, behind: opened.behind, ...(opened.already.native ? { native: true, delivered: opened.already.turns != null } : {}) }
       return { session, continued: true, mode: "ask", bundle: opened.bundle }
     },
