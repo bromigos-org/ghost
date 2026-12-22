@@ -92,13 +92,33 @@ test("an engine that starts the stream itself gets no second session.started fro
     const log = createEventLog({ sinks: [jsonlSink(eventsDir)] })
     const mirror = createMirror({ root: path.join(runtime, "state", "mirrors"), discovery: createDiscovery({ env: {}, home }), companyOf: companyResolver({ company: "acme", env: {} }), log, eventsDir })
     await mirror.sync()
-    // Like the OpenCode engine (adapters/opencode/lib/translate.js `track`): its own session.started, once.
-    const engine = { ...quietEngine(), track: async (session) => log.emit(session, "session.started", { job: "lead", engine: { name: "tracking" } }, { actor: "engine" }) }
+    // Like the OpenCode engine (adapters/opencode/lib/translate.js `track`): it writes its own session.started,
+    // once per session it knows (`ensure` keeps them in `known`), never again for the same one.
+    const tracked = []
+    const known = new Set()
+    const engine = {
+      ...quietEngine(),
+      track: async (session) => {
+        tracked.push(session)
+        if (known.has(session)) return
+        known.add(session)
+        await log.emit(session, "session.started", { job: "lead", engine: { name: "tracking" } }, { actor: "engine" })
+      },
+    }
     const control = createControl({ engine, eventsDir, version: "t", mirror, log })
-    const source = (await control.handle({ id: 1, method: "sessions.list" })).result.sessions.find((row) => row.mirror)
-    const opened = (await control.handle({ id: 1, method: "sessions.continue", params: { session: source.session, folder: runtime } })).result
-    const events = (await control.handle({ id: 1, method: "events.read", params: { session: opened.session } })).result.events
-    assert.deepEqual(events.map((event) => [event.type, event.actor]), [["session.started", "engine"]])
+    const call = async (method, params) => (await control.handle({ id: 1, method, params })).result
+    const source = (await call("sessions.list")).sessions.find((row) => row.mirror)
+    const opened = await call("sessions.continue", { session: source.session, folder: runtime })
+    assert.deepEqual(tracked, [opened.session], "the control hands the new session to the engine's track")
+    const starts = async () => (await call("events.read", { session: opened.session })).events.map((event) => [event.type, event.actor])
+    // The engine's own start, and none from the control (actor "ghost"): the control writes one only when
+    // the stream is still missing after track.
+    assert.deepEqual(await starts(), [["session.started", "engine"]])
+    assert.ok((await call("sessions.list")).sessions.some((row) => row.session === opened.session && row.continues?.ref === source.mirror.ref))
+    // Continued again: track runs again, the stream already exists, and there is still exactly one start.
+    assert.equal((await call("sessions.continue", { session: source.session, folder: runtime })).session, opened.session)
+    assert.deepEqual(tracked, [opened.session, opened.session])
+    assert.deepEqual(await starts(), [["session.started", "engine"]])
   } finally {
     fs.rmSync(runtime, { recursive: true, force: true })
   }
