@@ -120,11 +120,16 @@ test("a stop ends the program, and the next message carries the history over", a
 })
 
 test("idle programs end: after their time, and past the most kept", async (t) => {
+  // The idle clock is the test's own (the adapter's only timers are its idle ones): a busy machine, however slow its
+  // programs start, can't end one before its time or keep one after it.
+  t.mock.timers.enable({ apis: ["setTimeout"] })
   const { step, models } = rig(t, { settings: { idleMs: 300, maxIdle: 2 } })
   for (const session of ["a", "b", "c"]) await step([user(session)], { session })
   assert.deepEqual([...models.sessions.keys()], ["b", "c"], "the longest idle goes first")
-  await new Promise((done) => setTimeout(done, 500))
-  assert.equal(models.sessions.size, 0)
+  t.mock.timers.tick(299)
+  assert.equal(models.sessions.size, 2, "not before their time")
+  t.mock.timers.tick(1)
+  assert.equal(models.sessions.size, 0, "and at it")
 })
 
 test("a request with no tools is one answer from a program of its own", async (t) => {
