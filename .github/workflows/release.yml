@@ -4,6 +4,8 @@ name: Release
 # that tag, after the tests pass and the packed package installs and runs. install.sh installs from the
 # latest release while the package isn't on npm, and checks it against that sha256.
 #
+# The notes are the merged pull requests' titles since the last tag, grouped (scripts/release.mjs notes).
+#
 # Never without a Mac: the macOS job (mac.yml) must have passed on this very commit. When main's run already
 # passed on it, that counts; else it runs here first. With no macOS runner free, the release waits and the job is
 # asked for again (macos-retry.yml).
@@ -11,6 +13,8 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # release-tag.yml starts it on the tag it pushed (a tag pushed with a workflow's own token starts nothing)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,6 +22,7 @@ permissions:
 jobs:
   before:
     name: Has this commit passed on a Mac?
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -58,6 +63,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the tags, for the notes
           persist-credentials: false
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -81,13 +87,22 @@ jobs:
         run: |
           npm install --global --prefix "$RUNNER_TEMP/try" --no-audit --no-fund ./bromigos-ghost.tgz
           "$RUNNER_TEMP/try/bin/ghost" --help > /dev/null
+      - name: The notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            node scripts/release.mjs notes --to "$TAG"
+            echo
+            echo "Install: curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --version ${TAG#v}"
+            echo
+            echo "bromigos-ghost.tgz is the npm package (npm pack of this tag); bromigos-ghost.tgz.sha256 is its checksum, which install.sh checks. On bromigOS, \`bromigos update\` brings it a few hours later."
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" bromigos-ghost.tgz bromigos-ghost.tgz.sha256 \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ghost $TAG" \
-            --notes "Install: curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --version ${TAG#v}
-
-          bromigos-ghost.tgz is the npm package (npm pack of this tag); bromigos-ghost.tgz.sha256 is its checksum, which install.sh checks."
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ghost $TAG" --notes-file "$RUNNER_TEMP/notes.md"

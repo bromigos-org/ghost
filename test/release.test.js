@@ -1,0 +1,113 @@
+// The scheduled release (scripts/release.mjs): when a weekday's run opens the version pull request and why
+// not, the notes from merged pull requests' titles, the version bump, and the status issue's text.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { describe, it } from "node:test"
+import { bumpPatch, decide, groupOf, line, notes, sayTime, setVersion, statusBody } from "../scripts/release.mjs"
+import { tempDir } from "./temp.js"
+
+const MONDAY = new Date("2026-12-21T16:00:00Z")
+const base = { now: MONDAY, event: "schedule", tag: "v0.1.23", pkgVersion: "0.1.23", merges: [{ subject: "Next Turn (#157)" }], openPulls: [], red: [] }
+
+describe("the release decision", () => {
+  it("is due when something merged and main is green", () => {
+    assert.deepEqual(decide(base), { due: true, version: "0.1.24", reason: "1 merged since v0.1.23, and main is green: ghost 0.1.24" })
+  })
+
+  it("says why not", () => {
+    assert.match(decide({ ...base, merges: [] }).reason, /^nothing has merged since v0\.1\.23$/)
+    assert.match(decide({ ...base, red: ["CI: failure (https://example.invalid/1)"] }).reason, /main isn't green.*CI: failure/)
+    assert.match(decide({ ...base, openPulls: [{ number: 160, title: "ghost 0.1.24" }] }).reason, /#160 \(ghost 0\.1\.24\) is still open/)
+    assert.match(decide({ ...base, pkgVersion: "0.1.24" }).reason, /package\.json says 0\.1\.24/)
+    for (const d of [{ merges: [] }, { red: ["x"] }, { openPulls: [{ number: 1, title: "t" }] }]) assert.equal(decide({ ...base, ...d }).due, false)
+  })
+
+  it("skips weekends on the schedule, but not by hand", () => {
+    const saturday = new Date("2026-12-26T18:00:00Z")
+    assert.equal(decide({ ...base, now: saturday }).due, false)
+    assert.equal(decide({ ...base, now: saturday, event: "workflow_dispatch" }).due, true)
+  })
+})
+
+describe("the notes", () => {
+  it("group merged pull requests' titles by what they touched, oldest first, version merges left out", () => {
+    const text = notes([
+      { subject: "ghost 0.1.23 (#152)", files: ["package.json"] },
+      { subject: "/fleet: every ghost at work (#150)", files: ["adapters/opencode/tui.jsx", "packages/company/src/fleet.js"] },
+      { subject: "ghost login reaches a store behind the lab's CA (#151)", files: ["packages/account/src/login.js", "bin/ghost.mjs"] },
+      { subject: "Work I started (#149)", files: ["packages/company/src/work.js"] },
+      { subject: "Claude tests: Linux only (#126)", files: ["test/cli.test.js"] },
+    ])
+    assert.equal(text, [
+      "<!-- changes -->",
+      "### Your company, its tickets and sessions", "",
+      "- Work I started ([#149](https://github.com/bromigos-org/ghost/pull/149))",
+      "- /fleet: every ghost at work ([#150](https://github.com/bromigos-org/ghost/pull/150))", "",
+      "### Sign-in, keys and models", "",
+      "- ghost login reaches a store behind the lab's CA ([#151](https://github.com/bromigos-org/ghost/pull/151))", "",
+      "### Tests and tools", "",
+      "- Claude tests: Linux only ([#126](https://github.com/bromigos-org/ghost/pull/126))",
+      "<!-- /changes -->",
+    ].join("\n"))
+  })
+
+  it("withhold a title the privacy scan refuses", () => {
+    const key = ["BROMI", 42].join("-")
+    assert.equal(line(`Fix the thing from ${key} (#9)`), "- (withheld by the privacy check) ([#9](https://github.com/bromigos-org/ghost/pull/9))")
+    assert.equal(line("A direct push"), "- A direct push")
+  })
+
+  it("say so when there is nothing", () => {
+    assert.match(notes([{ subject: "ghost 0.1.24 (#160)", files: ["package.json"] }]), /No changes since the last release/)
+    assert.equal(groupOf(["packages/newthing/src/a.js"]), "Other changes")
+  })
+})
+
+describe("the version", () => {
+  it("is the next patch, written into package.json and nowhere else", () => {
+    assert.equal(bumpPatch("0.1.23"), "0.1.24")
+    const text = '{\n  "name": "@bromigos/ghost",\n  "version": "0.1.23",\n  "engines": { "node": ">=22" }\n}\n'
+    assert.equal(setVersion(text, "0.1.24"), text.replace("0.1.23", "0.1.24"))
+    assert.throws(() => setVersion("{}", "1.0.0"))
+  })
+
+  it("reads the real package.json", () => {
+    const text = fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8")
+    const version = JSON.parse(text).version
+    assert.equal(JSON.parse(setVersion(text, bumpPatch(version))).version, bumpPatch(version))
+  })
+})
+
+describe("the status issue", () => {
+  it("keeps one section, replaced each time", () => {
+    const first = statusBody("", "**No release**, Monday: nothing has merged.")
+    assert.match(first, /## Next release/)
+    const second = statusBody(first, "**Releasing**, Tuesday: 2 merged.")
+    assert.match(second, /<!-- release -->\n\*\*Releasing\*\*, Tuesday: 2 merged\.\n<!-- \/release -->/)
+    assert.doesNotMatch(second, /nothing has merged/)
+    assert.equal(sayTime(MONDAY), "Monday 21 December, 08:00 PST")
+  })
+})
+
+describe("the command line", () => {
+  it("writes notes since the tag before the one asked for", () => {
+    const dir = tempDir("rel-")
+    const run = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.org", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.org" } })
+    run("init", "-q", "-b", "main")
+    fs.mkdirSync(path.join(dir, "scripts"))
+    for (const f of ["release.mjs", "privacy-scan.mjs"]) fs.copyFileSync(path.join(import.meta.dirname, "..", "scripts", f), path.join(dir, "scripts", f))
+    run("add", ".")
+    run("commit", "-q", "-m", "ghost 0.1.1 (#1)")
+    run("tag", "-a", "v0.1.1", "-m", "v0.1.1")
+    fs.mkdirSync(path.join(dir, "docs"))
+    fs.writeFileSync(path.join(dir, "docs", "a.md"), "a\n")
+    run("add", ".")
+    run("commit", "-q", "-m", "Docs: a page (#2)")
+    run("commit", "-q", "--allow-empty", "-m", "ghost 0.1.2 (#3)")
+    run("tag", "-a", "v0.1.2", "-m", "v0.1.2")
+    const out = execFileSync(process.execPath, [path.join(dir, "scripts", "release.mjs"), "notes", "--to", "v0.1.2"], { encoding: "utf8" })
+    assert.equal(out.trim(), "<!-- changes -->\n### Docs\n\n- Docs: a page ([#2](https://github.com/bromigos-org/ghost/pull/2))\n<!-- /changes -->")
+  })
+})

@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+// ghost's scheduled releases (README, "Releases"): whether a weekday's run opens the version pull request,
+// the version it brings, the notes, and whether a merge to main is a version to tag. The workflows
+// (.github/workflows/release-schedule.yml, release-tag.yml, release.yml) run it.
+//
+//   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, reason= (and to $GITHUB_OUTPUT)
+//   node scripts/release.mjs notes [--to REF]           the notes: merged pull requests' titles since the last tag, grouped
+//   node scripts/release.mjs bump VERSION               package.json's version set to VERSION
+//   node scripts/release.mjs tag-due                    tag=vX.Y.Z when main's head is a version merge not yet tagged
+//   node scripts/release.mjs status --due 0|1 --reason TEXT [--run-url URL] [--dry-run]
+//
+// GitHub is read with gh (GH_TOKEN); git reads this checkout, which needs its tags (fetch-depth 0).
+
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { scanText } from "./privacy-scan.mjs"
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+export const REPO = "bromigos-org/ghost"
+const URL = `https://github.com/${REPO}`
+export const VERSION_SUBJECT = /^ghost (\d+\.\d+\.\d+)(?: \(#\d+\))?$/
+const TAG = /^v(\d+)\.(\d+)\.(\d+)$/
+export const STATUS_LABEL = "release-schedule"
+const STATUS_TITLE = "Release schedule: what goes out next, and why not"
+// The workflows that are the release itself, not a test of main.
+const NOT_CHECKS = new Set(["Release", "Publish to npm", "release-schedule", "release-tag", "macOS runner", "Install from the public address"])
+
+// Each change goes under the first group whose paths it touches; the order is the notes' order.
+export const GROUPS = [
+  ["Your company, its tickets and sessions", ["packages/company/", "packages/tickets/", "packages/tasks/", "packages/session/", "packages/control/"]],
+  ["The sandbox and Claude Code", ["packages/box/", "packages/claude/", "packages/guard/", "packages/trust/"]],
+  ["Bringing sessions in", ["packages/transfer/"]],
+  ["Sign-in, keys and models", ["packages/account/", "packages/keys/", "packages/gateway/", "packages/providers/"]],
+  ["Ghosts, jobs and review", ["packages/delegate/", "packages/review/", "packages/jobs/", "packages/mcp/", "packages/servers/", "packages/context/"]],
+  ["In the terminal", ["adapters/", "opencode-layer/", "bin/", "packages/brand/"]],
+  ["Installing", ["install.sh"]],
+  ["Docs", ["docs/", "README.md"]],
+  ["Tests and tools", ["test/", "contract/", "scripts/", ".github/", "bench/"]],
+]
+
+export function groupOf(files) {
+  for (const [name, prefixes] of GROUPS) if (files.some((f) => prefixes.some((p) => f === p || f.startsWith(p)))) return name
+  return "Other changes"
+}
+
+/** One change's line: its title, the pull request linked; withheld when the privacy scan refuses it. */
+export function line(subject) {
+  const m = subject.match(/^(.*?)\s*\(#(\d+)\)$/)
+  const title = m ? m[1] : subject
+  const words = scanText("notes", title).length ? "(withheld by the privacy check)" : title
+  return m ? `- ${words} ([#${m[2]}](${URL}/pull/${m[2]}))` : `- ${words}`
+}
+
+/** The notes for [{subject, files}] (newest first, as git logs them), grouped, between the markers
+ *  bromigOS's package pull request reads them by. */
+export function notes(changes) {
+  const kept = changes.filter((c) => !VERSION_SUBJECT.test(c.subject))
+  if (!kept.length) return "<!-- changes -->\nNo changes since the last release.\n<!-- /changes -->"
+  const byGroup = new Map([...GROUPS.map(([g]) => [g, []]), ["Other changes", []]])
+  for (const c of [...kept].reverse()) byGroup.get(groupOf(c.files)).push(line(c.subject))
+  const parts = [...byGroup].filter(([, lines]) => lines.length).map(([g, lines]) => `### ${g}\n\n${lines.join("\n")}`)
+  return `<!-- changes -->\n${parts.join("\n\n")}\n<!-- /changes -->`
+}
+
+export function bumpPatch(version) {
+  const [a, b, c] = version.split(".").map(Number)
+  return `${a}.${b}.${c + 1}`
+}
+
+/** package.json's text with its version set, nothing else touched. */
+export function setVersion(text, version) {
+  const out = text.replace(/("version"\s*:\s*")[^"]+(")/, `$1${version}$2`)
+  if (out === text && !text.includes(`"version": "${version}"`)) throw new Error("package.json has no version line")
+  return out
+}
+
+const newer = (a, b) => {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]
+  return false
+}
+
+/** {due, reason, version} for a weekday's run. */
+export function decide({ now, event, tag, pkgVersion, merges, openPulls, red }) {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }).format(now)
+  if (event === "schedule" && (day === "Sat" || day === "Sun")) return { due: false, reason: "it's the weekend in California: releases are cut on weekdays" }
+  if (openPulls.length) return { due: false, reason: `the version pull request #${openPulls[0].number} (${openPulls[0].title}) is still open: the next waits until it lands through the merge line or is closed` }
+  const last = tag ? tag.slice(1) : "0.0.0"
+  if (newer(pkgVersion, last)) return { due: false, reason: `package.json says ${pkgVersion} but ${tag || "no tag"} is the newest tag: release-tag tags it, or it needs a look` }
+  if (!merges.length) return { due: false, reason: `nothing has merged since ${tag || "the start"}` }
+  if (red.length) return { due: false, reason: `main isn't green, and no release is cut from a red main: ${red.join("; ")}` }
+  const version = bumpPatch(last)
+  return { due: true, version, reason: `${merges.length} merged since ${tag}, and main is green: ghost ${version}` }
+}
+
+export function statusBody(old, text) {
+  if (!old || !old.includes("<!-- release -->"))
+    old = "The release schedule keeps this issue up to date with its latest decision (README, \"Releases\").\n\n" +
+      "## Next release\n\nEvery weekday morning, when something merged since the last release and main is green: the version pull " +
+      "request; once it merges, the tag, the GitHub Release, and bromigOS's package pull request.\n\n<!-- release -->\nNot run yet.\n<!-- /release -->\n"
+  return old.replace(/<!-- release -->[\s\S]*?<!-- \/release -->/, () => `<!-- release -->\n${text}\n<!-- /release -->`)
+}
+
+export function sayTime(now) {
+  const f = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short" })
+  const p = Object.fromEntries(f.formatToParts(now).map((x) => [x.type, x.value]))
+  return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute} ${p.timeZoneName}`
+}
+
+// ------------------------------------------------------------------ the command line
+
+const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8" }).trim()
+const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim()
+const ghJson = (p) => JSON.parse(gh("api", "-H", "Accept: application/vnd.github+json", p) || "null")
+
+function newestTag(ref = "origin/main") {
+  try {
+    const t = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref)
+    return TAG.test(t) ? t : null
+  } catch {
+    return null
+  }
+}
+
+/** [{subject, files}] on `to`'s first-parent line since the newest tag before it. */
+function changes(to = "origin/main", since = undefined) {
+  since ??= newestTag(`${to}^`) ?? newestTag(to)
+  const range = since ? `${since}..${to}` : to
+  const out = git("log", "--first-parent", "--format=%x1e%s", "--name-only", range)
+  return out.split("\x1e").filter((x) => x.trim()).map((block) => {
+    const [subject, ...files] = block.split("\n").filter(Boolean)
+    return { subject, files }
+  })
+}
+
+/** Each check workflow's newest finished run from a push to main that wasn't green. */
+function redOnMain() {
+  const red = []
+  for (const w of ghJson(`repos/${REPO}/actions/workflows?per_page=100`).workflows) {
+    if (w.state !== "active" || NOT_CHECKS.has(w.name)) continue
+    const runs = ghJson(`repos/${REPO}/actions/workflows/${w.id}/runs?branch=main&event=push&status=completed&per_page=20`).workflow_runs
+    const last = runs.find((r) => r.conclusion !== "cancelled")
+    if (last && !["success", "neutral", "skipped"].includes(last.conclusion)) red.push(`${w.name}: ${last.conclusion} (${last.html_url})`)
+  }
+  return red
+}
+
+function emit(kv) {
+  const lines = Object.entries(kv).map(([k, v]) => `${k}=${String(v ?? "").replace(/\n/g, " ")}`)
+  console.log(lines.join("\n"))
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n")
+  if (process.env.GITHUB_STEP_SUMMARY && "reason" in kv) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${kv.due === "1" ? "Due" : "Skipped"}\n\n${kv.reason}\n\n`)
+}
+
+function arg(args, name, fallback = "") {
+  const i = args.indexOf(name)
+  return i >= 0 ? args[i + 1] : fallback
+}
+
+function main(argv) {
+  const [cmd, ...args] = argv
+  if (cmd === "notes") {
+    const to = arg(args, "--to", "HEAD")
+    console.log(notes(changes(to, arg(args, "--since") || undefined)))
+  } else if (cmd === "bump") {
+    const file = path.join(ROOT, "package.json")
+    fs.writeFileSync(file, setVersion(fs.readFileSync(file, "utf8"), args[0]))
+  } else if (cmd === "due") {
+    const tag = newestTag()
+    const merges = changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject))
+    const pkgVersion = JSON.parse(git("show", "origin/main:package.json")).version
+    const openPulls = ghJson(`repos/${REPO}/pulls?state=open&per_page=100`).filter((p) => VERSION_SUBJECT.test(p.title) || p.head.ref.startsWith("release-"))
+    const red = merges.length ? redOnMain() : []
+    const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red })
+    emit({ due: d.due ? "1" : "0", version: d.version ?? "", reason: d.reason })
+  } else if (cmd === "tag-due") {
+    const subject = git("log", "-1", "--format=%s", "HEAD")
+    const m = subject.match(VERSION_SUBJECT)
+    const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version
+    const tag = `v${version}`
+    const tagged = git("tag", "-l", tag) === tag
+    const last = newestTag("HEAD")
+    if (!m || m[1] !== version) emit({ tag: "", reason: `main's head isn't a version merge ("${subject}")` })
+    else if (tagged) emit({ tag: "", reason: `${tag} exists already` })
+    else if (last && !newer(version, last.slice(1))) emit({ tag: "", reason: `${version} isn't newer than ${last}` })
+    else emit({ tag, reason: `main's head is ghost ${version}, not yet tagged` })
+  } else if (cmd === "status") {
+    const due = arg(args, "--due") === "1"
+    const runUrl = arg(args, "--run-url")
+    const text = `**${due ? "Releasing" : "No release"}**, ${sayTime(new Date())}: ${arg(args, "--reason").replace(/\.$/, "")}.${runUrl ? ` ([the run](${runUrl}))` : ""}`
+    if (args.includes("--dry-run")) return console.log(`would post on the ${STATUS_LABEL} issue: ${text}`)
+    try {
+      gh("label", "create", STATUS_LABEL, "-R", REPO, "--color", "0E8A16", "--description", "The release schedule's decisions (one open issue)")
+    } catch {
+      // there already
+    }
+    const number = gh("issue", "list", "-R", REPO, "--label", STATUS_LABEL, "--state", "open", "--json", "number", "-q", ".[0].number // empty")
+    if (number) {
+      const old = gh("issue", "view", number, "-R", REPO, "--json", "body", "-q", ".body")
+      const body = statusBody(old, text)
+      if (body !== old) gh("issue", "edit", number, "-R", REPO, "--body", body)
+    } else gh("issue", "create", "-R", REPO, "--title", STATUS_TITLE, "--label", STATUS_LABEL, "--body", statusBody("", text))
+    console.log(`posted: ${text}`)
+  } else {
+    console.error("usage: node scripts/release.mjs due|notes|bump|tag-due|status ...")
+    process.exit(2)
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))

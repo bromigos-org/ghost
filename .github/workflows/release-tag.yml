@@ -1,0 +1,64 @@
+name: release-tag
+
+# Tags a version: when the version pull request (release-schedule.yml, or one made by hand: "ghost X.Y.Z")
+# has merged, its merge commit on main gets the tag vX.Y.Z, and the release (release.yml) and npm
+# (publish.yml) workflows are started on that tag. A tag pushed with the workflow's own token starts no
+# workflow by itself, so this starts them; a tag pushed by hand still starts them as before.
+# By hand: a dry run unless dry run is off, which says what it would tag.
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what it would tag, tag nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the tag
+      actions: write # start release.yml and publish.yml on it
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Is main's head a version to tag?
+        id: due
+        run: node scripts/release.mjs tag-due
+      - name: Tag, and start the release
+        if: steps.due.outputs.tag != ''
+        env:
+          TAG: ${{ steps.due.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if [ -n "$DRY_RUN" ]; then echo "would: tag $TAG on $(git rev-parse --short HEAD), then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          git config user.name "ghost release"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "ghost ${TAG#v}" HEAD
+          git push -q origin "refs/tags/$TAG"
+          gh workflow run release.yml -R "$REPO" --ref "$TAG"
+          gh workflow run publish.yml -R "$REPO" --ref "$TAG"
+          echo "Tagged $TAG on $(git rev-parse --short HEAD); release.yml and publish.yml started" | tee -a "$GITHUB_STEP_SUMMARY"

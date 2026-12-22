@@ -1,0 +1,104 @@
+name: release-schedule
+
+# ghost releases itself (README, "Releases"). Every weekday morning, when something merged to main since
+# the last release and main is green, this opens the version pull request: package.json's next patch
+# version, and the notes, written from the merged pull requests' titles (scripts/release.mjs). It lands
+# through the merge line like any other; release-tag.yml then tags its merge commit, release.yml
+# publishes the GitHub Release, and bromigOS's ghost-package workflow opens the pull request that moves
+# its bromigos-ghost package to it.
+#
+# A run that isn't due skips quietly: it passes, and says why in its summary and on the release schedule
+# issue (label `release-schedule`). By hand it's a dry run unless dry run is off: the decision, the
+# version and the notes in the run's summary; nothing pushed, opened or posted.
+#
+# RELEASE_TOKEN (fine-grained, this repository: Contents and Pull requests, read and write) pushes the
+# branch and opens the pull request, so the pull request runs CI: Actions may not open pull requests here,
+# and one opened with the workflow's own token would run none.
+
+on:
+  schedule:
+    - cron: "0 16 * * 1-5" # 8:00 PST, 9:00 PDT
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: decide and write the notes, push and post nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write # the release schedule issue
+
+concurrency:
+  group: release-schedule
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: The version pull request, if one is due
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
+      HAVE_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' && '1' || '' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Is a release due?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -z "$HAVE_RELEASE_TOKEN" ] && [ -z "$DRY_RUN" ]; then
+            printf 'due=0\nreason=%s\n' "the secret RELEASE_TOKEN is missing, so the version pull request can't be opened with CI" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node scripts/release.mjs due --event "$EVENT"
+      - name: The version pull request
+        id: pr
+        if: steps.decide.outputs.due == '1'
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main)
+          body=$RUNNER_TEMP/body.md
+          {
+            echo "Version $VERSION: what merged since $tag. Once this merges, release-tag tags \`v$VERSION\` on its merge commit, release publishes the GitHub Release with these notes, and bromigOS's bromigos-ghost follows."
+            echo
+            node scripts/release.mjs notes --to origin/main --since "$tag"
+            echo
+            echo "Opened by the release schedule (.github/workflows/release-schedule.yml)."
+          } > "$body"
+          node scripts/release.mjs bump "$VERSION"
+          git --no-pager diff
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$DRY_RUN" ]; then echo "would: push release-$VERSION and open \"ghost $VERSION\""; exit 0; fi
+          git config user.name "ghost release"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -B "release-$VERSION"
+          git commit -q -am "ghost $VERSION"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "release-$VERSION"
+          url=$(gh pr create -R "$REPO" --base main --head "release-$VERSION" --title "ghost $VERSION" --body-file "$body")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Opened $url" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Post the decision
+        if: always() && steps.decide.outputs.reason != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DUE: ${{ steps.decide.outputs.due }}
+          REASON: ${{ steps.decide.outputs.reason }}
+          OPENED: ${{ steps.pr.outputs.url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/release.mjs status --due "$DUE" --reason "$REASON" --run-url "${OPENED:-$RUN_URL}" ${DRY_RUN:+--dry-run}

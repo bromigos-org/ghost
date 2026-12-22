@@ -9,6 +9,8 @@ name: Publish to npm
 on:
   push:
     tags: ["v*.*.*"]
+  # release-tag.yml starts it on the tag it pushed (a tag pushed with a workflow's own token starts nothing)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,7 +18,7 @@ permissions:
 jobs:
   publish:
     name: Publish ${{ github.ref_name }}
-    if: vars.NPM_PUBLISH == 'true'
+    if: vars.NPM_PUBLISH == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment: npm
