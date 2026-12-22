@@ -1,0 +1,13 @@
+{
+  "name": "@ghost-shift/harness-plugins",
+  "version": "0.1.0",
+  "description": "Agent Plugins in ghost: a plugin's manifest read and checked, before anything is installed. No host program imports.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
