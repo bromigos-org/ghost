@@ -1461,9 +1461,15 @@ function instrumentFrame(width, title, reading) {
     const used = parts.reduce((n, p) => n + Bun.stringWidth(p.text), 0)
     rows.push([partOf("│  "), ...parts, partOf(" ".repeat(Math.max(0, size - used)) + "  │")])
   }
-  const rule = (label) => {
-    const text = fit(label, size)
-    rows.push([partOf("├─ "), partOf(text, "ink2"), partOf(" " + "─".repeat(width - 5 - Bun.stringWidth(text)) + "┤")])
+  // A section rule; `right` is a heading of its own set at column `at` (or 3 spaces after the label, if that is further).
+  const rule = (label, right = null, at = 0) => {
+    let text = fit(label, size)
+    if (right) {
+      const tail = fit(right, size)
+      text += " ".repeat(Math.max(3, at - Bun.stringWidth(text))) + tail
+      if (Bun.stringWidth(text) > size) text = fit(text, size)
+    }
+    rows.push([partOf("├─ "), partOf(text, "ink2"), partOf(" " + "─".repeat(Math.max(0, width - 5 - Bun.stringWidth(text))) + "┤")])
   }
   const finish = (keys) => {
     line(partOf(keys, "ink2"))
@@ -1497,7 +1503,8 @@ function holdPage(reading, width, picked) {
   const release = (g) => g.frees ? g.frees.words + (g.frees.at == null ? "" : ` ${turnTime.format(g.frees.at)}`) : ""
   const selected = gates.find((g) => g.key === picked) ?? top ?? github
   // The cause first when the board can name it (free slots, starts held by GitHub's hourly limit), else the biggest pile.
-  const pile = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${top.cards} ${top.key === "runners" ? "runs" : "cards"}` : "No known holds"
+  const count = (gate) => (gate.jobs ? `${gate.floor ? "at least " : ""}${gate.cards} jobs` : `${gate.cards} ${gate.key === "runners" ? "runs" : "cards"}`)
+  const pile = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${count(top)}` : "No known holds"
   const headline = board.cause
     ? `${board.cause.words}${board.cause.at ? `, back ${turnTime.format(board.cause.at)}` : ""}   /   ${pile}`
     : pile + (github.cards && top !== github ? `   /   GitHub holds ${github.cards} starts${github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""}` : "")
@@ -1513,7 +1520,7 @@ function holdPage(reading, width, picked) {
       partOf(unknown ? "?      " : `${glyph} ${number(cards).padStart(3)}  `, active ? "accentText" : "ink2")]
     let why = unknown ? "not read" : gate.why || (cards ? "Waiting" : "Clear")
     if (gauge && !pools) {
-      const unit = key === "github" ? "left" : key === "slots" ? "used" : "testing"
+      const unit = key === "github" ? "left" : key === "slots" ? "started" : "testing"
       parts.push(partOf(`${gateRail(gauge.used, gauge.of)}${gauge.used}/${gauge.of} ${unit}  `, "info"))
       if (key === "github") why = why.replace(/^Not started · GitHub's allowance is /, "")
       if (key === "slots" && why.includes("GitHub")) why = `${gauge.of - gauge.used} free; GitHub holds starts`
@@ -1528,15 +1535,19 @@ function holdPage(reading, width, picked) {
     for (const pool of pools ?? []) {
       const { running, max, queued } = pool
       // A size the lab's files give can be older than the runs, or count something else: more running than it says is
-      // "size not known", never a full or broken rail.
-      const sized = max != null && running <= max
-      const meter = sized ? `${gateRail(running, max)}${running}/${max} running · ${queued} queued` : `${running} running · ${queued} queued · size not known`
+      // "size not known", never a full or broken rail. The lab's pools are jobs: running, and waiting for a machine
+      // ("at least" while the pool is at its most). A number not read is "?".
+      const sized = max != null && running != null && running <= max
+      const n = (value) => (value == null ? "?" : value)
+      const meter = pool.jobs
+        ? `${sized ? gateRail(running, max) : ""}${n(running)}${sized ? `/${max}` : ""} jobs running · ${pool.atMost ? "at least " : ""}${n(queued)} waiting${pool.atMost ? " · at its most" : ""}`
+        : sized ? `${gateRail(running, max)}${running}/${max} running · ${queued} queued` : `${running} running · ${queued} queued · size not known`
       line(partOf("    " + field(pool.label, Math.min(29, size - meter.length - 4)), "ink2"), partOf(meter, "info"))
     }
     for (const row of rows.slice(start)) { row.gate = key; row.active = active }
   }
   const g = selected
-  rule(`${g.label.toUpperCase()}  /  ${g.state === "unknown" ? "? not read" : `${g.cards} waiting`}`)
+  rule(`${g.label.toUpperCase()}  /  ${g.state === "unknown" ? "? not read" : `${g.jobs && g.floor ? "at least " : ""}${g.cards} ${g.jobs ? "jobs " : ""}waiting`}`)
   const detail = (text, tone) => {
     let rest = fit(text, Infinity)
     while (rest) {
@@ -1620,7 +1631,7 @@ function dailyChart(frame, view, height, hidden, blocks) {
   const peak = Math.ceil(max / step) * step
   const { grid, starts } = dailyPlot(days, keys, width, height, peak, blocks)
   // Per day: a ticket worked on several days counts on each, so the totals are day counts, not tickets.
-  rule(field("BY DAY  /  one step a day  ·  * today so far", width + 9) + "DAY COUNTS")
+  rule("BY DAY  /  one step a day  ·  * today so far", "DAY COUNTS", width + 9)
   const legend = []
   for (const key of dailyKeys) {
     const tone = hidden.has(key) ? "ink3" : flowTones[key]
