@@ -792,9 +792,13 @@ doctor --models` and `ghost config` without `--check` read your files alone, and
 
 - the places ghost keeps a key: your login keyring (`secret-tool` answers any program of yours while it is
   unlocked), or `gateway.key` and the like beside `ghost.json`, and your kept sign-in;
-- the plans and API keys you connected with `ghost setup accounts`, which are in OpenCode's database
-  (`ghost.db`). OpenCode also keeps a running program's output there as it comes, before ghost sees it, so a key a
-  program printed can stay in that database even though the model never got it;
+- the plans and API keys you connected with `ghost setup accounts`, which are in OpenCode's database,
+  `ghost.db` in ghost's data folder (`~/.local/share/ghost-shift/ghost.db`, with `ghost.db-wal` beside it while a
+  session runs; readable by you alone). OpenCode also keeps each program's output there as it comes, and a
+  monitor's notices, before ghost sees them: a key a program printed can stay in that database (never ghost's own
+  calls, and never sent to a model);
+- a key shorter than 12 characters, which ghost doesn't blank (it would match ordinary text), and a key a program
+  printed in two separate pieces;
 - every other variable you export, such as `GH_TOKEN` or a provider's key: jobs may need those, so ghost leaves
   them. A ghost key you `export` in a shell also stays in that shell's own environment; `ghost setup` keeps it
   out of there;

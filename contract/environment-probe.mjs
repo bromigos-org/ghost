@@ -55,6 +55,7 @@ if (linux) {
     }
     pid = Number(/^PPid:\s*(\d+)/m.exec(read(`/proc/${pid}/status`) ?? "")?.[1] ?? 0)
   }
+  if (nearest) found.push("no OpenCode above it to check")
 }
 if (process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD) found.push("the server's password in its own environment")
 fs.writeFileSync(path.join(dir, `${where}.json`), JSON.stringify({ found: [...new Set(found)], processes, kept: process.env.PROBE_KEPT ?? null }))

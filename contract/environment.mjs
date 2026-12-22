@@ -30,9 +30,11 @@ const text = (message) => (typeof message?.content === "string" ? message.conten
 // left to docs/reference.md ("What this can't do"); with the keys from the environment the probe prints nothing, and
 // the database is held to holding none.
 const toModel = []
+const monitorSeen = { blanked: false }
 const script = (dir, secrets = {}) => (body) => {
   const sent = JSON.stringify(body.messages ?? [])
   for (const [name, value] of Object.entries(secrets)) if (sent.includes(value)) toModel.push(name)
+  if (sent.includes("<monitor") && sent.includes("PROBED [key held by ghost]")) monitorSeen.blanked = true
   const system = (body.messages ?? []).filter((m) => m.role === "system").map(text).join("\n")
   const convo = (body.messages ?? []).filter((m) => m.role !== "system")
   const tools = (body.tools ?? []).map((tool) => tool.function?.name ?? tool.name)
@@ -63,6 +65,7 @@ async function wayIn(name, { binary, start, keyIn }) {
   const secrets = { gateway: secret("gateway"), desk: secret("desk"), tickets: secret("tickets"), account: secret("account") }
   fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify(secrets))
   toModel.length = 0
+  monitorSeen.blanked = false
   const gateway = await startFakeModel({ key: secrets.gateway, answer: script(dir, secrets), models: ["chatgpt-main"] })
   const desk = await startFakeModel({ key: secrets.desk, answer: script(dir, secrets), models: ["desk-model"] })
   const kept = path.join(home, "config", "ghost-shift")
@@ -108,10 +111,18 @@ async function wayIn(name, { binary, start, keyIn }) {
       }
     }
     for (const key of new Set(toModel)) leak.push(`${key} reached the model in a tool's output`)
+    // The monitor's message did reach the model, blanked (so its absence above means something).
+    if (keyIn === "file" && !monitorSeen.blanked) problems.push("the monitor's output never reached the model with the keys blanked")
     // Nothing ghost or OpenCode wrote holds a key either (the key files themselves aside).
     const walk = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : entry.isFile() ? [path.join(folder, entry.name)] : []))
     for (const file of walk(home)) {
       if (/\.key$|secrets\.json(\.env)?$/.test(file)) continue
+      // OpenCode's database, which holds a program's output and your plans: yours alone to read.
+      if (/\/ghost\.db(-wal|-shm|-journal)?$/.test(file) && process.platform !== "win32") {
+        try {
+          if (fs.statSync(file).mode & 0o077) problems.push(`${path.relative(home, file)} can be read by others (${(fs.statSync(file).mode & 0o777).toString(8)})`)
+        } catch {}
+      }
       if (keyIn === "file" && /\/ghost\.db(-wal|-shm|-journal)?$/.test(file)) continue
       // The session still runs: the database's side files come and go under the scan.
       let body

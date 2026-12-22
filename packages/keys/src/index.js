@@ -242,22 +242,33 @@ export function blankToolOutput(event) {
 
 // OpenCode's "http.request" hook, for every model request: a held key in the body is blanked before it leaves. A
 // monitor's output reaches the model as a message of its own, not as a tool's result, so the tool hook can't see it.
+// Only a text body (JSON, as a model request is): anything else is sent as it is.
 export async function blankRequest(event, given = heldValues()) {
   const request = event?.request
   if (!given.length || !request?.body) return
+  const type = (request.headers.get("content-type") ?? "").toLowerCase()
+  if (type && !/^(application\/([a-z0-9.+-]*\+)?json|text\/)/.test(type)) return
   const text = await request.clone().text()
   const blanked = blankKeys(text, given)
-  if (blanked !== text) event.request = new Request(request, { body: blanked })
+  if (blanked === text) return
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")         // the new body's own length is sent
+  event.request = new Request(request, { body: blanked, headers })
 }
 
 // OpenCode's own copy of each shell's output (<data>/opencode/shell/<project>/<shell>.out), written as the shell runs:
 // every held key in it is overwritten in place, byte for byte, with a mark of the same length, so a shell still
-// appending keeps its place. Only files changed in the last `withinMs`. Returns the files changed.
-export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), withinMs = 10 * 60_000, now = Date.now(), given = heldValues() } = {}) {
+// appending keeps its place. Each call reads only what was added to a file since the last (and a key's length
+// before it, for a key split across two writes), of files changed since this session's OpenCode started. Returns the
+// files changed.
+const STARTED = Date.now()
+const scanned = (store.shellScanned ??= new Map())
+export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), since = STARTED - 60_000, given = heldValues(), seen = scanned } = {}) {
   const changed = []
   if (!given.length) return changed
   const root = path.join(dataHome, "opencode", "shell")
   const values = [...given].sort((a, b) => b.length - a.length).map((value) => Buffer.from(value))
+  const longest = values[0].length
   const mark = (length) => Buffer.from(BLANK.padEnd(length, "#").slice(0, length))
   let projects = []
   try {
@@ -279,16 +290,27 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
       try {
         fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW)
         const stat = fs.fstatSync(fd)
-        if (!stat.isFile() || now - stat.mtimeMs > withinMs) continue
-        const body = fs.readFileSync(fd)
+        if (!stat.isFile() || stat.mtimeMs < since) continue
+        const from = Math.max(0, Math.min(seen.get(file) ?? 0, stat.size) - (longest - 1))
+        if (stat.size <= from) continue
+        const body = Buffer.alloc(stat.size - from)
+        let got = 0
+        while (got < body.length) {
+          const read = fs.readSync(fd, body, got, body.length - got, from + got)
+          if (!read) break
+          got += read
+        }
+        const part = body.subarray(0, got)
         let hit = false
         for (const value of values) {
-          for (let at = body.indexOf(value); at !== -1; at = body.indexOf(value, at + value.length)) {
-            fs.writeSync(fd, mark(value.length), 0, value.length, at)
-            body.fill(0, at, at + value.length)
+          for (let at = part.indexOf(value); at !== -1; at = part.indexOf(value, at + value.length)) {
+            const blank = mark(value.length)
+            for (let done = 0; done < blank.length; ) done += fs.writeSync(fd, blank, done, blank.length - done, from + at + done)
+            part.fill(0, at, at + value.length)
             hit = true
           }
         }
+        seen.set(file, from + got)
         if (hit) changed.push(file)
       } catch {
       } finally {

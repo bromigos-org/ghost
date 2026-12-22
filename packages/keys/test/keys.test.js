@@ -178,7 +178,9 @@ test("OpenCode's own copy of a shell's output has each held key overwritten in p
   fs.utimesSync(old, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000))
   fs.writeFileSync(path.join(folder, "notes.txt"), text)
   try {
-    const changed = blankShellFiles({ dataHome: data, given: [KEY, `${KEY}-account`] })
+    const seen = new Map()
+    const since = Date.now() - 30 * 60_000
+    const changed = blankShellFiles({ dataHome: data, given: [KEY, `${KEY}-account`], since, seen })
     assert.deepEqual(changed, [out])
     const after = fs.readFileSync(out, "utf8")
     assert.equal(after.length, text.length, "same length: a shell still appending keeps its place")
@@ -187,7 +189,34 @@ test("OpenCode's own copy of a shell's output has each held key overwritten in p
     assert.equal(fs.readFileSync(old, "utf8"), text, "an old file is left (not this session's)")
     assert.equal(fs.readFileSync(path.join(folder, "notes.txt"), "utf8"), text, "only shell output files")
     assert.deepEqual(blankShellFiles({ dataHome: path.join(data, "none"), given: [KEY] }), [], "no folder: nothing")
+    // A shell still writing: a key split across two writes is found by the next call, which reads only what is new.
+    fs.appendFileSync(out, `more ${KEY.slice(0, 7)}`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [])
+    fs.appendFileSync(out, `${KEY.slice(7)} done\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [out])
+    assert.ok(!fs.readFileSync(out, "utf8").includes(KEY))
+    assert.equal(fs.readFileSync(out, "utf8").length, text.length + `more ${KEY} done\n`.length)
   } finally {
     fs.rmSync(data, { recursive: true, force: true })
   }
+})
+
+test("a model request's text body has held keys blanked, with its own length; any other body goes as it is", async () => {
+  const { blankRequest, BLANK } = await import("../src/index.js")
+  const body = JSON.stringify({ messages: [{ role: "user", content: `<monitor>PROBED ${KEY}</monitor>` }] })
+  const event = { request: new Request("https://gateway.example/v1/chat/completions", { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(body.length), authorization: "Bearer x" } }) }
+  await blankRequest(event, [KEY])
+  const sent = await event.request.text()
+  assert.ok(!sent.includes(KEY) && sent.includes(BLANK), sent)
+  assert.equal(event.request.headers.get("authorization"), "Bearer x")
+  assert.equal(event.request.headers.get("content-length"), null, "no stale length")
+  assert.equal(event.request.method, "POST")
+  const binary = { request: new Request("https://gateway.example/upload", { method: "POST", body: Buffer.from(`x${KEY}`), headers: { "content-type": "application/octet-stream" } }) }
+  const before = binary.request
+  await blankRequest(binary, [KEY])
+  assert.equal(binary.request, before, "not text: untouched")
+  const clean = { request: new Request("https://gateway.example/v1", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }) }
+  const same = clean.request
+  await blankRequest(clean, [KEY])
+  assert.equal(clean.request, same, "nothing held in it: the same request")
 })
