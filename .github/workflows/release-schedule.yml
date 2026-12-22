@@ -74,6 +74,9 @@ jobs:
           tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA")
           { echo "### ghost $VERSION: what merged since $tag"; echo; node scripts/release.mjs notes --to "$SHA" --since "$tag"; } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$DRY_RUN" ]; then echo "would: tag v$VERSION on ${SHA%"${SHA#???????}"}, then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # main moved since the check (a version pull request may have merged meanwhile): the next run decides again
+          now=$(git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" refs/heads/main | cut -f1)
+          if [ "$now" != "$SHA" ]; then echo "main moved from ${SHA%"${SHA#???????}"} to ${now%"${now#???????}"} since the check: not tagging; the next run decides again" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           git config user.name "ghost release"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION" -m "ghost $VERSION" "$SHA"
