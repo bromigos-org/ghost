@@ -23,6 +23,15 @@ export const DOWN_TEXT = "Your previous model's server stopped answering, so thi
 // OpenCode's word for a refused sign-in or key.
 const SIGN_IN_KIND = ["provider", "auth"].join(".")
 const MAX_TIMER = 2 ** 31 - 1
+const ENDS_MARK = ["session.execution.started", "session.execution.failed", "session.execution.succeeded"]
+
+// OpenCode 2.4.5's POST /api/session/:sessionID/interrupt answers { interrupted: boolean }: "Whether an
+// active execution owned by this OpenCode process was interrupted"; false means nothing was running. The
+// plugin's client may hand it back bare or under `data`.
+function interruptedOf(answer) {
+  const flag = answer?.interrupted ?? answer?.data?.interrupted
+  return typeof flag === "boolean" ? flag : null
+}
 
 // A reset time as the owner reads it: "3:00 PM" in this machine's time zone (or `timeZone`), with the
 // date when it is not today.
@@ -59,6 +68,8 @@ export function createFallover({
   const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
   const moved = new Map() // session -> { job, lane, home, current, paused, why }
   const busy = new Set()
+  // Sessions fallover interrupted only to move them to another model: their next interruption is not their end.
+  const moving = new Set()
   const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
   let timer = null
   for (const server of servers.on ? down : []) book.markDown(server, now())
@@ -89,6 +100,14 @@ export function createFallover({
     return { why: "server_down", gone }
   }
 
+  // A failure fallover tells the session about; the session's own log failing too is added to what is thrown.
+  async function noteOn(sessionID, text) {
+    return log.emit(sessionID, "note", { text }, { actor: "engine" }).then(
+      () => "",
+      (error) => ` (and the session's note was not written: ${error.message})`,
+    )
+  }
+
   async function onFailure(data, retrying) {
     const sessionID = data.sessionID
     let reason = reasonOf(data, retrying)
@@ -113,7 +132,26 @@ export function createFallover({
       else if (book.markDown(server, now())) onServers?.({ down: [server] })
       arm()
       const next = pick(agent.job, agent.lane)
-      if (retrying) await ctx().session.interrupt({ sessionID }).catch(() => {})
+      if (retrying) {
+        let answer
+        try {
+          answer = await ctx().session.interrupt({ sessionID })
+        } catch (error) {
+          // The turn was not stopped: it still waits on OpenCode's own retry, keeps its place, and is not moved.
+          const unsaid = await noteOn(sessionID, `ghost could not stop this session's retry to move it to another model (${error.message}); it waits for the retry on ${from}.`)
+          throw new Error(`could not interrupt ${sessionID} to move it off ${from}: ${error.message}${unsaid}`)
+        }
+        // OpenCode answers { interrupted }: false when nothing was running, so the turn had already ended
+        // (a person's stop, say, whose event the hub reads next). That end stands: nothing is moved or asked
+        // to carry on. An answer without the flag still moves the session, as before OpenCode said so, but
+        // nothing confirms an interruption of ghost's own, so none is passed over: the next one is its end.
+        const stopped = interruptedOf(answer)
+        if (stopped === false) return { ended: true }
+        // The interruption ghost just made and OpenCode confirmed: the hub, which reads the next event only once
+        // this call returns, passes over that one event. A paused session has stopped for good, so its
+        // interruption is its end.
+        if (stopped === true && !next.unavailable) moving.add(sessionID)
+      }
       if (next.unavailable) {
         await log.emit(sessionID, "state.changed", { state: "blocked", why: reason.why }, { actor: "ghost" })
         const name = getJob(agent.job).name
@@ -123,21 +161,28 @@ export function createFallover({
         return { paused: true }
       }
       const to = idOf(next)
-      await ctx().session.switchModel({ sessionID, model: servers.ref(next) })
-      const home = moved.get(sessionID)?.home ?? from
-      moved.set(sessionID, { ...agent, home, current: to, paused: false, why: reason.why })
-      const { limit, gone } = reason
-      await log.emit(
-        sessionID,
-        "model.switched",
-        limit
-          ? { job: agent.job, lane: agent.lane ?? null, from, to, reason: "plan_limit", plan, provider: limit.provider, status: limit.status, resets_at: limit.resets_at, ...(limit.why ? { why: limit.why } : {}), skipped: next.skipped }
-          : { job: agent.job, lane: agent.lane ?? null, from, to, reason: "server_down", server, to_server: next.server, status: gone.status, why: gone.why, skipped: next.skipped },
-        { actor: "engine" },
-      )
-      const text = limit?.why === "signed_out" ? SIGNED_OUT_TEXT : limit ? CONTINUE_TEXT : DOWN_TEXT
-      translator?.expectMessage(sessionID, text, "ghost")
-      await ctx().session.prompt({ sessionID, text })
+      try {
+        await ctx().session.switchModel({ sessionID, model: servers.ref(next) })
+        const home = moved.get(sessionID)?.home ?? from
+        moved.set(sessionID, { ...agent, home, current: to, paused: false, why: reason.why })
+        const { limit, gone } = reason
+        await log.emit(
+          sessionID,
+          "model.switched",
+          limit
+            ? { job: agent.job, lane: agent.lane ?? null, from, to, reason: "plan_limit", plan, provider: limit.provider, status: limit.status, resets_at: limit.resets_at, ...(limit.why ? { why: limit.why } : {}), skipped: next.skipped }
+            : { job: agent.job, lane: agent.lane ?? null, from, to, reason: "server_down", server, to_server: next.server, status: gone.status, why: gone.why, skipped: next.skipped },
+          { actor: "engine" },
+        )
+        const text = limit?.why === "signed_out" ? SIGNED_OUT_TEXT : limit ? CONTINUE_TEXT : DOWN_TEXT
+        translator?.expectMessage(sessionID, text, "ghost")
+        await ctx().session.prompt({ sessionID, text })
+      } catch (error) {
+        // The move failed after the turn was stopped: nothing carries the job on, so the interruption is its
+        // end after all. The hub has not read it yet, and reads it as the end once this mark is gone.
+        const unsaid = moving.delete(sessionID) ? await noteOn(sessionID, `ghost stopped this session to move it to ${to}, but the move failed (${error.message}); the session has ended.`) : ""
+        throw new Error(`could not move ${sessionID} from ${from} to ${to}: ${error.message}${unsaid}`)
+      }
       return { to }
     } finally {
       busy.delete(sessionID)
@@ -233,7 +278,15 @@ export function createFallover({
     },
     restoreDue,
     probeDown,
+    // The hub asks this of each `session.execution.interrupted`: true once, for the interruption fallover asked
+    // for to move the session, which goes on; any other interruption is the session's end.
+    tookOver(sessionID) {
+      return moving.delete(sessionID)
+    },
     async handle(event) {
+      // A run that ended by itself, or the next run started: the interruption fallover made, published before
+      // its interrupt answered, is behind it, so any later interruption is the session's end.
+      if (ENDS_MARK.includes(event?.type)) moving.delete(event.data?.sessionID)
       if (event?.type === "session.execution.failed") return onFailure(event.data ?? {}, false)
       if (event?.type === "session.retry.scheduled") return onFailure(event.data ?? {}, true)
       if (event?.type === "session.execution.succeeded" && moved.size) return restoreDue()

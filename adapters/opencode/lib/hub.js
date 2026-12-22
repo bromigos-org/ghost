@@ -212,9 +212,14 @@ function createHub(options, { applySteer, tool, forget }) {
     ;(async () => {
       for await (const event of first.ctx.event.subscribe({ types, signal: controller.signal })) {
         if (SUBSCRIBED.includes(event.type)) await hub.translator.handle(event).catch(() => {})
-        if (ENDED.includes(event.type)) {
+        // An interruption fallover asked for only to move a job to another model is not its end: the job goes on, keeps
+        // its slot, and its answer is still brought back when it really ends. Only that one interruption is passed over.
+        const moving = event.type === "session.execution.interrupted" && Boolean(hub.fallover?.tookOver(event.data?.sessionID))
+        if (ENDED.includes(event.type) && !moving) {
           await hub.relay.ended(event.data?.sessionID, event.type.split(".").at(-1)).catch((error) => console.error(`ghost: a job's answer did not reach its caller: ${error.message}`))
-          hub.runWait?.ended(hub.children.finished(event.data?.sessionID))
+          // The slot is freed in every mode; `ghost run` also learns an answer is on its way.
+          const caller = hub.children.finished(event.data?.sessionID)
+          hub.runWait?.ended(caller)
         }
         if (hub.fallover) await hub.fallover.handle(event).catch((error) => console.error(`ghost: plan fallover: ${error.message}`))
       }

@@ -180,7 +180,10 @@ Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the com
 on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
 commits there; nothing is pushed or merged for it, and ghost records its worktree and branch when it
 finishes (`job.returned`). Outside a git repository, before the first commit, or with
-`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why. In a folder
+`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why. A job moved to
+another model mid-turn (its plan ran out during a long retry, so ghost stopped the retry) has not finished:
+it keeps its place and its answer comes when it really ends; a job you stop has ended, even when your
+stop lands just as ghost moves it, and so has one whose move failed (ghost says why on the session). In a folder
 that holds several repositories (a coordinator's, say), the brief's `repo` names the one the job works in
 (a path under the folder): a job that writes code gets its worktree from it, any other job starts in it.
 
