@@ -349,8 +349,16 @@ export async function createClaudeChild({ file, identity = null, node = process.
         child.stdio[3].setEncoding("utf8")
         child.stdio[3].on("data", (chunk) => {
           said += chunk
-          const pid = Number(/"child-pid"\s*:\s*(\d+)/.exec(said)?.[1])
-          if (pid > 1 && !inner) {
+          if (inner || said.length > 4096) return
+          // Only a whole record: a pid cut across two reads is never taken for a shorter one.
+          let record = null
+          try {
+            record = JSON.parse(said)
+          } catch {
+            return
+          }
+          const pid = record?.["child-pid"]
+          if (Number.isInteger(pid) && pid > 1) {
             inner = { pid, start: processStart(pid) }
             resolve(inner)
           }
@@ -403,9 +411,12 @@ export async function createClaudeChild({ file, identity = null, node = process.
       if (box) {
         // The box's own first process: everything in the box goes with it, and bubblewrap then ends by itself. Before
         // bubblewrap has said which it is, wait for that a moment; bubblewrap itself is killed after, as before.
+        // bubblewrap itself last, through its own handle (ours, unreaped): whatever the checks above refused, it ends,
+        // and its end starts the 2 s release.
         const killAll = () => {
           killInner()
           killGroup()
+          child.kill("SIGKILL")
         }
         if (inner || !innerReady) return void killAll()
         Promise.race([innerReady, new Promise((resolve) => setTimeout(resolve, 2000).unref())]).then(killAll)

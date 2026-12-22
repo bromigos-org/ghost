@@ -579,7 +579,7 @@ test("a stop ends a box whole, also what in it no longer follows bubblewrap, so 
     paths: (here) => here,
     command: ({ env: given }) => ({
       command: "/bin/sh",
-      args: ["-c", `setsid sleep 60 & echo $! > "${marker}"; printf '{"child-pid": %s}\\n' $! >&3; exec 3>&-; wait`],
+      args: ["-c", `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & printf '{"child-pid": %s}\\n' $! >&3; exec 3>&-; wait`],
       env: given,
       infoFd: 3,
     }),
@@ -588,7 +588,7 @@ test("a stop ends a box whole, also what in it no longer follows bubblewrap, so 
   const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push(event) })
   for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 20))
   const inner = Number(fs.readFileSync(marker, "utf8"))
-  assert.ok(inner > 1)
+  assert.ok(Number.isInteger(inner) && inner > 1 && inner !== process.pid, `a pid of its own: ${inner}`)
   await new Promise((resolve) => setTimeout(resolve, 200))     // bubblewrap's word on descriptor 3 has been read
   child.stop()
   for (let i = 0; i < 100 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
@@ -638,20 +638,23 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
     const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push(event) })
     for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 20))
     const held = Number(fs.readFileSync(marker, "utf8"))
+    assert.ok(Number.isInteger(held) && held > 1 && held !== process.pid, `a pid of its own: ${held}`)
     child.stop()
     for (let i = 0; i < 160 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
     return { exit: events.find((event) => event.type === "exit"), held }
   }
   // In bubblewrap's group (a box still being set up): ended with the group, its end said.
-  const grouped = await run((marker) => `exec 3>&-; sleep 60 & echo $! > "${marker}"; wait`)
+  const grouped = await run((marker) => `exec 3>&-; sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(grouped.exit, "its end was said")
   assert.equal(grouped.exit.leftover, undefined, "the program was seen to end")
   assert.throws(() => process.kill(grouped.held, 0), "the group's member was ended")
   // In a session of its own and never named: the place is freed 2 s after bubblewrap ends, said as a leftover.
-  const away = await run((marker) => `exec 3>&-; setsid sleep 60 & echo $! > "${marker}"; wait`)
+  const away = await run((marker) => `exec 3>&-; setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(away.exit, "its end was said")
   assert.equal(away.exit.leftover, true, "said as a leftover: the program may still be running")
-  try {
-    process.kill(away.held, "SIGKILL")       // the test's own leftover, named by its own marker
-  } catch {}
+  if (Number.isInteger(away.held) && away.held > 1 && away.held !== process.pid) {
+    try {
+      process.kill(away.held, "SIGKILL")     // the test's own leftover, named by its own marker
+    } catch {}
+  }
 })
