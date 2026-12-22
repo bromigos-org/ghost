@@ -218,6 +218,16 @@ function signal(target, name) {
   }
 }
 
+// A process's parent (/proc/<pid>/stat field 4), or null.
+function parentOf(pid) {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+    return Number(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[1])
+  } catch {
+    return null
+  }
+}
+
 // This process's own group (/proc/self/stat field 5), or null.
 function ownGroup() {
   try {
@@ -358,10 +368,12 @@ export async function createClaudeChild({ file, identity = null, node = process.
             return
           }
           const pid = record?.["child-pid"]
-          if (Number.isInteger(pid) && pid > 1) {
+          // Taken only while it is bubblewrap's own child (its parent is bubblewrap, alive and ours): a pid that ended
+          // and was given to another process before this was read is never taken for the box.
+          if (Number.isInteger(pid) && pid > 1 && child.exitCode === null && child.signalCode === null && parentOf(pid) === child.pid) {
             inner = { pid, start: processStart(pid) }
-            resolve(inner)
           }
+          resolve(inner)
         })
         child.stdio[3].on("error", () => resolve(null))
         child.stdio[3].on("end", () => resolve(inner))
@@ -379,6 +391,7 @@ export async function createClaudeChild({ file, identity = null, node = process.
       killInner()
       child.stdout.destroy()
       child.stderr.destroy()
+      child.stdio[3]?.destroy()
       ended(code, signal, "", true)
     }, 2000).unref()
   })

@@ -567,6 +567,22 @@ test("folders are placed one way on both sides of each check: links first, then 
   assert.match(lines.at(-1), /it is the sandbox's sign-in folder/)
 })
 
+// Whether a process has ended (gone, or a zombie not yet reaped), within two seconds.
+async function ended(pid) {
+  for (let i = 0; i < 40; i++) {
+    let state = null
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+      state = raw.slice(raw.lastIndexOf(")") + 2).split(" ")[0]
+    } catch {
+      return true
+    }
+    if (state === "Z" || state === "X") return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return false
+}
+
 test("a stop ends a box whole, also what in it no longer follows bubblewrap, so the program's end is said and its place freed", { skip: process.platform !== "linux" && "Linux only" }, async () => {
   const base = tempDir("cc-box-stop-")
   const env = { PATH: process.env.PATH, XDG_RUNTIME_DIR: base }
@@ -593,16 +609,7 @@ test("a stop ends a box whole, also what in it no longer follows bubblewrap, so 
   child.stop()
   for (let i = 0; i < 100 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
   assert.ok(events.some((event) => event.type === "exit"), "its end was said: the relay frees its place")
-  let gone = false
-  for (let i = 0; i < 40 && !gone; i++) {
-    try {
-      process.kill(inner, 0)
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    } catch {
-      gone = true
-    }
-  }
-  assert.ok(gone, "the box's first process was ended too, not left holding the output")
+  assert.ok(await ended(inner), "the box's first process was ended too, not left holding the output")
 })
 
 test("a box is ended only by signals that can't reach anything else: never pid 0 or 1, ghost or its group, a reused pid", () => {
@@ -647,7 +654,7 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
   const grouped = await run((marker) => `exec 3>&-; sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(grouped.exit, "its end was said")
   assert.equal(grouped.exit.leftover, undefined, "the program was seen to end")
-  assert.throws(() => process.kill(grouped.held, 0), "the group's member was ended")
+  assert.ok(await ended(grouped.held), "the group's member was ended")
   // In a session of its own and never named: the place is freed 2 s after bubblewrap ends, said as a leftover.
   const away = await run((marker) => `exec 3>&-; setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(away.exit, "its end was said")
