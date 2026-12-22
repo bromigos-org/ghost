@@ -16,3 +16,6 @@ on:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    # A label of the forge's own runners. GitHub's runner names are not answered there.
+    with:
+      runner: lab-ubuntu-amd64
