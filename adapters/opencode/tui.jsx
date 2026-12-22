@@ -15,7 +15,7 @@ import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCl
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
-import { readHolds, readThroughput, SPANS, throughputOf } from "../../packages/company/src/index.js"
+import { readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -1505,10 +1505,21 @@ function holdPage(reading, width, picked) {
   // The cause first when the board can name it (free slots, starts held by GitHub's hourly limit), else the biggest pile.
   const count = (gate) => (gate.jobs ? `${gate.floor ? "at least " : ""}${gate.cards} jobs` : `${gate.cards} ${gate.key === "runners" ? "runs" : "cards"}`)
   const pile = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${count(top)}` : "No known holds"
-  const headline = board.cause
-    ? `${board.cause.words}${board.cause.at ? `, back ${turnTime.format(board.cause.at)}` : ""}   /   ${pile}`
-    : pile + (github.cards && top !== github ? `   /   GitHub holds ${github.cards} starts${github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""}` : "")
-  line(partOf(fit(headline, size), "ink"))
+  // The cause on the first line, whole where it fits; the biggest pile (and GitHub's starts) on a line of their own,
+  // never cut off behind it.
+  const extra = github.cards && top !== github ? `GitHub holds ${github.cards} starts${github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""}` : ""
+  // Words that don't fit go on to the next line at a space, never cut off.
+  // Onto further lines at a space, never cut off, and always moving on (wrapLines takes a character a line at least).
+  const wrapped = (text, tone) => wrapLines(fit(text, Infinity), size, Bun.stringWidth).forEach((chunk) => line(partOf(chunk, tone)))
+  // Shown with single spaces (fit keeps one), so measured that way.
+  const joined = `${pile} / ${extra}`
+  if (board.cause) {
+    wrapped(`${board.cause.words}${board.cause.at ? `, back ${turnTime.format(board.cause.at)}` : ""}`, "ink")
+    wrapped(pile, "ink2")
+  } else if (extra && Bun.stringWidth(joined) > size) {
+    wrapped(pile, "ink")
+    wrapped(extra, "ink2")
+  } else wrapped(extra ? joined : pile, "ink")
   rule(`GATES  /  ${held ?? "?"} held  ·  ${moving ?? "?"} moving     ▪ 1+   ■ 10+   ◆ 100+`)
   for (const gate of gates) {
     const { key, state, cards, gauge, pools } = gate
@@ -1548,18 +1559,8 @@ function holdPage(reading, width, picked) {
   }
   const g = selected
   rule(`${g.label.toUpperCase()}  /  ${g.state === "unknown" ? "? not read" : `${g.jobs && g.floor ? "at least " : ""}${g.cards} ${g.jobs ? "jobs " : ""}waiting`}`)
-  const detail = (text, tone) => {
-    let rest = fit(text, Infinity)
-    while (rest) {
-      let chunk = rest
-      if (Bun.stringWidth(rest) > size) {
-        chunk = fit(rest, size).slice(0, -1)
-        if (chunk.includes(" ")) chunk = chunk.slice(0, chunk.lastIndexOf(" "))
-      }
-      line(partOf(chunk, tone))
-      rest = rest.slice(chunk.length).trimStart()
-    }
-  }
+  // Onto further lines at a space, never cut off, and always moving on (wrapLines takes a character a line at least).
+  const detail = (text, tone) => wrapLines(fit(text, Infinity), size, Bun.stringWidth).forEach((chunk) => line(partOf(chunk, tone)))
   detail(g.hint, "ink2")
   const reasons = g.reasons ?? []
   if (g.why && !reasons.some((r) => r.words === g.why)) detail(g.why, "ink")
