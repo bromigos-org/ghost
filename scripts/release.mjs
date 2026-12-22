@@ -199,7 +199,8 @@ export function releaseExists(tag, call = (p) => execFileSync("gh", ["api", p], 
     return true
   } catch (error) {
     if (/HTTP 404|Not Found/.test(`${error.stderr ?? ""}${error.message ?? ""}`)) return false
-    throw new Error(`could not read ${tag}'s GitHub Release: ${String(error.stderr || error.message).trim().slice(0, 200)}`)
+    // what gh printed stays out: this log is public
+    throw new Error(`could not read ${tag}'s GitHub Release (gh failed${error?.status != null ? `, exit ${error.status}` : ""})`)
   }
 }
 

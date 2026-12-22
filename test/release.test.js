@@ -160,6 +160,7 @@ describe("a tag's GitHub Release", () => {
     }
     assert.equal(releaseExists("v1.0.0", failing("gh: Not Found (HTTP 404)")), false)
     assert.throws(() => releaseExists("v1.0.0", failing("gh: Bad credentials (HTTP 401)")), /could not read v1\.0\.0's GitHub Release/)
+    assert.throws(() => releaseExists("v1.0.0", failing("HTTP 503: private words")), (error) => !/private/.test(error.message), "nothing gh printed")
   })
 })
 
