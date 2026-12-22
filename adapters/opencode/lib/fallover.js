@@ -143,11 +143,14 @@ export function createFallover({
         }
         // OpenCode answers { interrupted }: false when nothing was running, so the turn had already ended
         // (a person's stop, say, whose event the hub reads next). That end stands: nothing is moved or asked
-        // to carry on. An answer without the flag counts as a stop, as before OpenCode said so.
-        if (interruptedOf(answer) === false) return { ended: true }
-        // The interruption ghost just made: the hub, which reads the next event only once this call returns,
-        // passes over that one event. A paused session has stopped for good, so its interruption is its end.
-        if (!next.unavailable) moving.add(sessionID)
+        // to carry on. An answer without the flag still moves the session, as before OpenCode said so, but
+        // nothing confirms an interruption of ghost's own, so none is passed over: the next one is its end.
+        const stopped = interruptedOf(answer)
+        if (stopped === false) return { ended: true }
+        // The interruption ghost just made and OpenCode confirmed: the hub, which reads the next event only once
+        // this call returns, passes over that one event. A paused session has stopped for good, so its
+        // interruption is its end.
+        if (stopped === true && !next.unavailable) moving.add(sessionID)
       }
       if (next.unavailable) {
         await log.emit(sessionID, "state.changed", { state: "blocked", why: reason.why }, { actor: "ghost" })

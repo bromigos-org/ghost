@@ -39,7 +39,7 @@ function sessionNotFound(sessionID) {
 }
 
 function fakeOpenCode() {
-  // What a call fails with, set by a test: { switch, prompt (to the job), interrupt }.
+  // What a call fails with, set by a test: { switch, prompt (to the job), interrupt, unflagged }.
   const fail = {}
   const queue = []
   let wake = null
@@ -65,10 +65,12 @@ function fakeOpenCode() {
       interrupt: async ({ sessionID }) => {
         calls.push(["interrupt", sessionID])
         if (fail.interrupt) throw new Error(fail.interrupt)
-        if (!sessions[sessionID]) throw sessionNotFound(sessionID)
+        if (!Object.hasOwn(sessions, sessionID)) throw sessionNotFound(sessionID)
         const interrupted = running.delete(sessionID)
         if (interrupted) publish({ type: "session.execution.interrupted", data: { sessionID, reason: "user" } })
-        return { interrupted }
+        // `fail.unflagged`: an answer that carries no flag, as the older tests' stand-ins give; OpenCode 2.4.5's
+        // own always carries it (see the head of this file).
+        return fail.unflagged ? {} : { interrupted }
       },
     },
     event: {
@@ -254,7 +256,25 @@ test("when fallover's interrupt call fails, it says so and moves nothing; the jo
 test("the stand-in answers and refuses as OpenCode 2.4.5's client does", async () => {
   const opencode = fakeOpenCode()
   await assert.rejects(opencode.ctx.session.interrupt({ sessionID: "ses_gone" }), { name: "SessionNotFoundError", _tag: "SessionNotFoundError", sessionID: "ses_gone", message: "Session not found: ses_gone" })
+  // A name an object inherits is no session either.
+  for (const sessionID of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    await assert.rejects(opencode.ctx.session.interrupt({ sessionID }), { name: "SessionNotFoundError", sessionID })
+  }
   assert.deepEqual(await opencode.ctx.session.interrupt({ sessionID: "ses_job" }), { interrupted: false }, "nothing running: nothing interrupted, nothing published")
   await opencode.ctx.session.prompt({ sessionID: "ses_job", text: "Build it." })
   assert.deepEqual(await opencode.ctx.session.interrupt({ sessionID: "ses_job" }), { interrupted: true })
+})
+
+test("an interrupt answer that does not confirm the stop passes over nothing: the move goes on, and the interruption ends the job", async () => {
+  const r = await rig({ fail: { unflagged: true } })
+  r.opencode.publish(longRetry("ses_job"))
+  await settle(() => r.toLead().length > 0 && r.hub.children.running("ses_lead") === 0)
+  assert.deepEqual(r.opencode.calls.map((c) => c[0]), ["interrupt", "switch"], "the move itself goes on, as before")
+  assert.deepEqual(r.opencode.prompts.filter((p) => p.sessionID === "ses_job").map((p) => p.text), [CONTINUE_TEXT])
+  assert.equal(r.toLead().length, 1, "an unconfirmed interruption is the job's end")
+  assert.match(r.toLead()[0].text, /which ended \(interrupted\)\./)
+  assert.deepEqual(r.returned().map((e) => e.data.outcome), ["interrupted"])
+  assert.equal(r.hub.children.running("ses_lead"), 0, "and frees its slot")
+  assert.equal(r.hub.fallover.tookOver("ses_job"), false, "no mark is left to pass over a later stop")
+  await r.detach()
 })
