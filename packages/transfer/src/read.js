@@ -11,10 +11,11 @@
 
 import fs from "node:fs"
 import path from "node:path"
+import { CURSOR, cursorMessage } from "./cursor.js"
 import { GEMINI, geminiHeader, geminiMetadata, geminiReplay, geminiText } from "./gemini.js"
 import { readEvents } from "../../session/src/index.js"
 
-export const TOOLS = ["claude-code", "codex", "copilot-cli", GEMINI, "ghost"]
+export const TOOLS = ["claude-code", "codex", "copilot-cli", GEMINI, CURSOR, "ghost"]
 
 // A session file's records from byte `start` to `end` (default: its size), read in 8 MB pieces so a file of
 // any size works. Only whole lines count: a last line still being written is left for the next read.
@@ -209,7 +210,29 @@ export function copilotCliReader({ seed = [], meta: known = {} } = {}) {
   }
 }
 
-export const READERS = { "claude-code": claudeCodeReader, codex: codexReader, "copilot-cli": copilotCliReader }
+// Cursor: <~/.cursor>/projects/<project>/agent-transcripts/<id>.jsonl (cursor.js has the shape). The
+// conversation is its user and assistant lines: text, and tool_use parts as calls. The transcript keeps no
+// results, times, ids or model, so calls have no output and are named by their place in the session
+// (`cursor-1`, `cursor-2`...); system lines and errors are left out, and so is the <user_query> wrapper.
+export function cursorReader({ seed = [], meta: known = {} } = {}) {
+  const h = history(CURSOR, seed)
+  const meta = { ...known }
+  // Carries on past the highest number already given (a kept history may have dropped turns in its middle).
+  let calls = Math.max(0, ...seed.flatMap((turn) => turn.tools.map((entry) => Number(/^cursor-(\d+)$/.exec(entry.call)?.[1] ?? 0))))
+  return {
+    push(record) {
+      const message = cursorMessage(record)
+      if (!message) return
+      if (message.role === "user") return h.user(message.text, null)
+      if (message.text.trim()) h.assistant(message.text, null)
+      for (const tool of message.tools) h.call(`cursor-${++calls}`, tool.name, tool.input ?? null, null)
+    },
+    done: () => h.done({ id: meta.id ?? null, cwd: meta.cwd ?? null, version: null, model: null, started: null }),
+    prune: (head, tail) => h.prune(head, tail),
+  }
+}
+
+export const READERS = { "claude-code": claudeCodeReader, codex: codexReader, "copilot-cli": copilotCliReader, [CURSOR]: cursorReader }
 
 export function readClaudeCode(file) {
   const reader = claudeCodeReader()
@@ -225,6 +248,14 @@ export function readCodex(file) {
 
 export function readCopilotCli(file) {
   const reader = copilotCliReader()
+  readRecords(file, (record) => reader.push(record))
+  return reader.done()
+}
+
+// A Cursor transcript names no session: its id is the file's name (<id>.jsonl).
+export function readCursor(file) {
+  const id = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(path.basename(file))?.[1]?.toLowerCase() ?? null
+  const reader = cursorReader({ meta: { id } })
   readRecords(file, (record) => reader.push(record))
   return reader.done()
 }
@@ -295,6 +326,8 @@ export function detectTool(file) {
     if ((record.type === "user" || record.type === "assistant") && record.sessionId) return "claude-code"
     if (/^(session|user|assistant|tool)\./.test(record.type ?? "") && record.data && typeof record.data === "object" && typeof record.id === "string") return "copilot-cli"
   }
+  // Cursor's lines carry a role and no type of their own (an error line is { type: "error" }).
+  if (first.slice(0, 20).some((record) => record?.type === undefined && cursorMessage(record))) return CURSOR
   return null
 }
 
@@ -303,5 +336,6 @@ export function readSession(file, tool = detectTool(file)) {
   if (tool === "codex") return readCodex(file)
   if (tool === "copilot-cli") return readCopilotCli(file)
   if (tool === GEMINI) return readGeminiCli(file)
+  if (tool === CURSOR) return readCursor(file)
   throw new Error(`can't tell which tool wrote ${file}; name it (${TOOLS.join(", ")})`)
 }

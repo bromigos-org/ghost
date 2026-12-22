@@ -1,4 +1,4 @@
-// Finding this computer's Claude Code, Codex, Copilot CLI and Gemini CLI sessions, for the mirror (mirror.js), which lists
+// Finding this computer's Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions, for the mirror (mirror.js), which lists
 // them next to ghost's own and keeps them current.
 //
 // What it reads, and nothing more:
@@ -9,6 +9,8 @@
 //   Copilot CLI  <COPILOT_HOME or ~/.copilot>/session-state/<id>/events.jsonl
 //   Gemini CLI   <GEMINI_CLI_HOME or ~>/.gemini/tmp/<project>/chats/session-*.json[l]
 //                (the first 8 KB for the full session ID)
+//   Cursor       ~/.cursor/projects/<project>/agent-transcripts/<id>.jsonl or .../<id>/<id>.jsonl
+//                (its agent's transcripts only; never its SQLite stores)
 // The names, sizes and times of those files; the first 8 KB of each Codex file, to tell its subagent
 // threads and their sessions; the last 64 KB of a subagent transcript for its outcome, when its session's
 // brief is made; and for the sessions on the page being listed only, the first 256 KB and the last 64 KB of each
@@ -24,13 +26,14 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { CURSOR, cursorMessage } from "./cursor.js"
 import { GEMINI, GEMINI_FILE, geminiHeader, geminiPreview, geminiText } from "./gemini.js"
 import { redact } from "../../session/src/index.js"
 
 export const DISCOVER_LIMITS = { head: 256 * 1024, tail: 64 * 1024, probe: 8 * 1024, page: 20, maxPage: 200, files: 20000, first: 120 }
-export const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", "copilot-cli": "Copilot CLI", [GEMINI]: "Gemini CLI", ghost: "ghost" }
+export const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", "copilot-cli": "Copilot CLI", [GEMINI]: "Gemini CLI", [CURSOR]: "Cursor", ghost: "ghost" }
 // The tools whose sessions discovery finds, in the order they are counted.
-export const FOUND_TOOLS = ["claude-code", "codex", "copilot-cli", GEMINI]
+export const FOUND_TOOLS = ["claude-code", "codex", "copilot-cli", GEMINI, CURSOR]
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 const UUID_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -49,6 +52,8 @@ export function toolRoots(env = process.env, home = os.homedir()) {
     ...sessionRoots(env, home),
     "copilot-cli": path.join(env.COPILOT_HOME || path.join(home, ".copilot"), "session-state"),
     [GEMINI]: path.join(env.GEMINI_CLI_HOME || home, ".gemini", "tmp"),
+    // Cursor reads no variable that moves ~/.cursor, so neither does ghost.
+    [CURSOR]: path.join(home, ".cursor", "projects"),
   }
 }
 
@@ -60,7 +65,7 @@ export function idOfFile(file) {
 
 export const refOf = (tool, id) => `${tool}:${id}`
 export function parseRef(text) {
-  const match = /^(claude-code|codex|copilot-cli|gemini-cli):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
+  const match = /^(claude-code|codex|copilot-cli|gemini-cli|cursor):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
   return match ? { tool: match[1].toLowerCase(), id: match[2].toLowerCase() } : null
 }
 
@@ -210,6 +215,44 @@ function geminiFiles(root, tally, probe) {
   return [...found.values()].sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
+// Cursor: <project>/agent-transcripts/<id>.jsonl, or <id>/<id>.jsonl. Links are not followed (the projects
+// folder, a project, its agent-transcripts folder, a session folder or a transcript that is one is counted as
+// `linked`). Should both layouts hold one id, the newer file is the session.
+function cursorFiles(root, tally) {
+  const found = new Map()
+  const linked = () => (tally.skipped.linked = (tally.skipped.linked ?? 0) + 1)
+  const top = lstatOf(root, tally)
+  if (!top) return []
+  if (!top.isDirectory()) return (top.isSymbolicLink() && linked(), [])
+  const add = (file, id) => {
+    const stat = lstatOf(file, tally)
+    if (!stat) return
+    if (!stat.isFile()) return void (stat.isSymbolicLink() && linked())
+    tally.files++
+    if (!UUID_NAME.test(id)) return void tally.skipped.name++
+    if (!stat.size) return void tally.skipped.empty++
+    const key = id.toLowerCase()
+    const prior = found.get(key)
+    if (!prior || stat.mtimeMs > prior.mtimeMs) found.set(key, { tool: CURSOR, file, id: key, mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
+  }
+  for (const project of entries(root)) {
+    if (project.isSymbolicLink()) linked()
+    if (!project.isDirectory()) continue
+    const dir = path.join(root, project.name, "agent-transcripts")
+    const stat = lstatOf(dir, tally)
+    if (!stat?.isDirectory()) {
+      if (stat?.isSymbolicLink()) linked()
+      continue
+    }
+    for (const entry of entries(dir)) {
+      if (entry.isSymbolicLink()) linked()
+      else if (entry.isDirectory()) add(path.join(dir, entry.name, `${entry.name}.jsonl`), entry.name)
+      else if (entry.isFile() && entry.name.endsWith(".jsonl")) add(path.join(dir, entry.name), entry.name.slice(0, -6))
+    }
+  }
+  return [...found.values()].sort((a, b) => b.mtimeMs - a.mtimeMs)
+}
+
 // A path's own stat, links not followed: null when it is not there (ENOENT, ENOTDIR); any other failure is
 // counted in the tally as `unreadable` and also gives null.
 function lstatOf(file, tally) {
@@ -339,6 +382,18 @@ function copilotDetails(head, tail) {
   return { folder, first }
 }
 
+// Cursor's transcript names no folder (its project folder's name is a lossy spelling of the path).
+function cursorDetails(head) {
+  for (const record of head) {
+    const message = cursorMessage(record)
+    if (message?.role === "user") {
+      const first = typedLine(message.text)
+      if (first !== null) return { folder: null, first }
+    }
+  }
+  return { folder: null, first: null }
+}
+
 // The last activity: the newest timestamp in the file's tail, else the file's own time.
 function lastActivity(tail, mtimeMs) {
   for (let i = tail.length - 1; i >= 0; i--) {
@@ -409,7 +464,8 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
     for (const [parent, kids] of codexKids) if (!codexIds.has(parent)) for (const kid of kids) codexTop.push({ ...kid, orphan: true })
     const copilot = copilotFiles(roots["copilot-cli"], tally("copilot-cli")).sort((a, b) => b.mtimeMs - a.mtimeMs)
     const gemini = geminiFiles(roots[GEMINI], tally(GEMINI), probeGemini)
-    for (const [tool, list, kids] of [["claude-code", claude, claudeKids], ["codex", codexTop.sort((a, b) => b.mtimeMs - a.mtimeMs), codexKids], ["copilot-cli", copilot, new Map()], [GEMINI, gemini, new Map()]]) {
+    const cursor = cursorFiles(roots[CURSOR], tally(CURSOR))
+    for (const [tool, list, kids] of [["claude-code", claude, claudeKids], ["codex", codexTop.sort((a, b) => b.mtimeMs - a.mtimeMs), codexKids], ["copilot-cli", copilot, new Map()], [GEMINI, gemini, new Map()], [CURSOR, cursor, new Map()]]) {
       const listed = list.slice(0, DISCOVER_LIMITS.files)
       tallies[tool].skipped.over_cap = list.length - listed.length
       tallies[tool].listed = listed.length
@@ -443,7 +499,7 @@ export function createDiscovery({ env = process.env, home = os.homedir() } = {})
     const head = records(prefix, { cutEnd: headLength < candidate.size })
     const tailStart = Math.max(headLength, candidate.size - DISCOVER_LIMITS.tail)
     const tail = tailStart < candidate.size ? records(readRange(candidate.file, tailStart, candidate.size - tailStart), { cutStart: true }) : head
-    const details = candidate.tool === "claude-code" ? claudeDetails(head, tail) : candidate.tool === "codex" ? codexDetails(head, tail) : copilotDetails(head, tail)
+    const details = candidate.tool === "claude-code" ? claudeDetails(head, tail) : candidate.tool === "codex" ? codexDetails(head, tail) : candidate.tool === CURSOR ? cursorDetails(head) : copilotDetails(head, tail)
     const row = {
       ref: refOf(candidate.tool, candidate.id),
       tool: candidate.tool,
