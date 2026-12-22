@@ -571,6 +571,16 @@ test("folders are placed one way on both sides of each check: links first, then 
   assert.match(lines.at(-1), /it is the sandbox's sign-in folder/)
 })
 
+// A process's start time (/proc stat field 22), or null.
+function startOf(pid) {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+    return Number(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[19])
+  } catch {
+    return null
+  }
+}
+
 // Whether a process has ended (gone, or a zombie not yet reaped), within `looks` × 50 ms.
 async function ended(pid, looks = 40) {
   for (let i = 0; i < looks; i++) {
@@ -658,7 +668,7 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
     if (holdBack) child.pause()      // ghost's reader can't take more just then (the relay's backpressure)
     child.stop()
     for (let i = 0; i < 160 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-    return { exit: events.find((event) => event.type === "exit"), held: pid, letGo: child.streamsLetGo() }
+    return { exit: events.find((event) => event.type === "exit"), held: pid, start: startOf(pid), letGo: child.streamsLetGo() }
   }
   // In bubblewrap's group (a box still being set up): ended with the group, its end said.
   const grouped = await run((marker) => `sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
@@ -674,10 +684,11 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
   // Held back by ghost when it was stopped: a stop reads the output again, so the place is still freed.
   const heldBack = await run((marker) => `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`, { held: true })
   assert.equal(heldBack.exit?.leftover, true, "freed though its output was held back when it was stopped")
-  for (const left of [away.held, heldBack.held]) {
-    if (Number.isInteger(left) && left > 1 && left !== process.pid) {
+  // The test's own leftovers, named by their own markers, and only while each is still that process (its start time).
+  for (const left of [away, heldBack]) {
+    if (Number.isInteger(left.held) && left.held > 1 && left.held !== process.pid && left.start !== null && startOf(left.held) === left.start) {
       try {
-        process.kill(left, "SIGKILL")      // the test's own leftovers, named by their own markers
+        process.kill(left.held, "SIGKILL")
       } catch {}
     }
   }
