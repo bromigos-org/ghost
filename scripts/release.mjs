@@ -272,7 +272,7 @@ function main(argv) {
     const red = merges.length ? redOnMain() : []
     const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red, tagOnMain })
     // the very commit judged green is the one tagged, however far main moves meanwhile
-    emit({ due: d.due ? "1" : "0", version: d.version ?? "", sha: d.due ? git("rev-parse", "origin/main") : "", reason: d.reason })
+    emit({ due: d.due ? "1" : "0", version: d.version ?? "", sha: d.due ? git("rev-parse", "origin/main") : "", base: tag ?? "", reason: d.reason })
   } else if (cmd === "tag-due") {
     // the commit a push run was for (--sha), else main's head; read from git, never checked out (a detached
     // checkout prints its subject)

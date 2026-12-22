@@ -67,6 +67,7 @@ jobs:
         env:
           VERSION: ${{ steps.decide.outputs.version }}
           SHA: ${{ steps.decide.outputs.sha }}
+          BASE: ${{ steps.decide.outputs.base }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
@@ -77,6 +78,9 @@ jobs:
           # main moved since the check (a version pull request may have merged meanwhile): the next run decides again
           now=$(git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" refs/heads/main | cut -f1)
           if [ "$now" != "$SHA" ]; then echo "main moved from ${SHA%"${SHA#???????}"} to ${now%"${now#???????}"} since the check: not tagging; the next run decides again" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # and no newer release was tagged meanwhile
+          highest=$(git ls-remote --tags --refs "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" 'v*' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ "$highest" != "$BASE" ]; then echo "the newest release is now ${highest:-none}, not $BASE as checked: not tagging; the next run decides again" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           git config user.name "ghost release"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION" -m "ghost $VERSION" "$SHA"
