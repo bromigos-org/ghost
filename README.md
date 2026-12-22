@@ -307,15 +307,17 @@ that removes itself.
 ghost releases itself, so a merged change doesn't wait for someone to remember:
 
 - **Every weekday morning** (8:00 Pacific standard time, 9:00 in summer), when something has merged since
-  the last release and main's checks are green, the release schedule opens the version pull request: the
-  next patch version, with the notes. It lands like any other pull request.
-- **Once it merges**, its merge commit is tagged `vX.Y.Z`, the tests run again (on a Mac too), and the
-  GitHub Release is published with the package and its checksum. On bromigOS, `bromigos update` brings it
-  a few hours later.
+  the last release and main's checks are green, the release schedule tags main's head with the next patch
+  version (`vX.Y.Z`). The tests run again on the tag (on a Mac too), and the GitHub Release is published
+  with the package and its checksum; the version is the tag's. On bromigOS, `bromigos update` brings it a
+  few hours later.
+- **By hand**, a version pull request (`ghost X.Y.Z`, package.json only) still works: once it merges, its
+  merge commit is tagged and released the same way.
 - **The notes** are the merged pull requests' titles since the last release, grouped by what they touched,
   each linked; a title the privacy check refuses is withheld.
 
 A day with nothing merged, a red main, or a version pull request still open means no release that day.
+Nothing here needs a secret: the workflow's own token tags and starts the release.
 The reason is in the run's summary and on the open issue labelled `release-schedule`. The workflows are
 `.github/workflows/release-schedule.yml`, `release-tag.yml` and `release.yml`; the decisions and the notes
 are `scripts/release.mjs`.

@@ -36,12 +36,16 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: The tag matches package.json's version
+      # The version is the tag's: the release schedule tags main's head without a version commit, so
+      # package.json may say an older one. Never a newer one.
+      - name: The version, from the tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
           version=$(node -p 'require("./package.json").version')
-          [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG but package.json says $version"; exit 1; }
+          [ "$(printf '%s\n%s\n' "$version" "${TAG#v}" | sort -V | tail -n 1)" = "${TAG#v}" ] || { echo "::error::tag $TAG but package.json says $version, a newer version"; exit 1; }
+          npm pkg set version="${TAG#v}"
+          echo "version ${TAG#v} (package.json said $version)"
       - name: Wait for the macOS pass on this commit
         env:
           GH_TOKEN: ${{ github.token }}

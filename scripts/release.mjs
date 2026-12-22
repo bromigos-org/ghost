@@ -3,7 +3,7 @@
 // the version it brings, the notes, and whether a merge to main is a version to tag. The workflows
 // (.github/workflows/release-schedule.yml, release-tag.yml, release.yml) run it.
 //
-//   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, reason= (and to $GITHUB_OUTPUT)
+//   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, sha= (main's head, judged green), reason=
 //   node scripts/release.mjs notes [--to REF]           the notes: merged pull requests' titles since the last tag, grouped
 //   node scripts/release.mjs bump VERSION               package.json's version set to VERSION
 //   node scripts/release.mjs tag-due [--sha SHA]        tag=vX.Y.Z when SHA (main's head) is a version merge not yet tagged
@@ -87,6 +87,7 @@ const newer = (a, b) => {
 
 /** {due, reason, version} for a weekday's run. */
 export function decide({ now, event, tag, pkgVersion, merges, openPulls, red }) {
+  // package.json on main may lag the tags: release.yml takes the version from the tag
   const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }).format(now)
   if (event === "schedule" && (day === "Sat" || day === "Sun")) return { due: false, reason: "it's the weekend in California: releases are cut on weekdays" }
   if (openPulls.length) return { due: false, reason: `the version pull request #${openPulls[0].number} is still open: the next waits until it lands through the merge line or is closed` }
@@ -249,7 +250,8 @@ function main(argv) {
       .filter((p) => p.head?.repo?.full_name === REPO && (VERSION_SUBJECT.test(p.title) || p.head.ref.startsWith("release-")))
     const red = merges.length ? redOnMain() : []
     const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red })
-    emit({ due: d.due ? "1" : "0", version: d.version ?? "", reason: d.reason })
+    // the very commit judged green is the one tagged, however far main moves meanwhile
+    emit({ due: d.due ? "1" : "0", version: d.version ?? "", sha: d.due ? git("rev-parse", "origin/main") : "", reason: d.reason })
   } else if (cmd === "tag-due") {
     // the commit a push run was for (--sha), else main's head; read from git, never checked out (a detached
     // checkout prints its subject)
