@@ -302,3 +302,33 @@ test("a key written with JSON escapes is blanked too, in its string alone", asyn
   await blankRequest(event, [KEY, "9007199254740993"])
   assert.equal(await event.request.text(), `{"a":"${BLANK}","n":9007199254740993,"d":"${BLANK}","d":1}`, "a number is no string: left as it is")
 })
+
+test("the shell-output scan opens only files changed since the session began and grown since the last call", async () => {
+  const { blankShellFiles } = await import("../src/index.js")
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "keys-cheap-"))
+  const folder = path.join(data, "opencode", "shell", "abc")
+  fs.mkdirSync(folder, { recursive: true })
+  const opened = []
+  const real = fs.openSync
+  fs.openSync = (file, ...rest) => (String(file).includes("keys-cheap-") && opened.push(path.basename(String(file))), real(file, ...rest))
+  try {
+    const old = path.join(folder, "sh_old.out")
+    fs.writeFileSync(old, "nothing\n")
+    fs.utimesSync(old, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000))
+    const now = path.join(folder, "sh_now.out")
+    fs.writeFileSync(now, `x ${KEY}\n`)
+    const seen = new Map()
+    const since = Date.now() - 600_000
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now])
+    assert.deepEqual(opened, ["sh_now.out"], "the old one only looked at, never opened")
+    opened.length = 0
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [])
+    assert.deepEqual(opened, [], "nothing new since the last call: nothing opened")
+    fs.appendFileSync(now, `y ${KEY}\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "grown: opened, and the new key blanked")
+    assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
+  } finally {
+    fs.openSync = real
+    fs.rmSync(data, { recursive: true, force: true })
+  }
+})

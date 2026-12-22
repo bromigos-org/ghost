@@ -303,6 +303,15 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
     for (const name of names) {
       if (!name.endsWith(".out")) continue
       const file = path.join(root, project.name, name)
+      // Looked at by name first, opened only when it changed since this session began and has grown since the last
+      // call: thousands of old outputs cost a directory listing and a stat each, never an open.
+      let looked
+      try {
+        looked = fs.lstatSync(file)
+      } catch {
+        continue
+      }
+      if (!looked.isFile() || looked.mtimeMs < since || (seen.has(file) && looked.size <= seen.get(file))) continue
       let fd
       try {
         fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW)
