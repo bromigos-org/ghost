@@ -263,16 +263,27 @@ test("the change stream: CRLF line ends; a refused stream is not asked again unt
     asked++
     throw Object.assign(new Error("no route"), { code: "not_found" })
   }
+  // Reads are counted where the feed starts them, one for each read (its first request, the checks), not each
+  // request the store receives: a read under way when the view closes still sends its later requests (the
+  // session), and it is not a read started after. A read that hasn't sent its first request by then sends none.
+  let started = 0
+  const counting = (url, ...rest) => {
+    if (new URL(url).pathname === "/v1/checks") started++
+    return fetch(url, ...rest)
+  }
   try {
-    const feed = createWorkFeed({ folder: dir, configFile, env: {}, now: () => NOW, every: 30, token, stream: refusing })
-    const off = feed.subscribe(() => {})
+    const feed = createWorkFeed({ folder: dir, configFile, env: {}, fetchImpl: counting, now: () => NOW, every: 30, token, stream: refusing })
+    let done = 0
+    const off = feed.subscribe((now) => now.state === "ok" && done++)
     feed.follow([item])
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    // Several whole reads, however slow the machine (each asks for the stream when it ends): still asked only once.
+    await until(() => done >= 3)
+    assert.ok(done >= 3, "the feed read several times")
     assert.equal(asked, 1, "a store with no change stream is asked once, not every read")
     off()
-    const reads = store.seen.length
+    const reads = started
     await new Promise((resolve) => setTimeout(resolve, 120))
-    assert.equal(store.seen.length, reads, "nothing read once nobody looks")
+    assert.equal(started, reads, "nothing read once nobody looks")
   } finally {
     await store.close()
     fs.rmSync(dir, { recursive: true, force: true })
