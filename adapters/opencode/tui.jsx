@@ -17,6 +17,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
 import fs from "node:fs"
+import path from "node:path"
 import { findNode, findWordmark } from "../../packages/brand/src/screen.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
@@ -1190,6 +1191,40 @@ function startScreen(context, feedFor) {
   }
 }
 
+// The session on screen, for ghost to say how to go on with it once OpenCode has quit (bin/ghost.mjs, packages/brand
+// epilogue.js): { version, session, title } while a session is open, nothing on the home screen. Written only when it
+// changes, and only when ghost asked for it (GHOST_EXIT_NOTE).
+function exitNote(context) {
+  const file = process.env.GHOST_EXIT_NOTE
+  if (!file) return () => {}
+  let last = null
+  return createRoot((dispose) => {
+    createEffect(() => {
+      const route = context.ui.router.current()
+      const session = route.type === "session" ? context.data.session.get(route.sessionID) : null
+      // The home screen is a note too ({ session: null }), written over the last one, so a session left earlier is
+      // never taken for the one on screen; if it can't be written, the old note is removed instead.
+      const nonce = process.env.GHOST_EXIT_NONCE ?? null
+      const text = JSON.stringify(session ? { version: context.app.version, session: session.id, title: session.title ?? "", nonce } : { version: context.app.version, session: null, nonce })
+      if (text === last) return
+      last = text
+      try {
+        // A new file of this process's own each time (never one already there, nor a link), then put in place.
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+        fs.writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+        fs.renameSync(temp, file)
+      } catch {
+        last = null
+        try {
+          fs.rmSync(file, { force: true })
+        } catch {}
+      }
+    })
+    return dispose
+  })
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
@@ -1204,7 +1239,7 @@ export default {
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
-    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), startScreen(context, feedFor)]
+    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), startScreen(context, feedFor), exitNote(context)]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {
         // The home screen's own owner: the start screen is drawn with it, so it has the screen's renderer.
