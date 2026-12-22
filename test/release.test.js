@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, failureLine, flatPages, versionPulls, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
+import { bumpPatch, decide, failureLine, flatPages, newestOf, versionPulls, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -220,5 +220,14 @@ describe("open pull requests", () => {
     const base = { now: new Date("2026-12-21T16:00:00Z"), event: "schedule", tag: "v0.1.24", pkgVersion: "0.1.24", merges: [{ subject: "x (#1)" }], red: [] }
     assert.equal(decide({ ...base, openPulls: versionPulls(text) }).due, false)
     assert.equal(decide({ ...base, openPulls: versionPulls(JSON.stringify([page(100, 1), [fork]])) }).due, true)
+  })
+})
+
+describe("the last release", () => {
+  it("is the highest version tagged anywhere, not the nearest on main", () => {
+    assert.equal(newestOf(["v0.1.23", "v0.2.0", "v0.1.24", "v0.1.9", "v1.0.0-rc.1", "junk"]), "v0.2.0")
+    assert.equal(newestOf([]), null)
+    const d = decide({ now: new Date("2026-12-21T16:00:00Z"), event: "schedule", tag: newestOf(["v0.1.23", "v0.2.0"]), pkgVersion: "0.1.23", merges: [{ subject: "x (#1)" }], openPulls: [], red: [] })
+    assert.equal(d.version, "0.2.1", "never a v0.1.24 under a released v0.2.0")
   })
 })

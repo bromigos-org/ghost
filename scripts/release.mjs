@@ -143,6 +143,11 @@ export function tagDecision({ subject, version, onMain, tagAt, head, released, n
   return { tag, reason: `main's head is ghost ${version}, not yet tagged` }
 }
 
+/** The highest vX.Y.Z of `tags`, or null. */
+export function newestOf(tags) {
+  return tags.filter((t) => TAG.test(t)).reduce((a, t) => (!a || newer(t.slice(1), a.slice(1)) ? t : a), null)
+}
+
 export function statusBody(old, text) {
   if (!old || !old.includes("<!-- release -->"))
     old = "The release schedule keeps this issue up to date with its latest decision (README, \"Releases\").\n\n" +
@@ -250,7 +255,8 @@ function main(argv) {
     const file = path.join(ROOT, "package.json")
     fs.writeFileSync(file, setVersion(fs.readFileSync(file, "utf8"), args[0]))
   } else if (cmd === "due") {
-    const tag = newestTag()
+    // the newest release anywhere, not only the nearest on main: a newer one from elsewhere is never superseded
+    const tag = newestOf(git("tag", "-l", "v*").split("\n"))
     const merges = changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject))
     const pkgVersion = JSON.parse(git("show", "origin/main:package.json")).version
     const openPulls = versionPulls(gh("api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github+json", `repos/${REPO}/pulls?state=open&per_page=100`))
@@ -280,8 +286,7 @@ function main(argv) {
     // whether its GitHub Release exists: only a 404 says no; any other failure stops here, rather than release twice
     let released = false
     if (tagAt === head) released = releaseExists(tag)
-    const tags = git("tag", "-l", "v*").split("\n").filter((t) => TAG.test(t))
-    const newest = tags.reduce((a, t) => (!a || newer(t.slice(1), a.slice(1)) ? t : a), null)
+    const newest = newestOf(git("tag", "-l", "v*").split("\n"))
     const d = tagDecision({ subject: git("log", "-1", "--format=%s", head), version, onMain, tagAt, head, released, newest })
     emit({ tag: d.tag, sha: d.tag ? head : "", existing: d.existing ? "1" : "", reason: d.reason })
   } else if (cmd === "status") {
