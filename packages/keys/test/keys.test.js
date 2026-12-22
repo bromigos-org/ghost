@@ -336,6 +336,19 @@ test("the shell-output scan opens only files changed since the session began and
     fs.writeFileSync(now, `${KEY}\n`)
     assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "cut and written again: read again")
     assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
+    // Cut to nothing, looked at, then written again longer than before: read from the start.
+    fs.writeFileSync(now, "")
+    blankShellFiles({ dataHome: data, given: [KEY], since, seen })
+    fs.writeFileSync(now, `${KEY} and more than before, ${"x".repeat(80)}\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "emptied, then regrown: read again")
+    // Grown while it was being read (its last size is past where the read stopped): read on from there next time.
+    seen.set(now, { offset: 10, size: fs.statSync(now).size, mtimeMs: fs.statSync(now).mtimeMs })
+    fs.appendFileSync(now, `late ${KEY}\n`)
+    fs.utimesSync(now, new Date(seen.get(now).mtimeMs), new Date(seen.get(now).mtimeMs))
+    const sized = fs.statSync(now).size
+    seen.set(now, { offset: 10, size: sized, mtimeMs: fs.statSync(now).mtimeMs })
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "not all of it read last time: read on")
+    assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
   } finally {
     fs.openSync = real
     fs.rmSync(data, { recursive: true, force: true })

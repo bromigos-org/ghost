@@ -316,7 +316,7 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
       // over, or cut and written again): read from the start.
       const last = seen.get(file)
       if (!looked.isFile() || looked.mtimeMs < since) continue
-      if (last && looked.size === last.size && looked.mtimeMs === last.mtimeMs) continue
+      if (last && last.offset >= last.size && looked.size === last.size && looked.mtimeMs === last.mtimeMs) continue
       const again = !last || looked.size < last.offset || (looked.size <= last.size && looked.mtimeMs !== last.mtimeMs)
       let fd
       try {
@@ -324,7 +324,11 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
         const stat = fs.fstatSync(fd)
         if (!stat.isFile() || stat.mtimeMs < since) continue
         let from = again ? 0 : Math.max(0, Math.min(last.offset, stat.size) - (longest - 1))
-        if (stat.size <= from) continue
+        if (stat.size <= from) {
+          // Nothing new to read (an empty file included): its state kept, so a later rewrite is seen as one.
+          seen.set(file, { offset: stat.size, size: stat.size, mtimeMs: stat.mtimeMs })
+          continue
+        }
         // In chunks of at most CHUNK bytes, each overlapping the last by a key's length less one: a big output never
         // in memory whole, and a key across two chunks still found.
         const chunk = Buffer.alloc(Math.min(CHUNK, stat.size - from))
