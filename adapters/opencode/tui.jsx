@@ -12,7 +12,7 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
-import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
+import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
 import { readHolds, readThroughput, SPANS, throughputOf } from "../../packages/company/src/index.js"
@@ -366,14 +366,14 @@ function Writers(props) {
 }
 
 const NO_ROUND = "VECTOR hasn't gone a round yet"
-// What VECTOR last did, in its own words, at most three lines of the 36; a click opens the whole record.
+// What VECTOR last did, in its own words, whole sentences, about three lines of the 36; a click opens the whole record.
 function VectorLine(props) {
   const newest = () => props.vector?.lines[0]
   return (
     <Show when={props.vector}>
       <HoverRow c={props.c} visit={props.visit} hint={`${newest()?.at ? `${clock(newest().at)} · ` : ""}Click, or /vector, for all of it and why`}>
         <text fg={props.c.ink} wrapMode="none"><b>VECTOR</b></text>
-        <text fg={props.c.ink2} wrapMode="word">{fit(newest()?.text ?? NO_ROUND, 104)}</text>
+        <text fg={props.c.ink2} wrapMode="word">{fit(wholeSentences(newest()?.text ?? NO_ROUND, 104), 140)}</text>
       </HoverRow>
     </Show>
   )

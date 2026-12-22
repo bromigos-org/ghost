@@ -36,6 +36,7 @@ export * from "./throughput.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000
+export const VECTOR_TIMEOUT_MS = 2_500 // VECTOR's record: the rest of the view never waits longer for it
 const COMPANY_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 // ghost.json as it is now ({} when missing or unreadable: the view is then off, never an error on screen).
@@ -145,8 +146,8 @@ export async function readCompany({ store, token, company, fetchImpl = fetch, ti
     get({ store, token, route: `/v1/command?${q}&done_limit=1`, fetchImpl, timeoutMs }),
     // Every subscription, Copilot included (a store without the route answers 404: the statistics' accounts then).
     get({ store, token, route: `/v1/plans?companies=${encodeURIComponent(company)}`, fetchImpl, timeoutMs }).catch((error) => (error.code === "not_found" ? null : Promise.reject(error))),
-    // VECTOR's record is an extra: without it (an older store, or one that fails here) the rest still shows.
-    get({ store, token, route: `/v1/t/${encodeURIComponent(company)}/vector`, fetchImpl, timeoutMs }).catch(() => null),
+    // VECTOR's record is an extra: without it (an older store, one that fails here or is slow) the rest still shows.
+    get({ store, token, route: `/v1/t/${encodeURIComponent(company)}/vector`, fetchImpl, timeoutMs: Math.min(timeoutMs, VECTOR_TIMEOUT_MS) }).catch(() => null),
   ])
   // A refused sign-in says more than a store that is away: it wins, whichever answered first.
   const failed = [stats, command, plans].filter((one) => one.status === "rejected").map((one) => one.reason)

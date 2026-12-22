@@ -21,6 +21,7 @@ import {
   ticketsView,
   userConfigFile,
   vectorView,
+  wholeSentences,
   writerOf,
   writerOfPlan,
 } from "../src/index.js"
@@ -215,6 +216,33 @@ test("VECTOR's record: its own sentences newest first, each ticket by its name, 
   assert.deepEqual(view.lines.map((line) => line.url), [null, "https://tracker.example/12", null])
   assert.equal(vectorView({ mode: "off", off_by_an_owner: true, record: [row("I looked.")] }).mode, "Switched off by an owner")
   for (const none of [null, {}, COMMAND, { mode: "off", record: [] }]) assert.equal(vectorView(none), null, "a store without it, or a company it was never on for, shows nothing")
+})
+
+test("the newest line ends where a sentence does, and never inside a ticket's name", () => {
+  const line = "97 tickets are ready and not started. Nothing starts because all 24 slots are in use. Also 31 merged and not live, 6 stopped."
+  assert.equal(wholeSentences(line, 104), "97 tickets are ready and not started. Nothing starts because all 24 slots are in use.")
+  assert.equal(wholeSentences("Short. And whole.", 104), "Short. And whole.")
+  assert.equal(wholeSentences("I would ask the Lead to get “Fix it. Now! Really” moving. It has been stopped for 3 days.", 30), "I would ask the Lead to get “Fix it. Now! Really” moving.")
+  assert.equal(wholeSentences("VECTOR hasn't gone a round yet", 104), "VECTOR hasn't gone a round yet")
+})
+
+test("a store that is slow with VECTOR's record holds the rest up for its own short limit, not the long one", async () => {
+  const held = []
+  const server = http.createServer((req, res) => {
+    if (req.url.endsWith("/vector")) return held.push(res)
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify(req.url.startsWith("/v1/stats") ? STATS : COMMAND))
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const began = Date.now()
+  try {
+    const read = await readCompany({ store: `http://127.0.0.1:${server.address().port}`, token: "t", company: "acme" })
+    assert.equal(read.vector, null)
+    assert.ok(read.command && Date.now() - began < 6_000, `${Date.now() - began} ms`)
+  } finally {
+    for (const res of held) res.destroy()
+    await new Promise((done) => server.close(done))
+  }
 })
 
 test("VECTOR's record never takes the company view down: a store without it, or one that fails there, shows the rest", async () => {

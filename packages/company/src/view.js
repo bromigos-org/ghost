@@ -164,6 +164,21 @@ const VECTOR_MODES = {
   watch: "Watching: it writes down what it would ask, and asks nothing yet",
   on: "Coordinating: it asks the Leads and the queue to move what stands still",
 }
+// As many whole sentences of a line as fit in `most` characters, at least the first: a screen with little room ends
+// where a sentence does. A stop inside a ticket's name (“…”) is not one.
+export function wholeSentences(text, most) {
+  let quoted = false
+  let end = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "“") quoted = true
+    else if (text[i] === "”") quoted = false
+    else if (!quoted && /[.!?]/.test(text[i]) && (i + 1 === text.length || text[i + 1] === " ")) {
+      if (end && i + 1 > most) break
+      end = i + 1
+    }
+  }
+  return end ? text.slice(0, end) : text
+}
 export function vectorView(answer) {
   if (!Array.isArray(answer?.record)) return null
   const lines = answer.record
