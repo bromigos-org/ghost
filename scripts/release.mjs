@@ -174,9 +174,14 @@ export function failureLine(cmd, error) {
   return `release: ${cmd} stopped: ${what} failed (${why})`
 }
 const ghJson = (p) => JSON.parse(gh("api", "-H", "Accept: application/vnd.github+json", p) || "null")
-// every page of a list, as one list: a version pull request on page two still holds the release
+// every page of a list (gh api --paginate --slurp), as one list
 export const flatPages = (text) => (JSON.parse(text || "[]") || []).flat()
-const ghPages = (p) => flatPages(gh("api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github+json", p))
+
+/** The open version pull requests in every page of open pull requests: this repository's own branches
+ *  only (a fork's pull request named like one holds nothing), titled "ghost X.Y.Z" or on a release- branch. */
+export function versionPulls(text) {
+  return flatPages(text).filter((p) => p?.head?.repo?.full_name === REPO && (VERSION_SUBJECT.test(String(p.title)) || String(p.head.ref).startsWith("release-")))
+}
 
 function newestTag(ref = "origin/main") {
   try {
@@ -248,9 +253,7 @@ function main(argv) {
     const tag = newestTag()
     const merges = changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject))
     const pkgVersion = JSON.parse(git("show", "origin/main:package.json")).version
-    // this repository's own branches only: a fork's pull request named like one holds nothing
-    const openPulls = ghPages(`repos/${REPO}/pulls?state=open&per_page=100`)
-      .filter((p) => p.head?.repo?.full_name === REPO && (VERSION_SUBJECT.test(p.title) || p.head.ref.startsWith("release-")))
+    const openPulls = versionPulls(gh("api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github+json", `repos/${REPO}/pulls?state=open&per_page=100`))
     const red = merges.length ? redOnMain() : []
     const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red })
     // the very commit judged green is the one tagged, however far main moves meanwhile
