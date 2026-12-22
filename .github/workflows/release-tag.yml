@@ -65,6 +65,11 @@ jobs:
         run: |
           set -eu
           if [ -n "$DRY_RUN" ]; then echo "would: ${EXISTING:+(tagged already) }tag $TAG on ${SHA%"${SHA#???????}"}, then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # no newer release tagged since the check: an old version is never tagged or released again
+          highest=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ -n "$highest" ] && [ "$highest" != "$TAG" ] && [ "$(printf '%s\n%s\n' "$highest" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]; then
+            echo "$highest is newer than $TAG: not tagging or releasing it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
           if [ -z "$EXISTING" ]; then
             git config user.name "ghost release"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
