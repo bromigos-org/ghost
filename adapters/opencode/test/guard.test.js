@@ -146,7 +146,9 @@ test("through the translator: reads of different parts of one file are no loop; 
 test("the same shell command with other words about itself is the same call", async () => {
   const { inputKey } = await import("../lib/translate.js")
   assert.equal(inputKey({ command: "npm test", description: "Run the tests" }, "shell"), inputKey({ command: "npm test", description: "Again" }, "shell"))
-  assert.notEqual(inputKey({ title: "One", description: "a" }, "file_ticket"), inputKey({ title: "Two", description: "b" }, "file_ticket"), "a tool whose title is its work: two calls")
+  assert.notEqual(inputKey({ title: "One", description: "a" }, "file_ticket"), inputKey({ title: "Two", description: "a" }, "file_ticket"), "another title: another call")
+  assert.notEqual(inputKey({ title: "One", description: "a" }, "file_ticket"), inputKey({ title: "One", description: "b" }, "file_ticket"), "another description: another call")
+  assert.equal(inputKey({ command: "npm test", title: "x" }, "bash"), inputKey({ command: "npm test", title: "y" }, "bash"), "a shell's title is its own words too")
   assert.notEqual(inputKey({ command: "npm test" }), inputKey({ command: "npm run lint" }))
   assert.equal(inputKey({ limit: 135, offset: 1, filePath: "x" }), inputKey({ filePath: "x", offset: 1, limit: 135 }), "any key order")
   assert.match(inputKey({ filePath: "x" }), /^[0-9a-f]{16}$/)
