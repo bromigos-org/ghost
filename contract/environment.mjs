@@ -121,9 +121,11 @@ async function wayIn(name, { binary, start, keyIn }) {
     try {
       process.kill(-child.pid, "SIGKILL")
     } catch {}
+    // Ended, not only told to: its folders are deleted below.
+    await until(() => child.exitCode !== null || child.signalCode !== null, 5000)
     await Promise.all([gateway.close(), desk.close()])
     fs.closeSync(log)
-    fs.rmSync(runtime, { recursive: true, force: true })
+    fs.rmSync(runtime, { recursive: true, force: true, maxRetries: 5 })
     if (process.argv.includes("--keep")) console.log(`kept ${home}`)
     else fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }

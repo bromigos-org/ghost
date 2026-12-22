@@ -60,14 +60,55 @@ function fakeModels() {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ port: server.address().port, requests, close: () => server.close() })))
 }
 
+// The program groups running now: a contract stopped (Ctrl-C, the runner's end) takes them with it, since a
+// detached group no longer gets the terminal's signal.
+const running = new Set()
+let forwarding = false
+const forward = () => {
+  if (forwarding) return
+  forwarding = true
+  for (const name of ["SIGINT", "SIGTERM"]) {
+    process.once(name, () => {
+      for (const group of running) {
+        try {
+          process.kill(-group, "SIGKILL")
+        } catch {}
+      }
+      // Then the signal as it came: whoever else listens (run.mjs's own cleanup) or, with nobody, the default end.
+      process.kill(process.pid, name)
+    })
+  }
+}
+
 const run = (binary, args, options) =>
   new Promise((resolve) => {
-    const child = spawn(binary, args, { ...options, stdio: ["ignore", "pipe", "pipe"] })
+    forward()
+    // Its own process group, so what it starts (a launcher's own program) ends with it.
+    const child = spawn(binary, args, { ...options, stdio: ["ignore", "pipe", "pipe"], detached: true })
+    const signal = (name) => {
+      try {
+        process.kill(-child.pid, name)
+      } catch {}
+    }
     let out = ""
     child.stdout.on("data", (data) => (out += data))
     child.stderr.on("data", (data) => (out += data))
-    const timer = setTimeout(() => child.kill(), 120_000)
-    child.on("exit", (code) => (clearTimeout(timer), resolve({ code, out })))
+    // Past its time: asked to end, then made to (a program that ignores SIGTERM can't hold the contract).
+    running.add(child.pid)
+    let escalate = null
+    const timer = setTimeout(() => {
+      signal("SIGTERM")
+      escalate = setTimeout(() => signal("SIGKILL"), 5000)
+    }, 120_000)
+    // "close", not "exit": the pipes are shut too, so nothing it started is still writing.
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      clearTimeout(escalate)
+      running.delete(child.pid)
+      // Anything of its group still left goes with it.
+      signal("SIGKILL")
+      resolve({ code, out })
+    })
   })
 
 const installed = (binary) => spawnSync(binary, ["--version"], { encoding: "utf8" }).status === 0
@@ -104,7 +145,8 @@ export async function resumeChecks({ log = console.log } = {}) {
     } else log("SKIP  Codex is not installed")
   } finally {
     fake.close()
-    fs.rmSync(sandbox, { recursive: true, force: true })
+    // The programs it ran have ended (run waits for each); the retries are the backstop for a last write.
+    fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
   }
   return results
 }

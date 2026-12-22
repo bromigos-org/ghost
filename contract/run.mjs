@@ -337,7 +337,11 @@ export async function runContract(channel = "pin", { keep = false, log = console
   } finally {
     server.kill("SIGTERM")
     await Promise.race([new Promise((resolve) => server.once("exit", resolve)), sleep(5000)])
-    if (server.exitCode === null) server.kill("SIGKILL")
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill("SIGKILL")
+      // Ended, not only asked to: its folders are deleted below.
+      await Promise.race([new Promise((resolve) => server.once("exit", resolve)), sleep(5000)])
+    }
     await model.close()
     await desk.server.close()
     tickets.close()
@@ -353,8 +357,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
     log(`\nlast server log lines:\n${tail}`)
   }
   fs.writeFileSync(path.join(sandbox, "model-requests.json"), JSON.stringify(model.requests.map((r) => ({ model: r.model, answer: r.answer, messages: r.body.messages })), null, 1))
-  fs.rmSync(runtime, { recursive: true, force: true })
-  if (!keep) fs.rmSync(sandbox, { recursive: true, force: true })
+  fs.rmSync(runtime, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+  if (!keep) fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
   else log(`sandbox kept at ${sandbox}`)
   log(`${report.ok ? "contract passed" : `contract FAILED (${failed.length} of ${results.length})`} on OpenCode ${host.version} (${channel})`)
   return report
