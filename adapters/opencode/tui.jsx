@@ -3,15 +3,15 @@
 //   home.footer.status    the ghost mark, the crew and who answers on the home screen
 //   prompt.footer.status  who answers, who pays and what it cost, under the prompt
 //   session.composer.top  the jobs working for this session now, each with its latest steps as they happen
-//   sidebar.content       the crew of this session, then its company's work from queue to live
+//   sidebar.content       the crew, work this session started, then its company's work from queue to live
 // and a toast when the Lead hands work to a job, and when the job hands it back.
 //
 // OpenCode loads this file because the adapter's package.json exports "./tui". It gets no options, so all it
 // knows comes from the session data OpenCode gives every plugin: the sessions, their agents and models, and
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
-import { addressOf, createCompanyFeed, opener } from "../../packages/company/src/index.js"
+import { createEffect, createMemo, createRoot, createSignal, For, onCleanup, Show, untrack } from "solid-js"
+import { addressOf, createCompanyFeed, createWorkFeed, opener, sessionWork, STEPS } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -137,12 +137,11 @@ const STEP_MARKS = { running: "⋯", streaming: "⋯", error: "✗" }
 // session.composer.top: each job working now, with its latest steps under it, so the pane shows the work as it
 // happens: six steps with one job working, three each with two, the job alone with more.
 function Working(props) {
+  // Keep notifications running even with the sidebar hidden.
+  props.useWork(() => props.sessionID)
   const c = () => colours(props.context)
   const rows = createMemo(() => crewOf(props.context, props.sessionID).filter((row) => row.status === "running"))
-  // A job's session is loaded once it works; its new steps then arrive as they happen.
-  createEffect(() => {
-    for (const row of rows()) void props.context.data.session.message.sync(row.session.id).catch(() => {})
-  })
+  // The shared work tracker loads each job's messages, including the steps shown here.
   const depth = () => (rows().length === 1 ? 6 : rows().length === 2 ? 3 : 0)
   return (
     <Show when={rows().length}>
@@ -266,16 +265,18 @@ function HoverRow(props) {
   const rail = () => props.rail ?? ""
   const lines = () => {
     const width = 36 - Bun.stringWidth(rail())
-    const words = props.hint.split(" ")
+    const words = (props.hint ?? "").split(" ")
     const first = []
     while (words.length && Bun.stringWidth([...first, words[0]].join(" ")) <= width) first.push(words.shift())
     return [first.join(" "), fit(words.join(" "), width)].filter(Boolean).map((line) => rail() + line)
   }
   return (
-    <box onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? props.c.s2 : undefined}>
+    <box onMouseUp={props.visit} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? props.c.s2 : undefined}>
       {props.children}
       <Show when={over()}>
-        <For each={lines()}>{(line) => <text fg={props.c.ink2} wrapMode="none">{line}</text>}</For>
+        <Show when={props.explain} fallback={<For each={lines()}>{(line) => <text fg={props.c.ink2} wrapMode="none">{line}</text>}</For>}>
+          <text fg={props.c.ink2} wrapMode="word">{props.explain}</text>
+        </Show>
       </Show>
     </box>
   )
@@ -387,18 +388,156 @@ function Company(props) {
   )
 }
 
-const ticketMarks = { now: "▶", waiting: "◇", not_yet: "◷" }
-const groupTone = (c, key) => ({ now: c.done, waiting: c.amberText, not_yet: c.ink2 })[key]
+const workMark = "◉"
+const stepsHint = STEPS.map((step) => step.label).join(" → ")
+const noWork = { state: "off", items: [] }
+function workTitle(item) {
+  const title = (item.title ?? "").replace(/\b(?:[A-Z][A-Z0-9]{0,11}-\d+|bld_[\w-]+)\b/g, "").replace(/^\s*[:·–—-]\s*/, "")
+  return fit(title, Infinity) || ({ builder: "Builder", pr: "Pull request" }[item.kind] ?? "Ticket")
+}
+
+// The composer, sidebar and Tickets share one message scan and one change listener per root.
+function workTracker(context) {
+  const sessions = context.data.session
+  const feeds = new Map()
+  function track(root, folder) {
+    const feed = createWorkFeed({ folder })
+    const synced = new Set()
+    const [state, setState] = createSignal(noWork)
+    feed.onChange((item, change) => {
+      const blocked = change.kind === "blocked"
+      const words = blocked ? `blocked: ${fit(change.words, Infinity)}` : change.kind
+      context.ui.toast.show({ title: `${workMark} Work I started`, message: `${workTitle(item)} · ${words}`, variant: blocked ? "error" : "success", duration: 6000 })
+    })
+    const start = () => createRoot((dispose) => {
+      onCleanup(feed.subscribe(setState))
+      createEffect(() => {
+        const lists = sessions.family(root).map((id) => {
+          if (!synced.has(id)) {
+            synced.add(id)
+            void sessions.message.sync(id).catch(() => synced.delete(id))
+          }
+          return sessions.message.list(id) ?? []
+        })
+        const items = sessionWork(lists)
+        untrack(() => feed.follow(items))
+      })
+      return dispose
+    })
+    return { folder, state, users: 0, start }
+  }
+  return function useWork(sessionID) {
+    const [current, setCurrent] = createSignal()
+    const root = createMemo(() => sessionID() && sessions.root(sessionID()))
+    const folder = createMemo(() => root() && sessions.get(root())?.location?.directory)
+    createEffect(() => {
+      const id = root(), where = folder()
+      if (!id || !where) return setCurrent(undefined)
+      if (feeds.get(id)?.folder !== where) feeds.set(id, track(id, where))
+      const entry = feeds.get(id)
+      if (entry.users === 0) entry.stop = untrack(entry.start)
+      entry.users++
+      setCurrent(entry)
+      onCleanup(() => {
+        entry.users--
+        if (!entry.users) entry.stop()
+      })
+    })
+    return () => current()?.state() ?? noWork
+  }
+}
+
+function workWords(status) {
+  const detail = status.detail?.toLowerCase() === status.label.toLowerCase() ? null : status.detail
+  return fit(status.blocked || detail || (status.waiting ? "waiting" : ""), Infinity)
+}
+
+function WorkRail(props) {
+  const s = props.status
+  const at = Math.max(0, STEPS.findIndex((step) => step.key === s.step))
+  const live = s.step === "live"
+  const done = live ? STEPS.length : at
+  const tone = () => s.blocked ? props.c.red : live ? props.c.done : s.waiting ? props.c.amberText : props.c.info
+  const mark = s.blocked ? healthMarks.blocked : s.waiting ? "…" : workMark
+  return (
+    <span style={{ fg: tone() }}>
+      <span style={{ fg: props.c.done }}>{healthMarks.healthy.repeat(done)}</span>
+      {live ? "" : mark}<span style={{ fg: props.c.ink3 }}>{"○".repeat(STEPS.length - at - 1)}</span>
+      <b>{`  ${s.label}`}</b>
+      <span style={{ fg: s.blocked || s.waiting ? tone() : props.c.ink2 }}>{props.detail ? ` · ${fit(props.detail, props.width - STEPS.length - 5 - Bun.stringWidth(s.label))}` : ""}</span>
+    </span>
+  )
+}
+
+function WorkEntry(props) {
+  const { item } = props
+  const s = item.status
+  const words = workWords(s)
+  const below = s.blocked || Bun.stringWidth(`${s.label} · ${words}`) + STEPS.length + 2 > 36
+  const hint = [workTitle(item), stepsHint, [s.label, words].filter(Boolean).join(" · ")].join("\n")
+  return (
+    <HoverRow c={props.c} explain={hint} visit={() => props.visit(item.open)}>
+      <text fg={props.c.ink} wrapMode="none">{fit(workTitle(item), 36)}</text>
+      <text wrapMode="none"><WorkRail c={props.c} status={s} detail={!below && words} width={36} /></text>
+      <Show when={below}>
+        <text fg={s.blocked ? props.c.red : s.waiting ? props.c.amberText : props.c.ink2} wrapMode={s.blocked ? "none" : "word"}>{`  ${s.blocked ? "!" : "↳"} ${fit(words, s.blocked ? 32 : 64)}`}</text>
+      </Show>
+    </HoverRow>
+  )
+}
+
+function WorkStarted(props) {
+  const c = () => colours(props.context)
+  const state = props.useWork(() => props.sessionID)
+  const items = () => state().items
+  const live = () => items().filter((item) => item.status.step === "live").length
+  const blocked = () => items().filter((item) => item.status.blocked).length
+  const unavailable = () => state().state === "unavailable"
+  const [over, hover] = createSignal(false)
+  const visit = ticketVisitor(props.context)
+  return (
+    <Show when={items().length || unavailable()}>
+      <box flexShrink={0} marginTop={1}>
+        <box onMouseUp={props.toggle} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? c().s2 : undefined}>
+          <text fg={c().ink} wrapMode="none">
+            <b>{props.collapsed ? "▸ Work I started" : "▾ Work I started"}</b>
+            <span style={{ fg: c().ink3 }}>{` · ${number(items().length)}`}</span>
+            <span style={{ fg: c().info }}>{over() ? props.collapsed ? " · Expand" : " · Collapse" : ""}</span>
+            <Show when={props.collapsed && !over()}>
+              <span style={{ fg: c().done }}>{live() ? ` · ${number(live())} live` : ""}</span>
+              <span style={{ fg: c().red }}>{blocked() ? ` · ! ${number(blocked())}${live() ? "" : " blocked"}` : ""}</span>
+            </Show>
+          </text>
+        </box>
+        <Show when={unavailable()}>
+          <text fg={c().amberText}>company view unavailable</text>
+          <text fg={c().ink2} wrapMode="word">{state().why}</text>
+          <Show when={state().at}>{(at) => <text fg={c().amberText}>{`As of ${clock(at())}`}</text>}</Show>
+        </Show>
+        <Show when={!props.collapsed}>
+          <For each={items()}>{(item) => <WorkEntry item={item} c={c()} visit={visit} />}</For>
+        </Show>
+      </box>
+    </Show>
+  )
+}
+
+const ticketMarks = { started: workMark, now: "▶", waiting: "◇", not_yet: "◷" }
+const groupTone = (c, key) => ({ started: c.info, now: c.done, waiting: c.amberText, not_yet: c.ink2 })[key]
 const moverTone = (c, mover) => ({
   ghost: c.info, reviewer: c.info, schedule: c.info, queue: c.ink2, ticket: c.ink3,
   founder: c.amberText, vector: c.accentText, builder: c.amberText, doctor: c.amberText,
 })[mover] ?? c.ink2
 
 // Keep the count and the unlisted remainder together, even for movers with no listed cards.
-function ticketRows(groups) {
+function ticketRows(groups, items) {
   const rows = []
   const cards = []
   const starts = []
+  if (items.length) {
+    const started = items.map((item) => ({ ...item.open, work: item, title: workTitle(item), waitsFor: [item.status.label, workWords(item.status)].filter(Boolean).join(" · ") }))
+    groups = [{ key: "started", title: "Started here", total: started.length, cards: started }, ...groups]
+  }
   for (const group of groups) {
     const sections = group.movers ?? [group]
     const listed = sections.reduce((sum, part) => sum + part.cards.length, 0)
@@ -407,7 +546,7 @@ function ticketRows(groups) {
     for (const part of sections) {
       if (group.movers) rows.push({ group: part, listed: part.cards.length })
       for (const card of part.cards) {
-        const row = { card, index: cards.length, key: card.route ?? card.url ?? card.title }
+        const row = { card, index: cards.length, key: card.work?.key ?? card.route ?? card.url ?? card.title }
         rows.push(row)
         cards.push(row)
       }
@@ -435,7 +574,7 @@ function TicketHeader(props) {
 function TicketRow(props) {
   const { card, index } = props.row
   const crew = card.ghost && getJob(card.ghost) ? `${markOf(card.ghost).glyph} ${displayName(card.ghost)}` : ""
-  const next = ` → ${card.next}`
+  const next = card.work ? "" : ` → ${card.next}`
   const c = () => props.c
   const tone = () => moverTone(c(), card.mover)
   const active = () => props.selected === index
@@ -453,10 +592,28 @@ function TicketRow(props) {
       </text>
       <text fg={c().ink2} wrapMode="none">
         <span style={{ fg: active() ? c().accentText : c().ink3 }}>{active() ? "▌  " : "│  "}</span>
-        {field(card.state ?? "—", stateWidth())}{"  "}<span style={{ fg: c().ink2 }}>{crew}</span>
+        {card.work ? <WorkRail c={c()} status={card.work.status} detail={workWords(card.work.status)} width={props.width - 4} /> : (
+          <span>{field(card.state ?? "—", stateWidth())}{"  "}<span style={{ fg: c().ink2 }}>{crew}</span></span>
+        )}
       </text>
     </box>
   )
+}
+
+// Opens a card (or a work item's { url, route }); when nothing could open it, now or later, its address is copied
+// rather than shown (it holds the session's id).
+function ticketVisitor(context) {
+  const open = opener()
+  const said = (address) => {
+    const copied = address && context.renderer?.copyToClipboardOSC52?.(address)
+    const message = !address ? "This card has no page to open" : copied ? "No browser here: its address is copied" : "No browser here, and this terminal can't take a copy"
+    context.ui.toast.show({ title: "Tickets", message, variant: "info", duration: 6000 })
+  }
+  return (card) => {
+    void open(card, { late: said }).then(({ opened, address }) => {
+      if (!opened) said(address)
+    })
+  }
 }
 
 function Tickets(props) {
@@ -467,7 +624,8 @@ function Tickets(props) {
   const [state, setState] = createSignal(feed.get())
   onCleanup(feed.subscribe(setState))
   const groups = createMemo(() => state().tickets?.groups ?? [])
-  const model = createMemo(() => ticketRows(groups()))
+  const work = props.useWork(() => props.sessionID)
+  const model = createMemo(() => ticketRows(groups(), work().items))
   const peak = () => Math.max(1, ...groups().map((g) => g.total ?? 0))
   const meter = () => Math.min(24, Math.max(4, Math.floor(width() / 3) - 20))
   const [cursor, select] = createSignal({ index: 0 })
@@ -510,22 +668,14 @@ function Tickets(props) {
     if (starts.length) move(starts[(at + direction + starts.length) % starts.length])
   }
   const page = () => Math.max(1, Math.floor(((list?.height || dims().height) - 2) / 2))
-  const open = opener()
+  const open = ticketVisitor(context)
   function visit() {
-    if (!selected()) return
-    const card = selected().card
-    void open(card, { late: said }).then(({ opened, address }) => {
-      if (!opened) said(address)
-    })
-  }
-  function said(address) {
-    // No browser here: the address is copied rather than shown (it holds the session's id).
-    const copied = address && context.renderer?.copyToClipboardOSC52?.(address)
-    const message = !address ? "This card has no page to open" : copied ? "No browser here: its address is copied" : "No browser here, and this terminal can't take a copy"
-    context.ui.toast.show({ title: "Tickets", message, variant: "info", duration: 6000 })
+    const card = selected()?.card
+    if (card) open(card.work?.open ?? card)
   }
   function copy() {
-    const address = addressOf(selected()?.card)
+    const card = selected()?.card
+    const address = addressOf(card?.work?.open ?? card)
     const renderer = context.renderer
     if (!address || renderer?.isOsc52Supported?.() === false) return
     if (renderer?.copyToClipboardOSC52?.(address)) context.ui.toast.show({ message: "Ticket address copied", variant: "success" })
@@ -556,6 +706,9 @@ function Tickets(props) {
       <Show when={state().state === "loading"}><text fg={c().ink2}>Reading tickets…</text></Show>
       <Show when={state().state === "unavailable"}>
         <text fg={c().amberText} flexShrink={0}>{`company view unavailable · ${fit(state().why, width() * 2 - 32)}`}</text>
+      </Show>
+      <Show when={work().state === "unavailable"}>
+        <text fg={c().amberText} flexShrink={0}>{`Started here · company view unavailable${work().at ? ` · As of ${clock(work().at)}` : ""} · ${fit(work().why, width() * 2 - 64)}`}</text>
       </Show>
       <Show when={state().tickets}>
         <box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0}>
@@ -589,7 +742,7 @@ function Tickets(props) {
   )
 }
 
-function registerTickets(context, feedFor) {
+function registerTickets(context, feedFor, useWork) {
   const { router, toast } = context.ui
   const name = "ghost.tickets"
   const isOpen = () => router.current().type === "plugin" && router.current().name === name
@@ -613,7 +766,7 @@ function registerTickets(context, feedFor) {
   return router.register({ name, render: ({ data }) => {
     // Back where it was opened from, by a route made new: the route object kept from then doesn't navigate.
     const close = () => router.navigate(data.previous?.type === "session" ? { type: "session", sessionID: data.previous.sessionID } : { type: "home" })
-    return <Tickets context={context} feed={feedFor(data.folder)} isOpen={isOpen} close={close} off={() => { close(); off() }} />
+    return <Tickets context={context} feed={feedFor(data.folder)} useWork={useWork} sessionID={data.previous?.sessionID} isOpen={isOpen} close={close} off={() => { close(); off() }} />
   } })
 }
 
@@ -627,14 +780,18 @@ export default {
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
     const feeds = new Map()
     const feedFor = (folder) => feeds.get(folder) ?? feeds.set(folder, createCompanyFeed({ folder })).get(folder)
-    const offs = [registerTickets(context, feedFor)]
+    const useWork = workTracker(context)
+    const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
+    const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
+    const offs = [registerTickets(context, feedFor, useWork)]
     offs.push(
       context.ui.slot({ append: "home.footer.status", render: () => <HomeLine context={context} /> }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
-      context.ui.slot({ append: "session.composer.top", render: (input) => <Working context={context} sessionID={input.sessionID} /> }),
+      context.ui.slot({ append: "session.composer.top", render: (input) => <Working context={context} sessionID={input.sessionID} useWork={useWork} /> }),
       context.ui.slot({ prepend: "sidebar.content", render: (input) => (
         <box flexShrink={0}>
           <Crew context={context} sessionID={input.sessionID} />
+          <WorkStarted context={context} sessionID={input.sessionID} useWork={useWork} collapsed={workPanel.collapsed} toggle={toggleWork} />
           <Company context={context} sessionID={input.sessionID} feedFor={feedFor} collapsed={panel.collapsed} toggle={toggle} />
         </box>
       ) }),
