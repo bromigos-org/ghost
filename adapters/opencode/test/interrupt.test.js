@@ -8,7 +8,13 @@
 //   session.retry.scheduled        as test/fallover.test.js sends it
 //   POST /api/session/:sessionID/interrupt  answers { interrupted: boolean }, "Whether an active execution owned by
 //                                           this OpenCode process was interrupted"; false means nothing was running;
-//                                           an unknown session is refused (404)
+//                                           an unknown session is refused: HTTP 404 with the body
+//                                           { _tag: "SessionNotFoundError", sessionID, message: "Session not found: <id>" }
+// and the promise client a plugin's ctx calls (same program) hands back the parsed body bare on 200 and, on a
+// declared status such as that 404, throws `Object.assign(Error(body.message), body)` named after `_tag`.
+// Read from https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.4.5.tgz (sha256 b8267b62...c7e),
+// the route "session.interrupt" (SessionInterruptResponse, error SessionNotFoundError, httpApiStatus 404) and the
+// client's `declaredStatuses` handling, on 2026-12-22. No live OpenCode was called.
 // The stand-in's interrupt publishes that event only for a session that is running, as OpenCode's coordinator does
 // when it settles a run it stopped; a session that is not running has no run to stop, nothing is published, and it
 // answers { interrupted: false }.
@@ -23,6 +29,14 @@ process.env.GHOST_MIRROR = "off"
 const LIMIT_BODY = JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "This request would exceed your account's rate limit." } })
 const longRetry = (sessionID) => ({ type: "session.retry.scheduled", data: { sessionID, error: { type: "provider.rate-limit", status: 429, message: "rate limit", response: { body: LIMIT_BODY }, retryAfterMs: 3600_000 } } })
 const tree = { directory: "/state/worktrees/repo-1/builder-abc123", branch: "ghost/builder-abc123" }
+
+// What OpenCode 2.4.5's client throws for its 404 body (see the head of this file).
+function sessionNotFound(sessionID) {
+  const body = { _tag: "SessionNotFoundError", sessionID, message: `Session not found: ${sessionID}` }
+  const error = Object.assign(new Error(body.message), body)
+  error.name = body._tag
+  return error
+}
 
 function fakeOpenCode() {
   // What a call fails with, set by a test: { switch, prompt (to the job), interrupt }.
@@ -51,7 +65,7 @@ function fakeOpenCode() {
       interrupt: async ({ sessionID }) => {
         calls.push(["interrupt", sessionID])
         if (fail.interrupt) throw new Error(fail.interrupt)
-        if (!sessions[sessionID]) throw new Error(`404 SessionNotFoundError: ${sessionID}`)
+        if (!sessions[sessionID]) throw sessionNotFound(sessionID)
         const interrupted = running.delete(sessionID)
         if (interrupted) publish({ type: "session.execution.interrupted", data: { sessionID, reason: "user" } })
         return { interrupted }
@@ -235,4 +249,12 @@ test("when fallover's interrupt call fails, it says so and moves nothing; the jo
   await settle(() => r.toLead().length > 0 && r.hub.children.running("ses_lead") === 0)
   assert.deepEqual(r.returned().map((e) => e.data.outcome), ["succeeded"])
   await r.detach()
+})
+
+test("the stand-in answers and refuses as OpenCode 2.4.5's client does", async () => {
+  const opencode = fakeOpenCode()
+  await assert.rejects(opencode.ctx.session.interrupt({ sessionID: "ses_gone" }), { name: "SessionNotFoundError", _tag: "SessionNotFoundError", sessionID: "ses_gone", message: "Session not found: ses_gone" })
+  assert.deepEqual(await opencode.ctx.session.interrupt({ sessionID: "ses_job" }), { interrupted: false }, "nothing running: nothing interrupted, nothing published")
+  await opencode.ctx.session.prompt({ sessionID: "ses_job", text: "Build it." })
+  assert.deepEqual(await opencode.ctx.session.interrupt({ sessionID: "ses_job" }), { interrupted: true })
 })
