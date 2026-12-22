@@ -6,6 +6,7 @@
 // session.created/permissions/inbox.enqueued/execution.*/text.ended/tool.*). Reasoning events are never read,
 // so a model's thinking never reaches the stream.
 
+import crypto from "node:crypto"
 import { fromAgentId, traitsOf } from "../../../packages/jobs/src/index.js"
 import { redact, redactDeep, TEXT_LIMITS } from "../../../packages/session/src/index.js"
 import { describePermission } from "../../../packages/control/src/index.js"
@@ -56,6 +57,19 @@ function summarizeInput(tool, input = {}) {
   if (input.url) return String(input.url)
   if (input.job && input.goal) return `${input.job}: ${input.goal}`
   return JSON.stringify(input)
+}
+
+// What tells one call from another for the loop guard: the whole input, keys in order, hashed (never shown). A read of
+// lines 100-200 and one of 300-400 of the same file are two calls, though their summary is the same path.
+export function inputKey(input = {}) {
+  const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value)
+  let text
+  try {
+    text = JSON.stringify(sorted(input ?? null))
+  } catch {
+    text = String(input)
+  }
+  return crypto.createHash("sha256").update(text ?? "").digest("hex").slice(0, 16)
 }
 
 function changedFiles(input = {}) {
@@ -188,7 +202,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       // A destructive call (packages/jobs tools.js: an edit, a shell command that is not a plain search) is
       // marked in the record, so every one is logged where the session's reader sees it.
       const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
-      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), ...(destructive ? { destructive: true } : {}) }, "agent")
+      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), key: inputKey(data.input), ...(destructive ? { destructive: true } : {}) }, "agent")
     },
     // A shell command OpenCode keeps running: one the model started in the background, or one that moved there.
     "session.shell.started": async (data) => {

@@ -46,7 +46,7 @@ export const EVENT_TYPES = [
   "note", // { text }
   "message.user", // { text }
   "message.assistant", // { message, text }
-  "tool.started", // { call, tool, summary, destructive? }
+  "tool.started", // { call, tool, summary, key?, destructive? }  key: a hash of the whole input, for the loop guard
   "tool.finished", // { call, tool, ok, summary, error? }
   "permission.asked", // { request_id, tool, summary, detail, options: [{ id, label, widens }], category }
   "permission.answered", // { request_id, option, reply }

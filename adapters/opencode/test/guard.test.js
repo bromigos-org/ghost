@@ -101,3 +101,36 @@ test("guard options turn parts off", async () => {
   assert.equal(r.events("claim.checked").length, 0)
   assert.match(r.events("note").at(-1).data.text, /, and changing approach did not help\./)
 })
+
+test("in `ghost run` the terminal says the loop guard stopped it, and why, before OpenCode says it was interrupted", async () => {
+  const written = []
+  const write = process.stderr.write
+  const before = process.env.GHOST_RUN
+  process.env.GHOST_RUN = "1"
+  process.stderr.write = (text) => (written.push(String(text)), true)
+  try {
+    const r = rig()
+    await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
+    await r.loop()
+  } finally {
+    process.stderr.write = write
+    if (before === undefined) delete process.env.GHOST_RUN
+    else process.env.GHOST_RUN = before
+  }
+  assert.deepEqual(written, ["ghost: the loop guard stopped this run: Builder kept making the same shell call (3 times in a row).\n"])
+})
+
+test("reads of different parts of one file carry different keys to the guard, and no stop", async () => {
+  const { inputKey } = await import("../lib/translate.js")
+  const r = rig()
+  await r.emit("session.started", { job: "reviewer", model: "local" })
+  for (const [n, offset] of [[1, 11489], [2, 11781], [3, 12000]]) {
+    await r.emit("tool.started", { call: `r${n}`, tool: "read", summary: "planner.py", key: inputKey({ filePath: "planner.py", offset, limit: 135 }) }, "agent")
+    await r.emit("tool.finished", { call: `r${n}`, tool: "read", ok: true })
+  }
+  await r.runner.idle()
+  assert.deepEqual(r.events("run.guarded"), [])
+  assert.deepEqual(r.calls, [])
+  assert.equal(inputKey({ limit: 135, offset: 1, filePath: "x" }), inputKey({ filePath: "x", offset: 1, limit: 135 }), "the same input in any key order")
+  assert.match(inputKey({ filePath: "x" }), /^[0-9a-f]{16}$/, "a hash: nothing of the input is shown")
+})

@@ -149,9 +149,11 @@ how long to hold a plan whose answer gave no reset time; `fallover: false` turns
 models (through your gateway) are on no plan.
 
 **When a run loops or claims too much.** ghost watches each session's own events, never the model's
-words about itself. The same tool call with the same input 3 times in a row, the same failure 3 times in a
+words about itself. The same tool call with the same input 3 times in a row (the whole input: reads of
+different lines of one file, or different edits to it, are different calls), the same failure 3 times in a
 row, or 5 runs in a row with no tool use and no person in between is a loop. By default (`mode:
-"stop_first"`) the first confirmed loop stops the run and pauses the session with a note for the owner.
+"stop_first"`) the first confirmed loop stops the run and pauses the session with a note for the owner;
+`ghost run` also says on the terminal that the loop guard stopped it, and why.
 On the lab's model that lost no passes against the older ladder and used about 28% fewer tokens (the b2
 bench, ghost#26; only 17 of its 30 cases had a check that could score them). `mode: "redirect"` keeps the
 older ladder: the first loop is redirected (ghost tells the model to change approach), the next moves it

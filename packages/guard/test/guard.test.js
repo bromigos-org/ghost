@@ -107,3 +107,14 @@ test("messages say what happened in plain words", () => {
   assert.match(guardMessage({ type: "loop", kind: "no_progress", tool: null, count: 5 }), /last 5 runs used no tools/)
   assert.match(guardMessage({ type: "claim", kind: "test", claim: "tests pass", verdict: "unproven", evidence: null }), /did not run after your last edit/)
 })
+
+test("three reads of different parts of one big file are three calls; three of the same part are a loop", () => {
+  const read = (n, key) => ["tool.started", { call: `r${n}`, tool: "read", summary: "agents/planner.py", key }, "agent"]
+  const done = (n) => ["tool.finished", { call: `r${n}`, tool: "read", ok: true }]
+  assert.deepEqual(feed(createGuard(), [start, read(1, "a1"), done(1), read(2, "b2"), done(2), read(3, "c3"), done(3)]), [], "lines 11490-11624, 11782-11881, then more: reading on")
+  const same = feed(createGuard(), [start, read(1, "a1"), done(1), read(2, "a1"), done(2), read(3, "a1")])
+  assert.deepEqual(same.map((l) => [l.kind, l.tool, l.count, l.action]), [["repeat_call", "read", 3, "stop"]])
+  // An event from before keys (an older log): the summary as before.
+  const old = (n) => ["tool.started", { call: `o${n}`, tool: "read", summary: "agents/planner.py" }, "agent"]
+  assert.equal(feed(createGuard(), [start, old(1), done(1), old(2), done(2), old(3)]).length, 1)
+})
