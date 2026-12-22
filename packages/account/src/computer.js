@@ -355,13 +355,22 @@ export async function computerCommand(args, {
   return 0
 }
 
-// Opens a page in the person's browser, quietly: the address is printed too, for a computer with no screen.
-export function openPage({ env = process.env, platform = process.platform } = {}) {
+// Opens a web page in the person's browser, quietly: the address is printed too, for a computer with no screen or
+// a browser that didn't come up. Only an http(s) address is opened, never a file or another program's link. Answers
+// whether it asked the browser (`start` is the tests' to replace).
+export function openPage({ env = process.env, platform = process.platform, start = spawn } = {}) {
   return (url) => {
     const program = platform === "darwin" ? "open" : env.DISPLAY || env.WAYLAND_DISPLAY ? "xdg-open" : null
-    if (!program) return
+    let page = null
     try {
-      spawn(program, [url], { env, stdio: "ignore", detached: true }).on("error", () => {}).unref()
+      page = new URL(url)
     } catch {}
+    if (!program || !page || !["https:", "http:"].includes(page.protocol)) return false
+    try {
+      start(program, [page.href], { env, stdio: "ignore", detached: true }).on("error", () => {}).unref()
+      return true
+    } catch {
+      return false
+    }
   }
 }

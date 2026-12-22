@@ -452,3 +452,36 @@ test("a logout that can't write its line removes the key, so nothing signs", asy
   assert.equal(ownerSigner(state, { signedIn: () => ({ sub: "acct", login: "000000000000010-mark" }) }), null)
   assert.ok(key.key)
 })
+
+test("ghost login opens the approval page in the browser, and still prints it", async () => {
+  const service = await fakeAccountService({ accounts: {}, sub: "acct-open", name: "open" })
+  const lines = []
+  const opened = []
+  try {
+    const code = await loginCommand([], { config: {}, configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: temp(), env: { BROMIGOS_AUTH_URL: service.url }, open: (url) => (opened.push(url), true), sleep: () => Promise.resolve(), log: (line) => lines.push(line), error: (line) => lines.push(line) })
+    assert.equal(code, 0, lines.join("\n"))
+    assert.equal(opened.length, 1)
+    assert.match(opened[0], /\/activate\?user_code=ABCD-EFGH$/, "the page with the code filled in")
+    const said = lines.join("\n")
+    assert.match(said, /Opening your browser/)
+    assert.ok(said.includes(opened[0]) && said.includes("ABCD-EFGH"), "the address and the code are printed too")
+  } finally {
+    await service.close()
+  }
+})
+
+test("ghost login with no browser to open says where to go, as before", async () => {
+  const service = await fakeAccountService({ accounts: {}, sub: "acct-headless", name: "headless" })
+  const lines = []
+  try {
+    const failing = () => {
+      throw new Error("no browser")
+    }
+    const code = await loginCommand([], { config: {}, configFile: path.join(temp(), "ghost-shift", "ghost.json"), stateDir: temp(), env: { BROMIGOS_AUTH_URL: service.url }, open: failing, sleep: () => Promise.resolve(), log: (line) => lines.push(line), error: (line) => lines.push(line) })
+    assert.equal(code, 0, lines.join("\n"))
+    assert.ok(lines.some((line) => /^To sign in to your Bromigos account, open .*\/activate\?user_code=ABCD-EFGH on any device and approve the code ABCD-EFGH\.$/.test(line)))
+    assert.ok(!lines.join("\n").includes("Opening your browser"))
+  } finally {
+    await service.close()
+  }
+})

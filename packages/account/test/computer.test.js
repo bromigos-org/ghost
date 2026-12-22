@@ -7,7 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { accountSiteOf, COMPANY_TOOLS, computerCommand, computerName, registerHandoffKey } from "../src/computer.js"
+import { accountSiteOf, COMPANY_TOOLS, computerCommand, computerName, openPage, registerHandoffKey } from "../src/computer.js"
 
 const KEY = `ed25519:${"M".repeat(42)}Q=`
 const LAB = { name: "Example lab", company: "acme", login_server: "https://net.example.org", store: "https://sessions.net.example.org" }
@@ -297,4 +297,18 @@ test("a computer's name, the account's site, and what a company answers about a 
   const statuses = { acme: 200, beta: 409, gamma: 403, delta: 500 }
   const got = await registerHandoffKey({ store: "https://s.example.org", token: "t", key: KEY, companies: Object.keys(statuses), fetchImpl: async (url) => ({ status: statuses[/t\/([a-z]+)\//.exec(url)[1]], json: async () => ({ status: "registered" }) }) })
   assert.deepEqual(got.map((r) => r.status), ["registered", "full", "not_owner", "failed"])
+})
+
+test("openPage: the platform's opener for a web address only, and none without a screen", () => {
+  const started = []
+  const start = (program, argv) => {
+    started.push([program, ...argv])
+    return { on: () => ({ unref: () => {} }) }
+  }
+  assert.equal(openPage({ env: { WAYLAND_DISPLAY: "wayland-1" }, platform: "linux", start })("https://account.example.org/device?user_code=AB"), true)
+  assert.equal(openPage({ env: {}, platform: "darwin", start })("https://account.example.org/device"), true)
+  assert.deepEqual(started, [["xdg-open", "https://account.example.org/device?user_code=AB"], ["open", "https://account.example.org/device"]])
+  assert.equal(openPage({ env: {}, platform: "linux", start })("https://account.example.org/device"), false, "no screen: printed only")
+  for (const odd of ["file:///etc/passwd", "--help", "javascript:alert(1)", "not a url", null]) assert.equal(openPage({ env: { DISPLAY: ":0" }, platform: "linux", start })(odd), false, String(odd))
+  assert.equal(started.length, 2)
 })
