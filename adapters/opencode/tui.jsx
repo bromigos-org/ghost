@@ -14,6 +14,7 @@
 import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
+import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -1050,11 +1051,9 @@ function registerFleet(context, feedFor, useWork, update) {
   } })
 }
 
-// The schedules board for a folder's company, with the place and account it was read for: { board, store, company, who }.
-// `alive()` is asked after every wait, so a view closed meanwhile sends nothing more.
-// Exactly the same store, company and account as the Company feed shows (an unknown one is not the same).
-
-async function turnBoard(folder, alive) {
+// A page's way to the store for a folder's company: { store, company, who, get } with the sign-in, read in the
+// background. `alive()` is asked after every wait, so a page closed meanwhile sends nothing more.
+async function pageStore(folder, alive) {
   const configFile = userConfigFile()
   const placeNow = async () => {
     let config = {}
@@ -1064,6 +1063,7 @@ async function turnBoard(folder, alive) {
     return folder ? placeOf({ config, folder }) : null
   }
   const place = await placeNow()
+  if (!alive()) return null
   if (!place) throw new Error("no company configured for this folder")
   const { store, company } = place
   const { token, why, who } = await readToken({ configFile })
@@ -1072,7 +1072,17 @@ async function turnBoard(folder, alive) {
   const still = await placeNow()
   if (!alive() || still?.store !== store || still?.company !== company) return null
   if (!token) throw new Error(why === "expired" ? "sign-in expired" : "sign-in required")
-  const board = await readBoard({ company, get: (route) => get({ store, token, route }) })
+  return { store, company, who, get: async (route) => {
+    if (!alive()) throw new Error("page closed")
+    return get({ store, token, route })
+  } }
+}
+
+async function turnBoard(folder, alive) {
+  const source = await pageStore(folder, alive)
+  if (!source || !alive()) return null
+  const { store, company, who, get } = source
+  const board = await readBoard({ company, get })
   return { board, store, company, who }
 }
 
@@ -1225,9 +1235,189 @@ function NextTurn(props) {
   )
 }
 
-function registerNextTurn(context, feedFor) {
+// Keep the minute grid fixed. A change takes only the last few dots of the preceding
+// dwell, never the entire interval between events. Retain the owner for hit testing.
+const stageIndex = new Map(LINE_STAGES.map(({ key }, i) => [key, i]))
+const dotBits = [[1, 2, 4, 64], [8, 16, 32, 128]]
+function stageTracks(graph, stride, blocks, selected) {
+  const rows = Array.from({ length: 1 + stride * (LINE_STAGES.length - 1) }, () => Array(61))
+  for (const line of graph.lines) {
+    function segment(x, y, end, target) {
+      const steps = Math.max(1, end - x, Math.abs(target - y))
+      const glyph = target === y ? "━" : target > y ? "╲" : "╱"
+      for (let i = 0; i <= steps; i++) {
+        const dx = Math.round(x + (end - x) * i / steps)
+        const dy = Math.round(y + (target - y) * i / steps)
+        const row = rows[dy >> 2], col = dx >> 1
+        const cell = row[col] ??= { bits: 0, glyph, line }
+        cell.bits |= dotBits[dx % 2][dy % 4]
+        if (cell.line !== line && cell.glyph !== glyph) cell.glyph = "╳"
+        else if (glyph !== "━" && cell.glyph !== "╳") cell.glyph = glyph
+        if (line === selected || (cell.line !== selected && line.mine)) cell.line = line
+        cell.text = blocks ? cell.glyph : String.fromCharCode(0x2800 + cell.bits)
+      }
+    }
+    let x, y
+    for (const point of line.points) {
+      const end = Math.floor((point.at - graph.from) / 30000)
+      const target = stageIndex.get(point.stage) * stride * 4 + 1
+      if (x != null) {
+        const bend = Math.max(x, end - Math.min(6, Math.abs(target - y) / 2))
+        segment(x, y, bend, y)
+        segment(bend, y, end, target)
+      }
+      x = end
+      y = target
+    }
+    segment(x, y, 121, y)
+  }
+  return rows
+}
+
+function stagePage(graph, width, height, blocks, selected) {
+  const { now, lines, company, stages, notice } = graph
+  // Rows between stages: as many as fit, one stage interval fewer than there are stages.
+  const stride = Math.max(1, Math.min(3, Math.floor((height - 10) / (LINE_STAGES.length - 1))))
+  const tracks = stageTracks(graph, stride, blocks, selected)
+  const left = 12 + Math.floor((width - 80) / 2)
+  const right = width - left - 62
+  const span = (text, tone = "ink3", line) => ({ text, tone, line })
+  const frame = (...parts) => [span("│"), ...parts, span("│")]
+  const rule = (title) => [span("├─ "), span(title, "ink2"), span(" " + "─".repeat(width - 5 - Bun.stringWidth(title)) + "┤")]
+  const title = " STAGE LINES  /  LAST HOUR"
+  const stamp = `${turnDate.format(now)}  ${turnTime.format(now)} `
+  const room = width - 2 - title.length - Bun.stringWidth(stamp)
+  const times = Array.from({ length: 5 }, (_, i) => turnTime.format(graph.from + i * 900000)).join("          ")
+  const rows = [
+    [span("╭" + "─".repeat(width - 2) + "╮")],
+    frame(span(title, "accentText"), span(centred(fit(graph.name ?? company, room - 2), room), "ink2"), span(stamp, "ink")),
+    rule(`SESSION SAMPLE  /  1 col = 1 min    ${blocks ? "━ dwell  ╲ advance  ╱ retry  ╳ cross" : "⠒ dwell  ⠢ advance  ⠔ retry"}`),
+    frame(span(" ".repeat(left - 3) + times, "ink2"), span(" NOW".padEnd(right - 2), "accentText")),
+  ]
+  // Each stage's count from the Company block's own stages: the queue at Ticket, ghosts at work at Writing; nothing at
+  // PR and CI, which the store doesn't count.
+  const holds = { ticket: "queued", writing: "working", review: "review", line: "merge", pin: "pin", roll: "roll", publish: "publish", check: "check", live: "live" }
+  tracks.forEach((track, y) => {
+    const stage = LINE_STAGES[y / stride]
+    const hold = stages?.find((s) => s.key === holds[stage?.key])
+    const count = number(hold?.count)
+    const words = hold ? `${count} ${hold.key === "live" ? "today" : hold.key === "working" ? "at work" : hold.key === "queued" ? "queued" : "held"}` : ""
+    const edge = Bun.stringWidth(words) <= right ? words : hold ? count : ""
+    const runs = []
+    for (let x = 0; x <= 60; x++) {
+      const cell = track[x], line = cell?.line
+      const text = cell?.text ?? (x % 15 ? " " : "┊")
+      if (runs.length && runs.at(-1).line === line) runs.at(-1).text += text
+      else runs.push(span(text, line ? markOf(line.ghost).tone : "ink3", line))
+    }
+    rows.push(frame(span((stage?.label ?? "").padStart(left - 2) + " ", "ink2"), ...runs,
+      span(edge.length === right ? edge : " " + field(edge, right - 1), hold?.key === "live" ? "done" : "ink")))
+  })
+  rows.push(rule("DISPATCH  /  hold totals include sessions off plot"))
+  const detail = (text, tone) => frame(span(" " + field(text, width - 4) + " ", tone))
+  if (selected) {
+    const { ghost, points, mine } = selected
+    const job = ghost && getJob(ghost) ? displayName(ghost) : "Ticket"
+    const path = points.map(({ stage }, i) => {
+      const index = stageIndex.get(stage)
+      const retry = i && index < stageIndex.get(points[i - 1].stage)
+      return LINE_STAGES[index].label + (retry ? " (retry)" : "")
+    }).join(" → ")
+    const elapsed = `, ${Math.floor((now - points[0].at) / 60000)} min`
+    rows.push(detail(`${lines.indexOf(selected) + 1}/${lines.length}  ${job}${mine ? " · started here" : ""}  /  ${selected.title || "Untitled ticket"}`, markOf(ghost).tone),
+      detail(fit(path, width - 4 - elapsed.length) + elapsed, "ink"))
+  } else {
+    rows.push(detail(notice || "No stage events in the last hour", "amberText"), detail(""))
+  }
+  rows.push(detail(`↑↓ pick line  ·  Enter open  ·  b ${blocks ? "Braille" : "lines"}  ·  Esc back`, "ink2"), [span("╰" + "─".repeat(width - 2) + "╯")])
+  return { rows, left, tracks }
+}
+
+function StageLines(props) {
+  const dims = useTerminalDimensions()
+  const c = () => colours(props.context)
+  const [state, setState] = createSignal({ state: "off" })
+  if (props.folder) onCleanup(untrack(() => props.feedFor(props.folder).subscribe(setState)))
+  const work = props.useWork(() => props.sessionID)
+  const same = (a, b) => a.store === b.store && a.company === b.company && a.who === b.who
+  const empty = (notice, now = Date.now()) => ({ notice, now, from: now - 3600000, lines: [], company: state().view?.name ?? state().company ?? "Company" })
+  const [graph, draw] = createSignal(empty("Reading stages…"))
+  const [minute, tick] = createSignal(Date.now())
+  const timer = setInterval(() => tick(Date.now()), 60000)
+  onCleanup(() => clearInterval(timer))
+  // React immediately to identity changes and initial feed arrival, not every feed update.
+  const identity = createMemo(() => {
+    const shown = state(), own = work()
+    return JSON.stringify([shown.store, shown.company, shown.who, shown.view ? "ready" : shown.state, same(own, shown) && !!own.items.length])
+  })
+  createEffect(() => {
+    identity()
+    const now = minute(), shown = untrack(state), own = untrack(work)
+    let closed = false
+    onCleanup(() => { closed = true })
+    const alive = () => !closed && props.isOpen() && same(shown, untrack(state))
+    const blank = untrack(() => empty("Reading stages…", now))
+    // Not known whose yet, signed out or refused: nothing drawn (boardFor's "wait").
+    if (boardFor(shown, shown) === "wait" || !shown.view) {
+      const notice = shown.state === "off" ? "No company configured for this folder" : shown.why || blank.notice
+      return draw({ ...blank, notice })
+    }
+    if (!same(shown, untrack(graph))) draw(blank)
+    async function refresh() {
+      const source = await pageStore(props.folder, alive)
+      if (!source || !alive()) return
+      if (boardFor(shown, source) !== "show") return draw(blank)
+      const items = same(own, shown) ? own.items : []
+      const sample = stageSampleOf({ work: items, tickets: shown.tickets })
+      const result = await readStageLines({ get: source.get, company: source.company, sample, now })
+      if (!alive()) return
+      const cards = shown.tickets?.groups?.find((group) => group.key === "now")?.cards ?? []
+      for (const line of result.lines) {
+        line.mine = sample.find((s) => s.id === line.key)?.mine
+        const route = `/c/${shown.company}/s/${line.key}`
+        line.card = items.find((item) => item.sessionId === line.key || item.open?.route === route)?.open
+          ?? cards.find((card) => card.route === route) ?? { route }
+      }
+      draw({ ...result, store: shown.store, who: shown.who, company: shown.company, name: blank.company, stages: shown.view.stages })
+    }
+    refresh().catch((error) => {
+      if (alive()) draw({ ...blank, notice: `Stages unavailable: ${error.message || error}` })
+    })
+  })
+  // Lines drawn with box glyphs by default (dwell, advance, retry and crossings read apart in every font); Braille's
+  // finer slopes on `b`, where the terminal's font draws its dots apart.
+  const [blocks, toggle] = createSignal(true)
+  const [key, select] = createSignal()
+  const selected = createMemo(() => graph().lines.find((line) => line.key === key()) ?? graph().lines[0])
+  const page = createMemo(() => stagePage(graph(), Math.max(80, dims().width), dims().height, blocks(), selected()))
+  function move(by) {
+    const { lines } = graph()
+    if (lines.length) select(lines[(lines.indexOf(selected()) + by + lines.length) % lines.length].key)
+  }
+  const open = ticketVisitor(props.context)
+  const keys = { up: () => move(-1), down: () => move(1), return: () => selected() && open(selected().card), b: () => toggle(!blocks()), escape: props.close }
+  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  return (
+    <box width="100%" height="100%" backgroundColor={c().s1} overflow="hidden">
+      <For each={page().rows}>{(parts, index) => {
+        let row
+        function hover(event) {
+          const cell = page().tracks[index() - 4]?.[event.x - row.x - page().left]
+          if (cell) select(cell.line.key)
+        }
+        return <text ref={row} height={1} flexShrink={0} wrapMode="none" onMouseOver={hover} onMouseMove={hover}>
+          <For each={parts}>{(part) => <span style={{ fg: c()[part.tone], bold: !!part.line?.mine, dim: !!part.line && !part.line.mine && part.line !== selected(), bg: part.line && part.line === selected() ? c().s3 : undefined }}>{part.text}</span>}</For>
+        </text>
+      }}</For>
+    </box>
+  )
+}
+
+function registerTimeline(context, feedFor, useWork, Page, command, title) {
   const { router } = context.ui
-  const name = "ghost.next"
+  const name = `ghost.${command}`
   const isOpen = () => router.current().type === "plugin" && router.current().name === name
   function show() {
     if (isOpen()) return
@@ -1238,11 +1428,11 @@ function registerNextTurn(context, feedFor) {
     router.navigate({ type: "plugin", name, data: { folder, sessionID } })
   }
   context.keymap.layer(() => ({ mode: "global", commands: [
-    { id: name, title: "Next turn", group: "ghost", palette: true, slash: { name: "next" }, run: show },
+    { id: name, title, group: "ghost", palette: true, slash: { name: command }, run: show },
   ] }))
   return router.register({ name, render: ({ data }) => {
     const close = () => router.navigate(data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
-    return <NextTurn context={context} folder={data.folder} feedFor={feedFor} isOpen={isOpen} close={close} />
+    return <Page context={context} folder={data.folder} sessionID={data.sessionID} feedFor={feedFor} useWork={useWork} isOpen={isOpen} close={close} />
   } })
 }
 
@@ -1436,7 +1626,12 @@ export default {
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
-    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), registerNextTurn(context, feedFor), startScreen(context, feedFor), exitNote(context)]
+    const offs = [
+      registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip),
+      registerTimeline(context, feedFor, useWork, NextTurn, "next", "Next turn"),
+      registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
+      startScreen(context, feedFor), exitNote(context),
+    ]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {
         // The home screen's own owner: the start screen is drawn with it, so it has the screen's renderer.
