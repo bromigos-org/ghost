@@ -776,8 +776,14 @@ session runs, ghost's plugin holds them in memory, and adds a server's key to a 
 goes to that server's own address. They are not in OpenCode's settings or its environment, so the shells,
 terminals, monitors, MCP servers, formatters and git hooks of a session start without them, and on Linux
 `/proc/<pid>/environ` shows none for ghost or OpenCode, also when you gave ghost a key in the environment. The
-password of the local server a session runs on is kept out of the same places. `contract/environment.mjs` checks
-this through `ghost run`, the terminal screen and `ghost serve`.
+password of the local server a session runs on is kept out of the same places.
+
+A key a program finds some other way and prints is blanked (`[key held by ghost]`) in what goes back: a tool's result
+or error, a monitor's output in any request to a model, the session's log (and what reads it, such as BRODEC), and
+OpenCode's own copy of a shell's output on disk, overwritten in place once the call ends. On Linux, OpenCode's process
+is made non-dumpable, so its memory, environment and maps in `/proc` are closed to the programs a job starts, whatever
+`kernel.yama.ptrace_scope` says. `contract/environment.mjs` checks all of this through `ghost run`, the terminal screen
+and `ghost serve`, with stand-in keys.
 
 Only what talks to a model reads a key: a session, `ghost doctor --models --check` and `ghost config --check`. `ghost
 doctor --models` and `ghost config` without `--check` read your files alone, and ask neither the keyring nor the network.
@@ -787,13 +793,14 @@ doctor --models` and `ghost config` without `--check` read your files alone, and
 - the places ghost keeps a key: your login keyring (`secret-tool` answers any program of yours while it is
   unlocked), or `gateway.key` and the like beside `ghost.json`, and your kept sign-in;
 - the plans and API keys you connected with `ghost setup accounts`, which are in OpenCode's database
-  (`ghost.db`);
+  (`ghost.db`). OpenCode also keeps a running program's output there as it comes, before ghost sees it, so a key a
+  program printed can stay in that database even though the model never got it;
 - every other variable you export, such as `GH_TOKEN` or a provider's key: jobs may need those, so ghost leaves
   them. A ghost key you `export` in a shell also stays in that shell's own environment; `ghost setup` keeps it
   out of there;
-- the memory of ghost's own processes, where the system lets one program of yours read another's (Linux with
-  `kernel.yama.ptrace_scope` 0; most distributions set 1). On macOS, `ps` may show the environment ghost itself
-  was started with.
+- the memory of the `ghost` command itself, where the system lets one program of yours read another's (Linux with
+  `kernel.yama.ptrace_scope` 0; most distributions set 1); OpenCode's is closed (above). On macOS, `ps` may show the
+  environment ghost itself was started with.
 
 A plugin runs inside OpenCode and can reach anything OpenCode can, ghost's keys included. ghost loads a
 repository's plugins only after you [say yes to it](#a-repositorys-own-settings). For work you don't trust, use

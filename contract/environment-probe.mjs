@@ -34,14 +34,30 @@ if (linux) {
     look(`${name}'s /proc environ`, environ)
     look(`${name}'s command line`, read(`/proc/${pid}/cmdline`))
   }
-  // The programs above this one: none may hold the password of the server the session runs on.
+  // The programs above this one: none may hold the password of the server the session runs on, and the OpenCode that
+  // started this program (the one ghost's plugin runs in, holding the keys) is closed to it where only a debugger may
+  // look: its memory, its environment, its maps.
+  let nearest = true
   for (let pid = process.pid; pid > 1; ) {
     const environ = read(`/proc/${pid}/environ`) ?? ""
-    if (/(^|\0)OPENCODE_(SERVER_)?PASSWORD=[^\0]/.test(environ)) found.push(`the server's password in ${(read(`/proc/${pid}/comm`) ?? "").trim()}'s /proc environ`)
+    const name = (read(`/proc/${pid}/comm`) ?? "").trim()
+    if (/(^|\0)OPENCODE_(SERVER_)?PASSWORD=[^\0]/.test(environ)) found.push(`the server's password in ${name}'s /proc environ`)
+    if (pid !== process.pid && name === "opencode" && nearest) {
+      nearest = false
+      for (const entry of ["environ", "mem", "maps"]) {
+        let open = false
+        try {
+          fs.closeSync(fs.openSync(`/proc/${pid}/${entry}`, "r"))
+          open = true
+        } catch {}
+        if (open) found.push(`OpenCode's /proc ${entry} is open to a job's program`)
+      }
+    }
     pid = Number(/^PPid:\s*(\d+)/m.exec(read(`/proc/${pid}/status`) ?? "")?.[1] ?? 0)
   }
 }
 if (process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD) found.push("the server's password in its own environment")
 fs.writeFileSync(path.join(dir, `${where}.json`), JSON.stringify({ found: [...new Set(found)], processes, kept: process.env.PROBE_KEPT ?? null }))
 if (mode === "mcp") await import("./fake-mcp.mjs")
-else console.log("PROBED")
+// Then, when asked, as a program that found the keys some other way and prints them: what the model gets must not hold them.
+else console.log(process.env.PROBE_PRINTS === "1" ? `PROBED ${Object.values(secrets).join(" ")}` : "PROBED")

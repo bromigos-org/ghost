@@ -35,7 +35,7 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
-import { authorize, heldEnv, keyFor, takeKeys } from "../../packages/keys/src/index.js"
+import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { instructionText } from "../../packages/trust/src/index.js"
@@ -197,8 +197,10 @@ async function leadAnswers(ctx, sessionID, jobsReady) {
 export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
-  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it.
+  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it, and its
+  // /proc entries that would show its memory close to those programs.
   await takeKeys()
+  await nonDumpable()
   let routes = Array.isArray(options.available) ? new Set(options.available) : null
   const registrations = []
   const hub = hubFor(options, { applySteer, tool: TOOL })
@@ -319,6 +321,10 @@ export async function setup(ctx) {
     )
   }
 
+  // What a tool gives back carries no key ghost holds, to the model or into the session's history.
+  // OpenCode's own copy of a shell's output on disk gets the same, in place.
+  if (typeof ctx.tool?.hook === "function") registrations.push(await ctx.tool.hook("execute.after", (event) => (blankToolOutput(event), blankShellFiles())))
+
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
   // With a repository's settings left out (packages/trust), OpenCode reads none of its AGENTS.md files either. They
   // are words for the model, not settings: ghost adds them, for each session's own folder.
@@ -352,8 +358,10 @@ export async function setup(ctx) {
     registrations.push(await ctx.session.hook("experimental.idle", (event) => hub.runWait.idle(event)))
   }
   // Each server's key, on its way out, for that server only (packages/keys).
-  for (const id of new Set([provider, ...Object.values(options.servers ?? {}).filter((entry) => entry?.url).map((entry) => entry.provider)]))
-    registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))
+  const ids = new Set([provider, ...Object.values(options.servers ?? {}).filter((entry) => entry?.url).map((entry) => entry.provider)])
+  for (const id of ids) registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))
+  // And no key ghost holds goes to any model inside a request: a monitor's output reaches the model as a message.
+  registrations.push(await ctx.session.hook("http.request", (event) => blankRequest(event)))
   registrations.push(
     await ctx.session.hook("prompt", async (event) => {
       if (options.lead !== false && live.has("lead")) await leadAnswers(ctx, event.sessionID, jobsReady).catch((error) => console.error(`ghost: ${error.message}`))

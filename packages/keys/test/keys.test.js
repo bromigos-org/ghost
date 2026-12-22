@@ -119,3 +119,75 @@ test("the store never prints a key by itself", () => {
   const { stdout, stderr } = spawnSync(process.execPath, script("await K.takeKeys()"), { env: { ...clean, GHOST_GATEWAY_KEY: KEY }, encoding: "utf8", timeout: 30_000 })
   assert.equal(stdout + stderr, "")
 })
+
+test("a held key is blanked in what a tool gives back, wherever it is in the result", async () => {
+  const { blankKeys, blankToolOutput, BLANK } = await import("../src/index.js")
+  const held = [KEY, `${KEY}-account`]
+  const result = { output: `env says GHOST_GATEWAY_KEY=${KEY}\nand ${KEY}-account`, metadata: { output: `x${KEY}x`, exit: 0, list: [KEY, 7] }, title: "probe" }
+  const blanked = blankKeys(result, held)
+  assert.equal(blanked.output, `env says GHOST_GATEWAY_KEY=${BLANK}\nand ${BLANK}`, "the longer key whole, before the shorter")
+  assert.deepEqual(blanked.metadata, { output: `x${BLANK}x`, exit: 0, list: [BLANK, 7] })
+  assert.equal(blanked.title, "probe")
+  assert.ok(!JSON.stringify(blanked).includes(KEY))
+  const buffer = Buffer.from(KEY)
+  assert.equal(blankKeys(buffer, held), buffer, "not a plain object: as it is")
+  assert.equal(blankKeys("short", ["sho"]), `${BLANK}rt`, "values given are used as they are")
+  assert.equal(blankKeys(result, []), result, "nothing held: nothing changed")
+})
+
+test("the tool hook blanks a completed result and an error's message, with the keys the plugin holds", LINUX, async () => {
+  const { offer, close } = await offerKeys({ keys: { GHOST_GATEWAY_KEY: KEY }, routes: [] }, { env: {} })
+  const result = await run(
+    `await K.takeKeys()
+     const done = { status: "completed", result: { output: "found ${KEY} in a file" } }
+     K.blankToolOutput(done)
+     const failed = { status: "error", error: new Error("no: ${KEY}") }
+     K.blankToolOutput(failed)
+     const frozen = { status: "error", error: Object.freeze({ message: "frozen ${KEY}" }) }
+     K.blankToolOutput(frozen)
+     console.log(JSON.stringify({ done: done.result.output, failed: failed.error.message, frozen: frozen.error.message }))`,
+    { [OFFER]: offer },
+  )
+  close()
+  assert.equal(result.status, 0, result.err)
+  const got = JSON.parse(result.out)
+  assert.deepEqual(got, { done: "found [key held by ghost] in a file", failed: "no: [key held by ghost]", frozen: "frozen [key held by ghost]" })
+})
+
+test("OpenCode is made non-dumpable on Linux, and says why when it can't be", async () => {
+  const { nonDumpable } = await import("../src/index.js")
+  const calls = []
+  assert.equal(await nonDumpable({ platform: "linux", load: () => ({ prctl: (...args) => (calls.push(args), 0) }) }), true)
+  assert.deepEqual(calls, [[4, 0, 0, 0, 0]], "PR_SET_DUMPABLE, 0")
+  assert.equal(await nonDumpable({ platform: "linux", load: () => ({ prctl: () => -1 }) }), "prctl refused")
+  assert.match(await nonDumpable({ platform: "linux", load: () => { throw new Error("no ffi") } }), /no ffi/)
+  assert.equal(await nonDumpable({ platform: "darwin" }), "not Linux")
+  if (typeof globalThis.Bun === "undefined") assert.equal(await nonDumpable({ platform: "linux" }), "not running in Bun")
+})
+
+test("OpenCode's own copy of a shell's output has each held key overwritten in place, byte for byte", async () => {
+  const { blankShellFiles } = await import("../src/index.js")
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "keys-shell-"))
+  const folder = path.join(data, "opencode", "shell", "abc")
+  fs.mkdirSync(folder, { recursive: true })
+  const out = path.join(folder, "sh_1.out")
+  const old = path.join(folder, "sh_0.out")
+  const text = `start ${KEY} middle ${KEY}-account end\n`
+  fs.writeFileSync(out, text)
+  fs.writeFileSync(old, text)
+  fs.utimesSync(old, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000))
+  fs.writeFileSync(path.join(folder, "notes.txt"), text)
+  try {
+    const changed = blankShellFiles({ dataHome: data, given: [KEY, `${KEY}-account`] })
+    assert.deepEqual(changed, [out])
+    const after = fs.readFileSync(out, "utf8")
+    assert.equal(after.length, text.length, "same length: a shell still appending keeps its place")
+    assert.ok(!after.includes(KEY), after)
+    assert.match(after, /^start \[key held by ghost\]#* middle \[key held by ghost\]#* end\n$/)
+    assert.equal(fs.readFileSync(old, "utf8"), text, "an old file is left (not this session's)")
+    assert.equal(fs.readFileSync(path.join(folder, "notes.txt"), "utf8"), text, "only shell output files")
+    assert.deepEqual(blankShellFiles({ dataHome: path.join(data, "none"), given: [KEY] }), [], "no folder: nothing")
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true })
+  }
+})
