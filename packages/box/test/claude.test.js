@@ -11,6 +11,10 @@ import { programIdentity } from "../../claude/src/child.js"
 import { CLAUDE_HOSTS, claudeClient, claudeProgram, messageOut, programChain, scrub, signInBinds, startClaudeRelay, streamScrubber } from "../src/claude.js"
 import { BOX, whyNot, writeConf } from "../src/index.js"
 import { hostAllowed, hostList } from "../src/outside.js"
+import { requireSealed } from "../../../test/sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const temp = (t) => {

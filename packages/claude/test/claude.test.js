@@ -11,6 +11,10 @@ import { boxEnds, claudeArgs } from "../src/child.js"
 import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, LEAD_CHAIN, systemText, validateClaude, withLead } from "../src/index.js"
 import { claudeProvider } from "../src/opencode.js"
 import { tempDir } from "../../../test/temp.js"
+import { requireSealed } from "../../../test/sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const FAKE = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url))
 const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
@@ -567,9 +571,9 @@ test("folders are placed one way on both sides of each check: links first, then 
   assert.match(lines.at(-1), /it is the sandbox's sign-in folder/)
 })
 
-// Whether a process has ended (gone, or a zombie not yet reaped), within two seconds.
-async function ended(pid) {
-  for (let i = 0; i < 40; i++) {
+// Whether a process has ended (gone, or a zombie not yet reaped), within `looks` × 50 ms.
+async function ended(pid, looks = 40) {
+  for (let i = 0; i < looks; i++) {
     let state = null
     try {
       const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
@@ -607,6 +611,8 @@ test("a stop ends a box whole, also what in it no longer follows bubblewrap, so 
   assert.ok(Number.isInteger(inner) && inner > 1 && inner !== process.pid, `a pid of its own: ${inner}`)
   await new Promise((resolve) => setTimeout(resolve, 200))     // bubblewrap's word on descriptor 3 has been read
   child.stop()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.equal(await ended(inner, 1), false, "not signalled at once: bubblewrap and its group first, the named process only if still needed")
   for (let i = 0; i < 100 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
   assert.ok(events.some((event) => event.type === "exit"), "its end was said: the relay frees its place")
   assert.ok(await ended(inner), "the box's first process was ended too, not left holding the output")
@@ -648,7 +654,7 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
     assert.ok(Number.isInteger(held) && held > 1 && held !== process.pid, `a pid of its own: ${held}`)
     child.stop()
     for (let i = 0; i < 160 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-    return { exit: events.find((event) => event.type === "exit"), held }
+    return { exit: events.find((event) => event.type === "exit"), held, letGo: child.streamsLetGo() }
   }
   // In bubblewrap's group (a box still being set up): ended with the group, its end said.
   const grouped = await run((marker) => `sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
@@ -660,6 +666,7 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
   const away = await run((marker) => `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(away.exit, "its end was said")
   assert.equal(away.exit.leftover, true, "said as a leftover: the program may still be running")
+  assert.equal(away.letGo, true, "its output and descriptor 3 were let go, though the leftover still holds them")
   if (Number.isInteger(away.held) && away.held > 1 && away.held !== process.pid) {
     try {
       process.kill(away.held, "SIGKILL")     // the test's own leftover, named by its own marker

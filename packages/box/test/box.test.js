@@ -11,6 +11,10 @@ import { screenFilter } from "../src/screen.js"
 import { automaticMounts, copyPlain, helperBox, innerConfig, plainer, sandboxFlags, signInExposed, whyNot, writeConf } from "../src/index.js"
 import { addressOf, hostAllowed, hostList, isInternet, startOutside, without } from "../src/outside.js"
 import { bringBack, clean, COLLECT, disarm, hiddenRepository, makeTree, repositoryOf, takeBundle, whatRuns } from "../src/work.js"
+import { requireSealed } from "../../../test/sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src")
 const KEY = "sk-box-test-0123456789"

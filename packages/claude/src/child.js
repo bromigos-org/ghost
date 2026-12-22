@@ -383,9 +383,11 @@ export async function createClaudeChild({ file, identity = null, node = process.
   // place is freed all the same.
   child.on("exit", (code, signal) => {
     if (!box) return
-    // bubblewrap is gone: the box's first process (if bubblewrap named it), and after a moment, if the output is still
-    // open, the streams are let go and the place freed, said as a leftover.
-    killInner()
+    // bubblewrap is gone: if the output is still open a moment later, the box's first process (as bubblewrap named
+    // it); and 2 s after, if it is still open, the streams are let go and the place freed, said as a leftover.
+    setTimeout(() => {
+      if (!closed) killInner()
+    }, 500).unref()
     setTimeout(() => {
       if (closed) return
       killInner()
@@ -404,6 +406,8 @@ export async function createClaudeChild({ file, identity = null, node = process.
   return {
     pid: child.pid,
     alive: () => !closed,
+    // Whether every stream of the program's has been let go (for tests: the 2 s release).
+    streamsLetGo: () => [child.stdout, child.stderr, child.stdio[3]].every((stream) => !stream || stream.destroyed || stream.closed),
     // content: the Messages API's user content blocks.
     // Each resolves when what it wrote has gone, or waits until the program takes more (backpressure).
     say: (content) => drained(child.stdin, child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: userContent(content) }, parent_tool_use_id: null, session_id: "" })}\n`)),
