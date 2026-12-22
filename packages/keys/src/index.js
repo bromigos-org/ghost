@@ -311,13 +311,19 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
       } catch {
         continue
       }
-      if (!looked.isFile() || looked.mtimeMs < since || (seen.has(file) && looked.size <= seen.get(file))) continue
+      // What the last call left: how far it read, and the file's size and time when it was done with it (its own
+      // overwrites included). Unchanged since: nothing to open. Shorter, or the same size at another time (written
+      // over, or cut and written again): read from the start.
+      const last = seen.get(file)
+      if (!looked.isFile() || looked.mtimeMs < since) continue
+      if (last && looked.size === last.size && looked.mtimeMs === last.mtimeMs) continue
+      const again = !last || looked.size < last.offset || (looked.size <= last.size && looked.mtimeMs !== last.mtimeMs)
       let fd
       try {
         fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW)
         const stat = fs.fstatSync(fd)
         if (!stat.isFile() || stat.mtimeMs < since) continue
-        let from = Math.max(0, Math.min(seen.get(file) ?? 0, stat.size) - (longest - 1))
+        let from = again ? 0 : Math.max(0, Math.min(last.offset, stat.size) - (longest - 1))
         if (stat.size <= from) continue
         // In chunks of at most CHUNK bytes, each overlapping the last by a key's length less one: a big output never
         // in memory whole, and a key across two chunks still found.
@@ -346,7 +352,8 @@ export function blankShellFiles({ dataHome = process.env.XDG_DATA_HOME || path.j
           }
           from += Math.max(1, got - (longest - 1))
         }
-        seen.set(file, from)
+        const after = fs.fstatSync(fd)
+        seen.set(file, { offset: from, size: after.size, mtimeMs: after.mtimeMs })
         if (hit) changed.push(file)
       } catch {
       } finally {

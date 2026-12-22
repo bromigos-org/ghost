@@ -703,17 +703,18 @@ test("while ghost holds a box's output back, the 2 s release waits, and counts i
   // bubblewrap's stand-in leaves a holder of the output in a session of its own and ends by itself, unasked
   const box = { paths: (here) => here, command: ({ env: given }) => ({ command: "/bin/sh", args: ["-c", `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & sleep 0.3; exit 0`], env: given, infoFd: 3 }) }
   const events = []
-  const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push(event) })
+  const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push({ ...event, at: Date.now() }) })
   child.pause()                                  // ghost's reader can't take more
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   try {
     await wait(3500)                             // bubblewrap ended long since; held back all along
     assert.equal(events.some((event) => event.type === "exit"), false, "never let go while held back")
+    const resumed = Date.now()
     child.resume()
-    await wait(1200)
-    assert.equal(events.some((event) => event.type === "exit"), false, "not yet: 2 s from the read, not from bubblewrap's end")
-    await wait(1800)
-    assert.equal(events.find((event) => event.type === "exit")?.leftover, true, "then let go, said as a leftover")
+    for (let i = 0; i < 80 && !events.some((event) => event.type === "exit"); i++) await wait(50)
+    const exit = events.find((event) => event.type === "exit")
+    assert.equal(exit?.leftover, true, "then let go, said as a leftover")
+    assert.ok(exit.at - resumed >= 2000, `2 s from the read, not from bubblewrap's end: ${exit.at - resumed} ms`)
   } finally {
     const pid = fs.existsSync(marker) ? Number(fs.readFileSync(marker, "utf8")) : 0
     let mine = false

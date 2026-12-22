@@ -327,6 +327,15 @@ test("the shell-output scan opens only files changed since the session began and
     fs.appendFileSync(now, `y ${KEY}\n`)
     assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "grown: opened, and the new key blanked")
     assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
+    // Written over at the same size, at another time: read again from the start.
+    const size = fs.statSync(now).size
+    fs.writeFileSync(now, `z ${KEY}\n`.padEnd(size, "."))
+    fs.utimesSync(now, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "rewritten in place: read again")
+    // Cut short and written again, shorter than what was read: read from the start too.
+    fs.writeFileSync(now, `${KEY}\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "cut and written again: read again")
+    assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
   } finally {
     fs.openSync = real
     fs.rmSync(data, { recursive: true, force: true })
