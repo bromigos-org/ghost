@@ -2,6 +2,7 @@
 // the event stream, the session log and the control socket belong to the process: the hub subscribes to
 // the event stream once, through one attached instance, and serves the control socket once.
 
+import { blankKeys } from "../../../packages/keys/src/index.js"
 import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
@@ -42,7 +43,9 @@ function createHub(options, { applySteer, tool, forget }) {
   const provider = options.provider ?? "lab"
   const servers = serverMap(options, provider)
   const serverListeners = new Set()
-  const log = createEventLog({ sinks: [...(options.events ? [jsonlSink(options.events)] : []), ...(options.sinks ?? [])] })
+  // No key ghost holds goes into a session's log, or out to what reads it (BRODEC, the desktop): a tool's output with a
+  // key in it is blanked there too.
+  const log = createEventLog({ sinks: [...(options.events ? [jsonlSink(options.events)] : []), ...(options.sinks ?? [])], scrub: (data) => blankKeys(data) })
   let control = null
   let subscription = null
   const hub = {

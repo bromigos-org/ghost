@@ -82,7 +82,8 @@ export const STATES = ["idle", "working", "blocked", "done"]
 
 // One stream per session, written in order. `lastSeq(session)` is asked of the sinks once per session so a
 // restarted ghost carries on the same numbering; the id `<session>/<seq>` never changes once written.
-export function createEventLog({ sinks = [], now = () => new Date().toISOString(), onSinkError = () => {} } = {}) {
+// `scrub`: what each event's data becomes before any sink or listener sees it (ghost's plugin blanks its keys there).
+export function createEventLog({ sinks = [], now = () => new Date().toISOString(), onSinkError = () => {}, scrub = (data) => data } = {}) {
   const seqs = new Map()
   const queues = new Map()
   const listeners = new Set()
@@ -101,7 +102,7 @@ export function createEventLog({ sinks = [], now = () => new Date().toISOString(
   const write = async (session, type, data, actor) => {
     const seq = (seqs.has(session) ? seqs.get(session) : startSeq(session)) + 1
     seqs.set(session, seq)
-    const event = { schema: EVENT_SCHEMA, id: `${session}/${seq}`, session, seq, at: now(), type, actor, data: JSON.parse(JSON.stringify(data ?? {})) }
+    const event = { schema: EVENT_SCHEMA, id: `${session}/${seq}`, session, seq, at: now(), type, actor, data: scrub(JSON.parse(JSON.stringify(data ?? {}))) }
     for (const sink of sinks) {
       try {
         await sink.write(event)
