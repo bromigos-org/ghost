@@ -15,6 +15,7 @@ import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCl
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
+import { readHolds } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -1415,6 +1416,189 @@ function StageLines(props) {
   )
 }
 
+// The board for the page: its reasons come with each gate, from the same answers as its counts.
+const pollGates = ({ company, get }, now) => readHolds({ company, now, get })
+
+function useInstrument(props, read, interval) {
+  const [state, update] = createSignal({ state: "off" })
+  if (props.folder) onCleanup(untrack(() => props.feedFor(props.folder).subscribe(update)))
+  const [result, publish] = createSignal()
+  const [now, tick] = createSignal(Date.now())
+  const timer = setInterval(() => tick(Date.now()), interval)
+  onCleanup(() => clearInterval(timer))
+  const ready = (shown) => shown.view && boardFor(shown, shown) === "show"
+  const identity = createMemo(() => {
+    const shown = state()
+    return JSON.stringify([shown.store, shown.company, shown.who, !!ready(shown)])
+  })
+  createEffect(() => {
+    const id = identity(), time = now(), shown = untrack(state)
+    if (!ready(shown)) return publish(undefined)
+    let closed = false
+    onCleanup(() => { closed = true })
+    const alive = () => !closed && props.isOpen() && untrack(identity) === id
+    async function refresh() {
+      const source = await pageStore(props.folder, alive)
+      if (!alive()) return
+      if (boardFor(shown, source) !== "show") return publish(undefined)
+      const data = await read(source, time)
+      if (alive()) publish({ id, data, company: source.company })
+    }
+    refresh().catch(() => { if (alive()) publish({ id, notice: "Store unavailable · will retry" }) })
+  })
+  return () => {
+    const shown = state(), current = result()?.id === identity() ? result() : null
+    return { now: now(), company: shown.view?.name || "Company", slug: current?.company, data: current?.data,
+      notice: current?.notice || (shown.state === "off" ? "No company configured for this folder" : shown.why || "Reading…") }
+  }
+}
+
+const partOf = (text, tone = "ink3", action) => ({ text, tone, action })
+
+function instrumentFrame(width, title, reading) {
+  const size = width - 6, rows = []
+  const line = (...parts) => {
+    const used = parts.reduce((n, p) => n + Bun.stringWidth(p.text), 0)
+    rows.push([partOf("│  "), ...parts, partOf(" ".repeat(Math.max(0, size - used)) + "  │")])
+  }
+  const rule = (label) => {
+    const text = fit(label, size)
+    rows.push([partOf("├─ "), partOf(text, "ink2"), partOf(" " + "─".repeat(width - 5 - Bun.stringWidth(text)) + "┤")])
+  }
+  const finish = (keys) => {
+    line(partOf(keys, "ink2"))
+    rows.push([partOf("╰" + "─".repeat(width - 2) + "╯")])
+    return rows
+  }
+  const date = turnDate.formatToParts(reading.now)
+  const value = (type) => date.find((p) => p.type === type)?.value
+  const stamp = `${value("day")} ${value("month").toUpperCase()}  ${turnTime.format(reading.now)} ${value("timeZoneName")}`
+  const left = `▐>_▌  ${title}`
+  const space = size - Bun.stringWidth(left + stamp) - 4
+  const name = fit(reading.company, space)
+  rows.push([partOf("╭" + "─".repeat(width - 2) + "╮")])
+  line(partOf(left, "accentText"), partOf(" ".repeat(space - Bun.stringWidth(name) + 2) + name + "  ", "ink2"), partOf(stamp, "ink"))
+  if (!reading.data) line(partOf(fit(reading.notice, size), "amberText"))
+  return { size, rows, line, rule, finish }
+}
+
+function gateRail(used, of) {
+  if (of == null) return "????????  "
+  const filled = used ? Math.max(1, Math.min(8, Math.round(8 * used / of))) : 0
+  return "▰".repeat(filled) + "▱".repeat(8 - filled) + (used > of ? "+ " : "  ")
+}
+
+function holdPage(reading, width, picked) {
+  const { size, rows, line, rule, finish } = instrumentFrame(width, "HOLD BOARD  /  WHY IT WAITS", reading)
+  const board = reading.data
+  if (!board) return finish("Esc back")
+  const { gates, top, held, moving } = board
+  const github = gates[0]
+  const release = (g) => g.frees ? g.frees.words + (g.frees.at == null ? "" : ` ${turnTime.format(g.frees.at)}`) : ""
+  const selected = gates.find((g) => g.key === picked) ?? top ?? github
+  const headline = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${top.cards} ${top.key === "runners" ? "runs" : "cards"}` : "No known holds"
+  const extra = github.cards && top !== github ? `GitHub holds ${github.cards} starts` : ""
+  const until = github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""
+  line(partOf(fit(headline + (extra ? `   /   ${extra}` : "") + until, size), "ink"))
+  rule(`GATES  /  ${held ?? "?"} held  ·  ${moving ?? "?"} moving     ▪ 1+   ■ 10+   ◆ 100+`)
+  for (const gate of gates) {
+    const { key, state, cards, gauge, pools } = gate
+    const active = selected.key === key, unknown = state === "unknown"
+    const start = rows.length
+    const glyph = cards >= 100 ? "◆" : cards >= 10 ? "■" : cards ? "▪" : "·"
+    const parts = [partOf((active ? "▸ " : "  ") + field(gate.label, 18), active ? "accentText" : "ink"),
+      partOf(field(unknown ? "?" : state.toUpperCase(), 6), unknown ? "ink2" : state === "hold" ? "amberText" : "done"),
+      partOf(unknown ? "?      " : `${glyph} ${number(cards).padStart(3)}  `, active ? "accentText" : "ink2")]
+    let why = unknown ? "not read" : gate.why || (cards ? "Waiting" : "Clear")
+    if (gauge && !pools) {
+      const unit = key === "github" ? "left" : key === "slots" ? "used" : "testing"
+      parts.push(partOf(`${gateRail(gauge.used, gauge.of)}${gauge.used}/${gauge.of} ${unit}  `, "info"))
+      if (key === "github") why = why.replace(/^Not started · GitHub's allowance is /, "")
+      if (key === "slots" && why.includes("GitHub")) why = `${gauge.of - gauge.used} free; GitHub holds starts`
+    }
+    const frees = release(gate)
+    const tail = frees ? ` → ${frees}` : ""
+    const room = size - parts.reduce((n, p) => n + Bun.stringWidth(p.text), 0)
+    if (room < tail.length + 9) {
+      line(...parts)
+      line(partOf("    " + fit(why, size - 4 - tail.length), "ink2"), partOf(tail, "done"))
+    } else line(...parts, partOf(fit(why, room - tail.length), "ink2"), partOf(tail, "done"))
+    for (const pool of pools ?? []) {
+      const { running, max, queued } = pool
+      // A size the lab's files give can be older than the runs, or count something else: more running than it says is
+      // "size not known", never a full or broken rail.
+      const sized = max != null && running <= max
+      const meter = sized ? `${gateRail(running, max)}${running}/${max} running · ${queued} queued` : `${running} running · ${queued} queued · size not known`
+      line(partOf("    " + field(pool.label, Math.min(29, size - meter.length - 4)), "ink2"), partOf(meter, "info"))
+    }
+    for (const row of rows.slice(start)) { row.gate = key; row.active = active }
+  }
+  const g = selected
+  rule(`${g.label.toUpperCase()}  /  ${g.state === "unknown" ? "? not read" : `${g.cards} waiting`}`)
+  const detail = (text, tone) => {
+    let rest = fit(text, Infinity)
+    while (rest) {
+      let chunk = rest
+      if (Bun.stringWidth(rest) > size) {
+        chunk = fit(rest, size).slice(0, -1)
+        if (chunk.includes(" ")) chunk = chunk.slice(0, chunk.lastIndexOf(" "))
+      }
+      line(partOf(chunk, tone))
+      rest = rest.slice(chunk.length).trimStart()
+    }
+  }
+  detail(g.hint, "ink2")
+  const reasons = g.reasons ?? []
+  if (g.why && !reasons.some((r) => r.words === g.why)) detail(g.why, "ink")
+  if (g.gauge || g.frees) detail([g.gauge?.words, release(g)].filter(Boolean).join(" → "), "info")
+  for (const reason of reasons) detail(`${reason.count ?? "?"}  ·  ${reason.words || "Reason not read"}`, "ink")
+  return finish("↑↓ pick gate  ·  PgUp/PgDn scroll  ·  Esc back")
+}
+
+function Instrument(props) {
+  const dims = useTerminalDimensions()
+  const c = () => ({ ...colours(props.context), ink: props.context.theme?.text?.base ?? colours(props.context).ink })
+  const [offset, scroll] = createSignal(0)
+  const rows = createMemo(() => props.draw(Math.max(80, dims().width), dims().height))
+  const start = () => Math.min(offset(), Math.max(0, rows().length - dims().height))
+  const move = (by) => scroll(Math.max(0, start() + by))
+  const keys = { ...props.keys, escape: props.close, pageup: () => move(2 - dims().height), pagedown: () => move(dims().height - 2) }
+  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  return <box width="100%" height="100%" backgroundColor={c().s1} overflow="hidden"
+    onMouseScroll={(e) => move(e.scroll?.direction === "up" ? -3 : 3)}>
+    <For each={rows().slice(start(), start() + dims().height)}>{(parts) => {
+      let row
+      function click(event) {
+        let x = event.x - row.x
+        for (const part of parts) {
+          x -= Bun.stringWidth(part.text)
+          if (x < 0) return part.action && props.activate?.(part.action)
+        }
+      }
+      return <text ref={row} height={1} flexShrink={0} wrapMode="none" onMouseUp={click}
+        onMouseOver={() => parts.gate && props.pick?.(parts.gate)}>
+        <For each={parts}>{(p) => <span style={{ fg: c()[p.tone], bg: parts.active ? c().s3 : undefined }}>{p.text}</span>}</For>
+      </text>
+    }}</For>
+  </box>
+}
+
+function HoldBoard(props) {
+  const reading = useInstrument(props, pollGates, 60000)
+  const [picked, pick] = createSignal()
+  function move(by) {
+    const board = reading().data
+    if (!board) return
+    const gates = board.gates
+    const i = gates.findIndex((g) => g.key === (picked() ?? board.top?.key ?? gates[0].key))
+    pick(gates[(i + by + gates.length) % gates.length].key)
+  }
+  return <Instrument {...props} pick={pick} keys={{ up: () => move(-1), down: () => move(1) }}
+    draw={(width) => holdPage(reading(), width, picked())} />
+}
+
 function registerTimeline(context, feedFor, useWork, Page, command, title) {
   const { router } = context.ui
   const name = `ghost.${command}`
@@ -1630,6 +1814,7 @@ export default {
       registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip),
       registerTimeline(context, feedFor, useWork, NextTurn, "next", "Next turn"),
       registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
+      registerTimeline(context, feedFor, useWork, HoldBoard, "holds", "Why it waits"),
       startScreen(context, feedFor), exitNote(context),
     ]
     offs.push(

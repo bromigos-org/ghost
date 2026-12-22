@@ -252,6 +252,16 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   back ("16 cards can retry"), an account's week resetting ("a writer is back"); two pools starting in the same
   beat say "parallel starts". Under it, what the clock doesn't release: the merge line, the pin, the publish.
   It reads the schedules board (`GET /v1/schedules/board`) once a minute while open.
+- **Why it waits.** `/holds`, or "Why it waits" in the command list, polls every gate that can hold work, in the
+  order the work meets them: GitHub's allowance, the ghosts' slots, the runner pools, review, the merge line, the
+  Lead, the builders, the engine's own checks, other work, the shift doctor and you. Each answers HOLD, GO or `?`
+  (not read: never a zero), with how many open cards wait on it (a glyph per size: ▪ 1+, ■ 10+, ◆ 100+), a rail
+  where the store has a gauge (calls left of the hour's, slots in use, each pool's runs of its size; a pool running
+  more than its listed size says "size not known"), the cards' own
+  words for why, and what frees it ("back 20:51", "when a ghost finishes"). The top line names the gate holding
+  most. Free slots with a queue that doesn't start say the starts wait for GitHub's allowance. ↑↓ picks a gate and
+  lists every reason under it. It reads the open cards, the statistics' fleet row and the merge line once a minute
+  (`GET /v1/command`, `/v1/stats`, `/v1/line`).
 - **How the work moved.** `/stages`, or "Stage lines" in the command list, draws the last hour as a railway
   time–distance graph: stages down (Ticket to Live), one column a minute across, one line per ticket (this
   session's own first, then the cards moving now, up to eight), each in its ghost's colour. A flat stretch is
