@@ -283,7 +283,11 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 - **The ghost itself.** `ghost` draws the ghost and its wordmark while it asks your models what they serve,
   in the largest of four sizes that fits the terminal (64, 40, 16 or 10 columns), in plain ASCII without a
   UTF-8 locale. `ghost banner` draws it alone; the installer shows it when it finishes. After a session,
-  one line says how to continue it (`ghost -c`). Ctrl-C belongs to OpenCode while it runs.
+  ghost says how to go on with it: the session's title, `ghost -s <session>`, and `ghost -c` for the last one.
+  OpenCode prints its own "Continue  opencode -s …" lines as it quits, and nothing turns that off, so ghost's
+  TUI plugin notes the session on screen and ghost takes those lines away again; it does so only for the
+  OpenCode it knows (2.4.5) and only when a session was on screen, and leaves the terminal alone otherwise.
+  Ctrl-C belongs to OpenCode while it runs.
 - **No colour when you say so.** `NO_COLOR` (any value) turns colour off in ghost's own output, as does
   output that is not a terminal; `FORCE_COLOR=0..3` sets it, and `GHOST_THEME=light` tells ghost your terminal
   is light. Nothing depends on colour alone: every state has its word.

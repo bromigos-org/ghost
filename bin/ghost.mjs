@@ -180,6 +180,7 @@ import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../pack
 import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
+import { afterExit, readNote } from "../packages/brand/src/epilogue.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -1136,7 +1137,18 @@ async function runHost(all, { session = true } = {}) {
     console.error(`ghost: ${why}, so nothing was sent. Connect one:\n  ghost setup accounts          a plan (ChatGPT, Copilot) or an API key\n  ghost setup --scan            models on your own computers\n  ghost setup --gateway <url>   a gateway\n\`ghost doctor --models\` shows what each job runs on.`)
     if (argv[0] !== "serve" && !argv.some((arg) => /^(-m|--model|-c|--continue|-s|--session)(=|$)/.test(arg))) return 1
   }
-  const env = { ...withoutKeys(), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
+  // Where ghost's TUI plugin notes the session on screen when OpenCode quits (packages/brand epilogue.js).
+  // A nonce of this run's own goes in the note, so a note left by an earlier ghost with the same pid is never trusted.
+  let exitNote = session && process.stdout.isTTY ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `exit-${process.pid}.json`) : null
+  const exitNonce = crypto.randomBytes(12).toString("hex")
+  if (exitNote) {
+    try {
+      fs.rmSync(exitNote, { force: true })
+    } catch {
+      exitNote = null
+    }
+  }
+  const env = { ...withoutKeys(), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
@@ -1183,10 +1195,23 @@ async function runHost(all, { session = true } = {}) {
   const code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
   process.off("SIGINT", keep)
   held?.close()
-  // Back at the shell after a session: how to pick it up again. The splash stays above it.
+  // Back at the shell after a session: how to pick it up again, with ghost. The splash stays above it. OpenCode's own
+  // "Continue  opencode -s ..." lines, when ghost knows them, are taken away first.
+  let note = null
+  if (exitNote) {
+    try {
+      note = readNote(fs.readFileSync(exitNote, "utf8"), exitNonce)
+    } catch {}
+    try {
+      fs.rmSync(exitNote, { force: true })
+    } catch {}
+  }
   if (session && !NO_SPLASH.has(argv[0]) && process.stderr.isTTY) {
     const paint = painter(terminal({ stream: process.stderr }))
-    process.stderr.write(`${banner({ term: terminal({ stream: process.stderr }), size: "tiny" })}  ${paint("accent", "ghost -c")} ${paint("muted", "continues your last session")}\n`)
+    const back = process.stdout.isTTY ? afterExit({ note, code, columns: process.stdout.columns }) : null
+    if (back) process.stdout.write(back.erase)
+    const lines = back ? [`  ${paint("muted", "Session ".padEnd(10))}${back.title}`, `  ${paint("muted", "Continue".padEnd(10))}${paint("accent", `ghost -s ${back.session}`)}`, ""] : []
+    process.stderr.write(`${lines.join("\n")}${lines.length ? "\n" : ""}${banner({ term: terminal({ stream: process.stderr }), size: "tiny" })}  ${paint("accent", "ghost -c")} ${paint("muted", "continues your last session")}\n`)
   }
   return code
 }
