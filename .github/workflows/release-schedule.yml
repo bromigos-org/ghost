@@ -29,6 +29,8 @@ on:
 
 permissions:
   contents: read
+  actions: read # main's CI runs
+  pull-requests: read # an open version pull request
   issues: write # the release schedule issue
 
 concurrency:

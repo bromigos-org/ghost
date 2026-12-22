@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, groupOf, headVerdict, line, notes, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
+import { bumpPatch, decide, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -145,5 +145,30 @@ describe("the tag", () => {
 
   it("starts the release again when the tag came and its release didn't", () => {
     assert.deepEqual(tagDecision({ ...base, tagAt: "h" }), { tag: "v0.1.24", existing: true, reason: "v0.1.24 is tagged but has no GitHub Release: starting the release again" })
+  })
+})
+
+describe("a tag's GitHub Release", () => {
+  it("is missing only on GitHub's 404; any other failure stops the run", () => {
+    assert.equal(releaseExists("v1.0.0", () => "{}"), true)
+    const failing = (stderr) => () => {
+      const error = new Error("Command failed")
+      error.stderr = stderr
+      throw error
+    }
+    assert.equal(releaseExists("v1.0.0", failing("gh: Not Found (HTTP 404)")), false)
+    assert.throws(() => releaseExists("v1.0.0", failing("gh: Bad credentials (HTTP 401)")), /could not read v1\.0\.0's GitHub Release/)
+  })
+})
+
+describe("main's own runs", () => {
+  it("leave out a pull request's or the merge queue's run of the same commit", () => {
+    const sha = "b".repeat(40)
+    const runs = [
+      { name: "CI", workflow_id: 1, event: "push", head_branch: "main", status: "completed", conclusion: "failure", created_at: "2026-12-21T16:00:00Z", html_url: "u1" },
+      { name: "CI", workflow_id: 1, event: "pull_request", head_branch: "x", status: "completed", conclusion: "success", created_at: "2026-12-21T17:00:00Z", html_url: "u2" },
+    ]
+    assert.match(headVerdict(sha, runs, [])[0], /CI: failure/)
+    assert.match(headVerdict(sha, [{ ...runs[0], conclusion: "skipped" }], [])[0], /CI: skipped/, "CI itself must pass, not skip")
   })
 })

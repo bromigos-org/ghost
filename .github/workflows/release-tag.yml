@@ -5,7 +5,8 @@ name: release-tag
 # (publish.yml) workflows are started on that tag. A tag pushed with the workflow's own token starts no
 # workflow by itself, so this starts them; a tag pushed by hand still starts them as before.
 # By hand: a dry run unless dry run is off, which says what it would tag. Run again by hand (dry run off) when a
-# version's release never came: a tag already on main's head with no GitHub Release starts the release again.
+# version's release never came: a tag already on main's head with no GitHub Release starts the release again. A
+# GitHub Release that came without its npm publish is publish.yml run by hand on the tag.
 
 on:
   push:
@@ -36,18 +37,21 @@ jobs:
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
     steps:
-      # main's head, whatever ref a run by hand names: only main's version merges are tagged (tag-due checks it)
+      # a push: the commit pushed, even when main has moved on since; by hand: main's head, whatever ref the run
+      # names. Only a commit on main is tagged (tag-due checks it).
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
           fetch-depth: 0
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Is main's head a version to tag?
+      - name: Is this a version to tag?
         id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/release.mjs tag-due
       - name: Tag, and start the release
         if: steps.due.outputs.tag != ''

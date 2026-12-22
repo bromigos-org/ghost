@@ -103,7 +103,8 @@ export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
   const out = []
   const newest = new Map()
   for (const r of headRuns) {
-    if (NOT_CHECKS.has(r.name)) continue
+    // main's own push runs: a pull request's or the merge queue's run of the same commit says nothing about main
+    if (NOT_CHECKS.has(r.name) || (r.event && r.event !== "push") || (r.head_branch && r.head_branch !== "main")) continue
     const key = r.workflow_id ?? r.name
     const had = newest.get(key)
     if (!had || `${r.created_at}|${r.run_attempt ?? 1}` > `${had.created_at}|${had.run_attempt ?? 1}`) newest.set(key, r)
@@ -113,7 +114,8 @@ export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
   if (!runs.some((r) => r.name === required)) out.push(`${required} hasn't run on main's head ${short} yet`)
   for (const r of runs) {
     if (r.status !== "completed") out.push(`${r.name} is still running on ${short} (${r.html_url})`)
-    else if (!["success", "neutral", "skipped"].includes(r.conclusion)) out.push(`${r.name}: ${r.conclusion} on ${short} (${r.html_url})`)
+    else if (!["success", "neutral", "skipped"].includes(r.conclusion) || (r.name === required && r.conclusion !== "success"))
+      out.push(`${r.name}: ${r.conclusion} on ${short} (${r.html_url})`)
   }
   const onHead = new Set(runs.map((r) => r.name))
   for (const r of newestOnMain) if (!onHead.has(r.name) && !["success", "neutral", "skipped"].includes(r.conclusion)) out.push(`${r.name}: ${r.conclusion} (${r.html_url})`)
@@ -123,6 +125,7 @@ export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
 /** Whether main's head is a version to tag: {tag, existing, reason}. existing: the tag is there, on this commit, but its
  *  GitHub Release never came (a start that failed after the tag), so the release is started again. */
 export function tagDecision({ subject, version, onMain, tagAt, head, released, newest }) {
+  // onMain: the commit is main's or one main has since moved past (a push run reads the commit pushed)
   const m = subject.match(VERSION_SUBJECT)
   const tag = `v${version}`
   if (!onMain) return { tag: "", reason: "the commit checked out isn't on main: only main's version merges are tagged" }
@@ -172,6 +175,17 @@ function changes(to = "origin/main", since = undefined) {
     const [subject, ...files] = block.split("\n").filter(Boolean)
     return { subject, files }
   })
+}
+
+/** Whether `tag` has a GitHub Release: true, false on GitHub's 404, and a thrown error for anything else. */
+export function releaseExists(tag, call = (p) => execFileSync("gh", ["api", p], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) {
+  try {
+    call(`repos/${REPO}/releases/tags/${tag}`)
+    return true
+  } catch (error) {
+    if (/HTTP 404|Not Found/.test(`${error.stderr ?? ""}${error.message ?? ""}`)) return false
+    throw new Error(`could not read ${tag}'s GitHub Release: ${String(error.stderr || error.message).trim().slice(0, 200)}`)
+  }
 }
 
 /** What keeps main's head from being green (headVerdict), read from GitHub. */
@@ -224,7 +238,8 @@ function main(argv) {
     const tag = `v${version}`
     let onMain = false
     try {
-      onMain = git("rev-parse", "origin/main") === head
+      git("merge-base", "--is-ancestor", head, "origin/main")
+      onMain = true
     } catch {
       onMain = false
     }
@@ -234,15 +249,9 @@ function main(argv) {
     } catch {
       tagAt = ""
     }
+    // whether its GitHub Release exists: only a 404 says no; any other failure stops here, rather than release twice
     let released = false
-    if (tagAt === head) {
-      try {
-        gh("release", "view", tag, "-R", REPO, "--json", "tagName")
-        released = true
-      } catch {
-        released = false
-      }
-    }
+    if (tagAt === head) released = releaseExists(tag)
     const d = tagDecision({ subject: git("log", "-1", "--format=%s", "HEAD"), version, onMain, tagAt, head, released, newest: newestTag("HEAD") })
     emit({ tag: d.tag, existing: d.existing ? "1" : "", reason: d.reason })
   } else if (cmd === "status") {
