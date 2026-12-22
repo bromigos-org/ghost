@@ -114,8 +114,51 @@ export function writerOf(account, now) {
   }
 }
 
+// One plan of the store's subscriptions list (GET /v1/plans, the desktop's "use and pace"): a Claude account or the
+// ChatGPT plan by its week, a Copilot account by its month of credits (the gateway's estimate). A plan the store
+// has no reading of is `reported: false`, never a zero. The lab's own models are free and not a writer's limit.
+export function writerOfPlan(plan, now) {
+  const window = (plan?.windows ?? []).find((one) => one.kind === "week" || one.kind === "month") ?? null
+  const resets = Date.parse(window?.resets_at ?? "")
+  let start = null
+  if (Number.isFinite(resets)) {
+    if (window.kind === "month") {
+      // The same day a month before, or that month's last day when it is shorter (31 March from 28 February).
+      const at = new Date(resets)
+      const year = at.getUTCMonth() === 0 ? at.getUTCFullYear() - 1 : at.getUTCFullYear()
+      const month = (at.getUTCMonth() + 11) % 12
+      const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
+      start = Date.UTC(year, month, Math.min(at.getUTCDate(), last), at.getUTCHours(), at.getUTCMinutes(), at.getUTCSeconds())
+    } else start = resets - WINDOW_MS.seven_day
+  }
+  const used = Number.isFinite(window?.used_pct) ? window.used_pct : null
+  const pace = start !== null && resets > start ? Math.round(Math.min(1, Math.max(0, (now - start) / (resets - start))) * 100) : null
+  const benched = plan?.state === "benched"
+  const health = benched || plan?.state === "spent" ? "blocked" : used === null ? "unknown" : used >= 100 ? "blocked" : pace !== null && used > pace + 10 ? "slow" : "healthy"
+  const asOf = Date.parse(plan?.as_of ?? "")
+  return {
+    // Short enough for the sidebar: "Claude, account 4" reads "Claude 4". Copilot says what it counts: the store's
+    // reading is the lab gateway's estimate of the lab's own use (the shift doctor's `plans.copilot`). The account's
+    // total, the owner's editor included, is on GitHub's billing page; reading it would take the owner's own billing
+    // token, which ghost does not use.
+    label: plan?.family === "copilot" ? "Copilot (lab use)" : (plan?.name || "A plan").replace(/^Claude, account (\d+)$/, "Claude $1"),
+    scope: plan?.family === "copilot" ? "lab" : null,
+    engine: plan?.family ?? null,
+    used,
+    pace,
+    health,
+    benched,
+    reported: plan?.state !== "unknown" && used !== null,
+    window: window?.kind ?? null,
+    credits: window?.unit === "credits" && Number.isFinite(window.used) ? { used: window.used, limit: Number.isFinite(window.limit) ? window.limit : null } : null,
+    estimate: plan?.estimate === true,
+    resetsAt: Number.isFinite(resets) ? new Date(resets).toISOString() : null,
+    stale: Number.isFinite(asOf) && now - asOf > STALE_READING_S * 1000,
+  }
+}
+
 // The Company panel: { company, name, stages, perDay, blocker, line, writers, needsYou }.
-export function companyView({ stats, command, company = null, now = Date.now() }) {
+export function companyView({ stats, command, plans = null, company = null, now = Date.now() }) {
   const held = heldOf(command, company)
   const sum = (section, mover) => held.filter((row) => row.section === section && row.mover === mover).reduce((n, row) => n + row.count, 0)
   const perDay = livePerDay(stats, company)
@@ -147,7 +190,8 @@ export function companyView({ stats, command, company = null, now = Date.now() }
     perDay: perDay === null ? null : Math.round(perDay * 10) / 10,
     blocker: cardsKnown ? biggestBlocker(held) : null,
     line: { count: counts.merge, health: stages.find((stage) => stage.key === "merge").health },
-    writers: accounts ? accounts.map((account) => writerOf(account, now)) : null,
+    // The store's subscriptions list when it has one (every plan, Copilot included), else the statistics' accounts.
+    writers: Array.isArray(plans?.plans) ? plans.plans.filter((plan) => plan.family !== "lab").map((plan) => writerOfPlan(plan, now)) : accounts ? accounts.map((account) => writerOf(account, now)) : null,
     needsYou: Number.isInteger(command?.counts?.needs_you) ? command.counts.needs_you : null,
   }
 }

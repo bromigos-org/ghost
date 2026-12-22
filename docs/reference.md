@@ -524,7 +524,8 @@ another account sees nothing of it.
 Signed in, a session in one of your company's folders shows the company in the sidebar
 ([packages/company](../packages/company/src/index.js)). ghost reads two answers from the store's people's port
 with your sign-in (`lab:read`), once a minute, in the background: `GET /v1/stats` (how work flows and each
-model account's use) and `GET /v1/command` (the open cards and who moves each next). Nothing is sent.
+model account's use), `GET /v1/command` (the open cards and who moves each next) and `GET /v1/plans` (every
+subscription's use, Copilot's credits too). Nothing is sent.
 
 - **The stages** are where the company's work stands, from ticket to live: cards queued and ghosts working
   (from the open cards), then the changes waiting at review, in the merge line, at the lab pin, the roll-out,
@@ -534,9 +535,13 @@ model account's use) and `GET /v1/command` (the open cards and who moves each ne
   A number the store can't give shows as `—`, never as a zero.
 - **The biggest blocker** is the largest group of open cards that won't move by themselves (not a ghost's,
   the reviewer's, a schedule's or the plain queue's), with what they wait for.
-- **The writers' room** is each model account: how much of its week it used, and `│` where it would be at
-  an even pace. Over the pace by more than 10 points is slow; out, or resting, is blocked. `~` marks a
-  reading more than three hours old.
+- **The writers' room** is each subscription the store lists (`GET /v1/plans`, the same as the desktop's use
+  and pace): each Claude account and the ChatGPT plan by how much of its week it used, Copilot as "Copilot (lab
+  use)": the lab's own use of its month of credits, the gateway's estimate (the account's total, your editor
+  included, is on GitHub's billing page; hover says so, with the credits and the reset), and `│` where it would
+  be at an even pace through its week or month. Over the pace by more than 10 points is slow; out, or resting,
+  is blocked. A plan the store has no reading of says "not reported", never zero. `~` marks a reading more
+  than three hours old. A store without that list shows the statistics' accounts instead.
 - **When the store can't be reached** or won't take the sign-in, the block says "company view unavailable"
   and why, and the session carries on as before. While the store is only away, the last answer stays, with
   its time; a sign-in the store refuses (signed out, another account) shows nothing of the old answer. A personal

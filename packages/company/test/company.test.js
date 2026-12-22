@@ -21,6 +21,7 @@ import {
   ticketsView,
   userConfigFile,
   writerOf,
+  writerOfPlan,
 } from "../src/index.js"
 import { tempDir } from "../../../test/temp.js"
 
@@ -256,7 +257,7 @@ test("one read asks the store for the company's statistics and Command Center wi
     const { stats, command } = await readCompany({ store: store.url, token: "tok", company: "acme" })
     assert.equal(stats.flow.state, "ok")
     assert.equal(command.held_counts.length, 7)
-    assert.deepEqual(store.seen.map((one) => one.url).sort(), ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/stats?companies=acme&days=7&bucket=day"])
+    assert.deepEqual(store.seen.map((one) => one.url).sort(), ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/plans?companies=acme", "/v1/stats?companies=acme&days=7&bucket=day"])
     assert.ok(store.seen.every((one) => one.auth === "Bearer tok"))
   } finally {
     await store.close()
@@ -504,7 +505,7 @@ test("ghost.json moving the folder to another store while the sign-in is read se
     await ok
     off()
     assert.deepEqual(old.seen, [], "nothing went to the store the folder left")
-    assert.equal(next.seen.length, 2)
+    assert.equal(next.seen.length, 3)
     assert.equal(seen.at(-1).store, next.url)
   } finally {
     await old.close()
@@ -612,4 +613,41 @@ test("Enter opens a card's own page, else its session through the bromigos-shift
   assert.equal(first.opened, true)
   await new Promise((resolve) => setTimeout(resolve, 60))
   assert.deepEqual(told, ["https://tracker.example/x"])
+})
+
+const PLANS = { schema: 1, plans: [
+  { id: "claude-account-4", family: "claude", name: "Claude, account 4", state: "available", as_of: "2026-12-21T20:50:00Z", windows: [{ kind: "week", unit: "%", used_pct: 52, resets_at: "2026-12-24T10:00:00Z" }] },
+  { id: "chatgpt-plan", family: "gpt", name: "ChatGPT plan", state: "available", as_of: "2026-12-21T20:50:00Z", windows: [{ kind: "week", unit: "%", used_pct: 23, resets_at: "2026-12-26T21:59:35Z" }] },
+  { id: "copilot-max", family: "copilot", name: "Copilot, Max", state: "available", estimate: true, as_of: "2026-12-21T20:50:00Z", windows: [{ kind: "month", unit: "credits", used: 13350, limit: 20000, used_pct: 67, resets_at: "2027-01-01T00:00:00Z" }] },
+  { id: "lab-model", family: "lab", name: "The lab's models", state: "available", free: true, windows: [{ kind: "week", unit: "runs", used: 93 }] },
+] }
+
+test("the writers' room from the store's subscriptions: Copilot by its month of credits against the month's pace", () => {
+  const view = companyView({ stats: STATS, command: COMMAND, plans: PLANS, company: "acme", now: NOW })
+  assert.deepEqual(view.writers.map((one) => [one.label, one.used, one.pace, one.health, one.window]), [
+    ["Claude 4", 52, 64, "healthy", "week"],
+    ["ChatGPT plan", 23, 28, "healthy", "week"],
+    // 21 of December's 31 days gone by Dec 21 21:00 UTC: 67% used against a 67% even pace.
+    ["Copilot (lab use)", 67, 67, "healthy", "month"],
+  ])
+  assert.deepEqual(view.writers[2].credits, { used: 13350, limit: 20000 })
+  assert.equal(view.writers[2].estimate, true)
+})
+
+test("a Copilot plan the store has no reading of is not reported, never a zero; no subscriptions list falls back", () => {
+  const plans = { plans: [{ id: "copilot-plan", family: "copilot", name: "Copilot plan", state: "unknown", estimate: true, windows: [] }] }
+  const [copilot] = companyView({ stats: STATS, command: COMMAND, plans, company: "acme", now: NOW }).writers
+  assert.deepEqual([copilot.label, copilot.reported, copilot.used, copilot.health, copilot.scope], ["Copilot (lab use)", false, null, "unknown", "lab"])
+  assert.equal(writerOfPlan({ name: "Claude, account 1", family: "claude", state: "spent", windows: [{ kind: "week", used_pct: 100, resets_at: "2026-12-23T04:00:00Z" }] }, NOW).health, "blocked")
+  assert.equal(companyView({ stats: STATS, command: COMMAND, plans: null, company: "acme", now: NOW }).writers.length, 3, "the statistics' accounts")
+})
+
+test("a month's pace starts the same day a month before, or the shorter month's last day", () => {
+  const plan = (resets) => ({ name: "Copilot plan", family: "copilot", state: "available", windows: [{ kind: "month", unit: "credits", used: 15, limit: 100, used_pct: 15, resets_at: resets }] })
+  // Reset 31 March: the month began 28 February; on 3 March, 3 of 31 days are gone (10%), and 15% is on pace.
+  const march = writerOfPlan(plan("2027-03-31T00:00:00Z"), Date.parse("2027-03-03T00:00:00Z"))
+  assert.equal(march.pace, 10)
+  assert.equal(march.health, "healthy")
+  // Reset 1 January: the month began 1 December.
+  assert.equal(writerOfPlan(plan("2027-01-01T00:00:00Z"), Date.parse("2026-12-16T12:00:00Z")).pace, 50)
 })
