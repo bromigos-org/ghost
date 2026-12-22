@@ -104,6 +104,15 @@ jobs:
             echo "bromigos-ghost.tgz is the npm package (npm pack of this tag); bromigos-ghost.tgz.sha256 is its checksum, which install.sh checks. On bromigOS, \`bromigos update\` brings it a few hours later."
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+      # the tag still names the commit built here: a tag moved meanwhile publishes nothing
+      - name: The tag hasn't moved
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          remote=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" "refs/tags/$TAG^{}") || { echo "::error::the remote tag couldn't be read"; exit 1; }
+          at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG" '$2 == t || $2 == t"^{}" {c = $1} END {print c}')
+          [ "$at" = "$SHA" ] || { echo "::error::$TAG now names ${at:-nothing}, not $SHA: publishing nothing"; exit 1; }
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
