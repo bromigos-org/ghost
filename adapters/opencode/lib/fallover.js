@@ -59,6 +59,8 @@ export function createFallover({
   const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
   const moved = new Map() // session -> { job, lane, home, current, paused, why }
   const busy = new Set()
+  // Sessions fallover interrupted only to move them to another model: their next interruption is not their end.
+  const moving = new Set()
   const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
   let timer = null
   for (const server of servers.on ? down : []) book.markDown(server, now())
@@ -113,7 +115,13 @@ export function createFallover({
       else if (book.markDown(server, now())) onServers?.({ down: [server] })
       arm()
       const next = pick(agent.job, agent.lane)
-      if (retrying) await ctx().session.interrupt({ sessionID }).catch(() => {})
+      if (retrying) {
+        // Only a session that goes on, on the next model, is moving; a paused one has stopped.
+        if (!next.unavailable) moving.add(sessionID)
+        await ctx()
+          .session.interrupt({ sessionID })
+          .catch(() => moving.delete(sessionID))
+      }
       if (next.unavailable) {
         await log.emit(sessionID, "state.changed", { state: "blocked", why: reason.why }, { actor: "ghost" })
         const name = getJob(agent.job).name
@@ -233,7 +241,14 @@ export function createFallover({
     },
     restoreDue,
     probeDown,
+    // The hub asks this of each `session.execution.interrupted`: true once, for the interruption fallover asked
+    // for to move the session, which goes on; any other interruption is the session's end.
+    tookOver(sessionID) {
+      return moving.delete(sessionID)
+    },
     async handle(event) {
+      // A run that ended by itself: no interruption of fallover's is still to come for it.
+      if (event?.type === "session.execution.failed" || event?.type === "session.execution.succeeded") moving.delete(event.data?.sessionID)
       if (event?.type === "session.execution.failed") return onFailure(event.data ?? {}, false)
       if (event?.type === "session.retry.scheduled") return onFailure(event.data ?? {}, true)
       if (event?.type === "session.execution.succeeded" && moved.size) return restoreDue()
