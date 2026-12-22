@@ -193,6 +193,8 @@ export function companyView({ stats, command, plans = null, company = null, now 
     // The store's subscriptions list when it has one (every plan, Copilot included), else the statistics' accounts.
     writers: Array.isArray(plans?.plans) ? plans.plans.filter((plan) => plan.family !== "lab").map((plan) => writerOfPlan(plan, now)) : accounts ? accounts.map((account) => writerOf(account, now)) : null,
     needsYou: Number.isInteger(command?.counts?.needs_you) ? command.counts.needs_you : null,
+    // Every open card counted by who moves it and what it waits for (Next Turn reads the clock's waits from it).
+    held,
   }
 }
 
