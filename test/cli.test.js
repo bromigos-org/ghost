@@ -429,7 +429,7 @@ describe("ghost login registers this computer with a session store behind the la
   // The owner's first try (21 Dec): `ghost login` made the key but never reached the store, because Node checks its own
   // bundle and this command trusted no CA. Now it trusts the system's and the one ghost.json names, as other commands do.
   const canTrust = typeof tls.setDefaultCACertificates === "function"
-  it("registers the key in each company you own and keeps the account", { skip: canTrust ? false : "this Node cannot add a CA at run time" }, async () => {
+  for (const via of ["ghost.json", "system"]) it(`registers the key in each company you own and keeps the account (the lab's CA from ${via})`, { skip: !canTrust ? "this Node cannot add a CA at run time" : via === "system" && process.platform !== "linux" ? "the system's CAs come from OpenSSL's store on Linux only" : false }, async () => {
     const dir = tempDir("ghost-login-ca-")
     const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lab-test-ca",
       "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
@@ -453,8 +453,11 @@ describe("ghost login registers this computer with a session store behind the la
       const { env, config } = clean()
       delete env.NODE_EXTRA_CA_CERTS
       fs.mkdirSync(config, { recursive: true })
-      fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify({ gateway: { ca: path.join(dir, "ca.pem") }, account: { store: `https://127.0.0.1:${store.address().port}` } }))
-      const result = await run(["login", "--store", "file"], { ...env, BROMIGOS_AUTH_URL: service.url })
+      const account = { store: `https://127.0.0.1:${store.address().port}` }
+      // "system": the lab's CA installed on this computer, as on the owner's (OpenSSL's store; here SSL_CERT_FILE), and none in ghost.json.
+      fs.writeFileSync(path.join(config, "ghost.json"), JSON.stringify(via === "system" ? { account } : { gateway: { ca: path.join(dir, "ca.pem") }, account }))
+      const system = via === "system" ? { SSL_CERT_FILE: path.join(dir, "ca.pem"), SSL_CERT_DIR: dir } : {}
+      const result = await run(["login", "--store", "file"], { ...env, BROMIGOS_AUTH_URL: service.url, ...system })
       assert.equal(result.status, 0, result.stderr)
       assert.match(result.stdout, /Your ghost here may start your builders in acme/, result.stdout + result.stderr)
       assert.deepEqual(posted.map(([method, url]) => [method, url]), [["POST", "/v1/t/acme/own/ghost-owner-keys"]])

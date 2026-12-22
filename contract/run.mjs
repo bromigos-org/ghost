@@ -123,6 +123,15 @@ export async function runContract(channel = "pin", { keep = false, log = console
   const runtime = fs.mkdtempSync(path.join(os.tmpdir().length < 40 ? os.tmpdir() : "/tmp", "gs-rt-"))
   const eventsDir = path.join(home, ".local", "state", "ghost-shift", "sessions")
 
+  // Signed in, with this computer's key registered for that login, as `ghost login` leaves it (2e).
+  const ownerPublic = (() => {
+    const stateDir = path.join(home, ".local", "state", "ghost-shift")
+    const login = loginMark()
+    const key = ownerKey(stateDir)
+    keepOwnerAccount(stateDir, "contract-owner", () => true, login)
+    keptSignIn({ configFile: path.join(home, ".config", "ghost-shift", "ghost.json"), store: "file", env: {} }).write({ sub: "contract-owner", access_token: "contract", login })
+    return key.key
+  })()
   const model = await startFakeModel()
   const desk = { port: await freePort() }
   desk.server = await startFakeModel({ port: desk.port })
@@ -140,7 +149,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
       servers: {
         ...Object.fromEntries(["probe", "proj"].map((name) => [name, { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs")], codemode: false }])),
         // Your companies' tools, as `bromigos ghost setup coordinator` names them: what ghost signs (2e).
-        bromigos: { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs"), "builders"], codemode: false },
+        bromigos: { type: "local", command: [process.execPath, path.join(HARNESS, "contract", "fake-mcp.mjs"), "builders", ownerPublic], codemode: false },
       },
     },
     policies: [
@@ -197,14 +206,6 @@ export async function runContract(channel = "pin", { keep = false, log = console
     ],
   }
   fs.writeFileSync(path.join(project, "opencode.json"), JSON.stringify(config, null, 2))
-  // Signed in, with this computer's key registered for that login, as `ghost login` leaves it (2e).
-  {
-    const stateDir = path.join(home, ".local", "state", "ghost-shift")
-    const login = loginMark()
-    ownerKey(stateDir)
-    keepOwnerAccount(stateDir, "contract-owner", () => true, login)
-    keptSignIn({ configFile: path.join(home, ".config", "ghost-shift", "ghost.json"), store: "file", env: {} }).write({ sub: "contract-owner", access_token: "contract", login })
-  }
 
   const port = await freePort()
   const password = crypto.randomBytes(18).toString("base64url")

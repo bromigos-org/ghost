@@ -235,16 +235,18 @@ function gateway() {
   return gatewayCache
 }
 const gatewayUrl = () => gateway().url
-// The CAs this computer trusts (a lab's own CA, installed system-wide, included), then the private CAs ghost.json names
-// (the gateway's and each named server's), trusted in this process; never fails a command. Node reads only its own
-// bundle by default, which is why `ghost login` couldn't reach a lab's session store that curl reaches.
-function trustConfiguredCas() {
+// The CAs this computer trusts (a lab's own CA, installed system-wide, included), in this process. Node reads only its
+// own bundle by default, which is why `ghost login` couldn't reach a lab's session store that curl reaches.
+function trustSystemCas() {
   try {
     if (typeof tls.setDefaultCACertificates === "function" && typeof tls.getCACertificates === "function") {
       const system = tls.getCACertificates("system")
       if (system.length) tls.setDefaultCACertificates([...new Set([...tls.getCACertificates("default"), ...system])])
     }
   } catch {}
+}
+// The private CAs ghost.json names (the gateway's and each named server's), in this process; never fails a command.
+function trustConfiguredCas() {
   try {
     gateway()
     namedServers()
@@ -742,10 +744,10 @@ async function main(argv) {
     return dossierCommand(command, rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
   if (command === "login") {
-    // Its registration of this computer goes to your session store, which a lab often serves under its own CA: trust the
-    // CAs ghost.json names first, as every other command that reaches the store does.
-    trustConfiguredCas()
-    return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
+    // Signing in trusts what the system trusts. Only then, for registering this computer with your session store (a lab's,
+    // often under its own CA), the private CAs ghost.json names too, as every other command that reaches the store does.
+    trustSystemCas()
+    return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift"), beforeRegister: trustConfiguredCas })
   }
   if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))

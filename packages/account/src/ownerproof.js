@@ -191,26 +191,35 @@ async function call(url, { token, method = "GET", body, fetchImpl = fetch, timeo
   }
 }
 
+// A certificate no CA here vouches for: adding the lab's CA mends it. Expired, or for another name: it doesn't.
+const UNTRUSTED = new Set(["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"])
+const CERTIFICATE = /^(CERT_|ERR_TLS_CERT)/
+export function unreached(why) {
+  if (UNTRUSTED.has(why)) return `this computer doesn't trust the session store's certificate (${why}): install your lab's CA on this computer, or put it in ghost.json (ghost setup), then run ghost login again`
+  if (CERTIFICATE.test(why ?? "")) return `the session store's certificate is wrong (${why}): expired, or made for another name; the lab has to mend it`
+  return `the session store did not answer (${why ?? "no answer"})`
+}
+
 // Registers this computer's key for your account in each company you own: [{ company, status }], status
 // "registered", "kept", "full", "taken", "not_owner" or "failed". { error } when the store did not say which
 // companies are yours.
 export async function registerOwnerKey({ store, token, key, name, fetchImpl = fetch }) {
   const me = await call(`${store}/v1/me`, { token, fetchImpl })
-  if (me.status !== 200) {
-    const tls = /CERT|SELF_SIGNED|VERIFY|ISSUER/.test(me.why ?? "")
-    const why = me.status
-      ? `the session store answered ${me.status}`
-      : tls
-        ? `this computer doesn't trust the session store's certificate (${me.why}): put your lab's CA in ghost.json (ghost setup) or NODE_EXTRA_CA_CERTS, then run ghost login again`
-        : `the session store did not answer (${me.why})`
-    return { error: why, companies: [] }
-  }
+  if (me.status !== 200) return { error: me.status ? `the session store answered ${me.status}` : unreached(me.why), companies: [] }
   const owned = (Array.isArray(me.body?.tenants) ? me.body.tenants : []).filter((tenant) => tenant?.role === "owner" && COMPANY.test(tenant.slug ?? "")).map((tenant) => tenant.slug)
   const companies = []
   for (const company of owned) {
     const answer = await call(`${store}/v1/t/${encodeURIComponent(company)}/own/ghost-owner-keys`, { token, method: "POST", body: { key: key.key, name }, fetchImpl })
     const status =
-      answer.status === 200 ? (answer.body?.status ?? "registered") : answer.status === 409 ? (answer.body?.error?.code === "taken" ? "taken" : "full") : answer.status === 403 ? "not_owner" : "failed"
+      answer.status === 200
+        ? (answer.body?.status ?? "registered")
+        : answer.status === 409
+          ? answer.body?.error?.code === "taken" ? "taken" : "full"
+          : answer.status === 403
+            ? "not_owner"
+            : answer.status
+              ? `failed (${answer.status})`
+              : `failed: ${unreached(answer.why)}`
     companies.push({ company, status })
   }
   return { companies }

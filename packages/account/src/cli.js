@@ -80,7 +80,7 @@ export const LOGIN_USAGE = "usage: ghost login [--store keyring|file] | ghost lo
 const lockOf = (configFile) => path.join(path.dirname(configFile), "sign-in.lock")
 
 // `ghost login`: sign in to your Bromigos account with a code you approve on any device; kept until `ghost logout`.
-export async function loginCommand(args, { config = {}, configFile, stateDir = null, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
+export async function loginCommand(args, { config = {}, configFile, stateDir = null, beforeRegister = () => {}, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
   const at = args.indexOf("--store")
   const store = at >= 0 ? args[at + 1] : null
   const rest = args.filter((arg, i) => !(i === at || i === at + 1))
@@ -115,6 +115,7 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
     } catch (failure) {
       error(`ghost login: ${failure.message}`)
     }
+    beforeRegister()
     await registerThisComputer({ signedIn: got, config, configFile, stateDir, env, fetchImpl, log, error })
     return 0
   } catch (failure) {
