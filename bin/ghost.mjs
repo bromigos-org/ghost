@@ -161,7 +161,7 @@ import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand, historyClient, historyCommand } from "../packages/account/src/index.js"
 import { importContinued } from "../adapters/opencode/lib/continued.js"
-import { computerCommand, OWN_ACCOUNTS, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
+import { computerCommand, openPage, OWN_ACCOUNTS, ownedBy, registerHandoffKey } from "../packages/account/src/computer.js"
 import { handoffKey } from "../packages/transfer/src/handoff.js"
 import { createImporter, transcript as importBody } from "../adapters/opencode/lib/native.js"
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
@@ -748,7 +748,7 @@ async function main(argv) {
     // Signing in trusts what the system trusts. Only then, for registering this computer with your session store (a lab's,
     // often under its own CA), the private CAs ghost.json names too, as every other command that reaches the store does.
     trustSystemCas()
-    return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift"), beforeRegister: trustConfiguredCas })
+    return loginCommand(rest, { config: userConfig(), configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift"), beforeRegister: trustConfiguredCas, open: openPage() })
   }
   if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))

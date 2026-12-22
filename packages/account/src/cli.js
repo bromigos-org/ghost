@@ -80,7 +80,9 @@ export const LOGIN_USAGE = "usage: ghost login [--store keyring|file] | ghost lo
 const lockOf = (configFile) => path.join(path.dirname(configFile), "sign-in.lock")
 
 // `ghost login`: sign in to your Bromigos account with a code you approve on any device; kept until `ghost logout`.
-export async function loginCommand(args, { config = {}, configFile, stateDir = null, beforeRegister = () => {}, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
+// `open(url)` opens the approval page in this computer's browser and answers whether it asked (bin/ghost.mjs gives
+// openPage; nothing opens by default, so tests never start a browser). The address is printed either way.
+export async function loginCommand(args, { config = {}, configFile, stateDir = null, beforeRegister = () => {}, open = () => false, env = process.env, fetchImpl = fetch, sleep, log = console.log, error = console.error }) {
   const at = args.indexOf("--store")
   const store = at >= 0 ? args[at + 1] : null
   const rest = args.filter((arg, i) => !(i === at || i === at + 1))
@@ -101,7 +103,12 @@ export async function loginCommand(args, { config = {}, configFile, stateDir = n
       fetchImpl,
       ...(sleep ? { sleep } : {}),
       show: ({ url, code, complete, narrow }) => {
-        log(`To sign in to your Bromigos account, open ${complete || url} on any device and approve the code ${code}.`)
+        let opened = false
+        try {
+          opened = open(complete || url) === true
+        } catch {}
+        if (opened) log(`Opening your browser to sign in to your Bromigos account: approve the code ${code} there.\nIf it didn't open, open ${complete || url} on any device.`)
+        else log(`To sign in to your Bromigos account, open ${complete || url} on any device and approve the code ${code}.`)
         if (narrow) log("This account service gives no session scopes yet, so ghost signs in but sends nothing to your store.")
         log("Waiting for you to approve it…")
       },

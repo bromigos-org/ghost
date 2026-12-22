@@ -490,8 +490,10 @@ in bromigos `ghosts.toml`) in ghost.json, and sign in:
 { "account": { "store": "https://sessions.example.org" } }
 ```
 
-`ghost login` signs in to your Bromigos account, the same one BRODEC and bromigOS use: it prints a page
-and a code, you approve them on any device (your phone too), and ghost keeps the sign-in in your login
+`ghost login` signs in to your Bromigos account, the same one BRODEC and bromigOS use: it opens the page
+in your browser (`xdg-open` on Linux with a screen, `open` on a Mac) and prints it with its code too, for a
+computer with no screen or a browser that didn't come up; you approve the code on any device (your phone
+too), and ghost keeps the sign-in in your login
 keyring (through `secret-tool`; else `sign-in.json` beside ghost.json, only you can read it; `--store`
 picks). It stays signed in until `ghost logout`: each access token is refreshed before it runs out, the
 rotated refresh token kept first, one ghost at a time; only a sign-in the account service no longer takes
