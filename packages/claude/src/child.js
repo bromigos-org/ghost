@@ -218,11 +218,12 @@ function signal(target, name) {
   }
 }
 
-// A process's parent (/proc/<pid>/stat field 4), or null.
-function parentOf(pid) {
+// A process's parent and start time (/proc/<pid>/stat fields 4 and 22), from one read, or null.
+function processStat(pid) {
   try {
     const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
-    return Number(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[1])
+    const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ")
+    return { ppid: Number(fields[1]), start: Number(fields[19]) }
   } catch {
     return null
   }
@@ -353,32 +354,31 @@ export async function createClaudeChild({ file, identity = null, node = process.
   // the box. Killing bubblewrap alone could leave it running if it lands while the box is being set up (it then
   // holds the program's output open, so "close" never came, and the relay kept the program's place: 22 Dec 2026).
   let inner = null
-  const innerReady = run?.infoFd === 3 && child.stdio[3]
-    ? new Promise((resolve) => {
-        let said = ""
-        child.stdio[3].setEncoding("utf8")
-        child.stdio[3].on("data", (chunk) => {
-          said += chunk
-          if (inner || said.length > 4096) return
-          // Only a whole record: a pid cut across two reads is never taken for a shorter one.
-          let record = null
-          try {
-            record = JSON.parse(said)
-          } catch {
-            return
-          }
-          const pid = record?.["child-pid"]
-          // Taken only while it is bubblewrap's own child (its parent is bubblewrap, alive and ours): a pid that ended
-          // and was given to another process before this was read is never taken for the box.
-          if (Number.isInteger(pid) && pid > 1 && child.exitCode === null && child.signalCode === null && parentOf(pid) === child.pid) {
-            inner = { pid, start: processStart(pid) }
-          }
-          resolve(inner)
-        })
-        child.stdio[3].on("error", () => resolve(null))
-        child.stdio[3].on("end", () => resolve(inner))
-      })
-    : null
+  // What bubblewrap says on descriptor 3, read as it comes.
+  if (run?.infoFd === 3 && child.stdio[3]) {
+    let said = ""
+    child.stdio[3].setEncoding("utf8")
+    child.stdio[3].on("data", (chunk) => {
+      said += chunk
+      if (inner || said.length > 4096) return
+      // Only a whole record: a pid cut across two reads is never taken for a shorter one.
+      let record = null
+      try {
+        record = JSON.parse(said)
+      } catch {
+        return
+      }
+      const pid = record?.["child-pid"]
+      // Taken only while it is bubblewrap's own child (its parent is bubblewrap, alive and ours): a pid that ended
+      // and was given to another process before this was read is never taken for the box.
+      if (Number.isInteger(pid) && pid > 1 && child.exitCode === null && child.signalCode === null) {
+        // parent and start time from one read of its stat: the same process for both
+        const seen = processStat(pid)
+        if (seen && seen.ppid === child.pid && seen.start !== null) inner = { pid, start: seen.start }
+      }
+    })
+    child.stdio[3].on("error", () => {})
+  }
   // bubblewrap gone and its output still open after a moment: what held it is ended, the streams are let go, and the
   // place is freed all the same.
   child.on("exit", (code, signal) => {
@@ -422,17 +422,16 @@ export async function createClaudeChild({ file, identity = null, node = process.
       // A Claude box (packages/box claude.js) keeps nothing to put away, and bubblewrap does not pass SIGTERM on to
       // what runs in it: it is ended at once. The program itself gets a moment to end on its own.
       if (box) {
-        // The box's own first process: everything in the box goes with it, and bubblewrap then ends by itself. Before
-        // bubblewrap has said which it is, wait for that a moment; bubblewrap itself is killed after, as before.
-        // bubblewrap itself last, through its own handle (ours, unreaped): whatever the checks above refused, it ends,
-        // and its end starts the 2 s release.
-        const killAll = () => {
-          killInner()
-          killGroup()
-          child.kill("SIGKILL")
-        }
-        if (inner || !innerReady) return void killAll()
-        Promise.race([innerReady, new Promise((resolve) => setTimeout(resolve, 2000).unref())]).then(killAll)
+        // First bubblewrap's own group (a box still being set up is in it), then bubblewrap itself through its own
+        // handle (ours, unreaped): it runs with --die-with-parent and a pid namespace of its own, so everything in a
+        // box that was set up goes with it. Only if the program's output is still open a moment later is the box's
+        // first process, as bubblewrap named it, signalled on its own (by pid and start time, checked just before);
+        // and 2 s after bubblewrap's end the place is freed all the same (the "exit" handler).
+        killGroup()
+        child.kill("SIGKILL")
+        setTimeout(() => {
+          if (!closed) killInner()
+        }, 500).unref()
         return
       }
       child.kill("SIGTERM")

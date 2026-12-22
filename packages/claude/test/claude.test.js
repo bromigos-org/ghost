@@ -651,12 +651,13 @@ test("with no word from bubblewrap (killed too early, an older one), its group a
     return { exit: events.find((event) => event.type === "exit"), held }
   }
   // In bubblewrap's group (a box still being set up): ended with the group, its end said.
-  const grouped = await run((marker) => `exec 3>&-; sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
+  const grouped = await run((marker) => `sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(grouped.exit, "its end was said")
   assert.equal(grouped.exit.leftover, undefined, "the program was seen to end")
   assert.ok(await ended(grouped.held), "the group's member was ended")
-  // In a session of its own and never named: the place is freed 2 s after bubblewrap ends, said as a leftover.
-  const away = await run((marker) => `exec 3>&-; setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
+  // In a session of its own and never named, holding descriptor 3 too: the place is freed 2 s after bubblewrap ends,
+  // said as a leftover.
+  const away = await run((marker) => `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
   assert.ok(away.exit, "its end was said")
   assert.equal(away.exit.leftover, true, "said as a leftover: the program may still be running")
   if (Number.isInteger(away.held) && away.held > 1 && away.held !== process.pid) {
