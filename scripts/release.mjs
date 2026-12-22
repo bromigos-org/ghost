@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// ghost's scheduled releases (README, "Releases"): whether a weekday's run opens the version pull request,
-// the version it brings, the notes, and whether a merge to main is a version to tag. The workflows
+// ghost's scheduled releases (README, "Releases"): whether a weekday's run tags and releases main's head,
+// the version it brings, the notes, and whether a hand-made version merge to main is a version to tag. The workflows
 // (.github/workflows/release-schedule.yml, release-tag.yml, release.yml) run it.
 //
 //   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, sha= (main's head, judged green), reason=

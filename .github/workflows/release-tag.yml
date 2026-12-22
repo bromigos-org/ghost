@@ -1,7 +1,7 @@
 name: release-tag
 
-# Tags a version: when the version pull request (release-schedule.yml, or one made by hand: "ghost X.Y.Z")
-# has merged, its merge commit on main gets the tag vX.Y.Z, and the release (release.yml) and npm
+# Tags a version made by hand: when a version pull request ("ghost X.Y.Z", package.json only) has merged,
+# its merge commit on main gets the tag vX.Y.Z, and the release (release.yml) and npm
 # (publish.yml) workflows are started on that tag. A tag pushed with the workflow's own token starts no
 # workflow by itself, so this starts them; a tag pushed by hand still starts them as before.
 # By hand: a dry run unless dry run is off, which says what it would tag. Run again by hand (dry run off) when a
