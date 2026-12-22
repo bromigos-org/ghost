@@ -6,8 +6,12 @@
 //   session.execution.interrupted  { sessionID, reason: "user" | "shutdown" | "superseded" | "inactivity" }
 //   session.execution.succeeded    { sessionID }
 //   session.retry.scheduled        as test/fallover.test.js sends it
+//   POST /api/session/:sessionID/interrupt  answers { interrupted: boolean }, "Whether an active execution owned by
+//                                           this OpenCode process was interrupted"; false means nothing was running;
+//                                           an unknown session is refused (404)
 // The stand-in's interrupt publishes that event only for a session that is running, as OpenCode's coordinator does
-// when it settles a run it stopped; a session that is not running has no run to stop, and nothing is published.
+// when it settles a run it stopped; a session that is not running has no run to stop, nothing is published, and it
+// answers { interrupted: false }.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { hubFor } from "../lib/hub.js"
@@ -21,6 +25,8 @@ const longRetry = (sessionID) => ({ type: "session.retry.scheduled", data: { ses
 const tree = { directory: "/state/worktrees/repo-1/builder-abc123", branch: "ghost/builder-abc123" }
 
 function fakeOpenCode() {
+  // What a call fails with, set by a test: { switch, prompt (to the job), interrupt }.
+  const fail = {}
   const queue = []
   let wake = null
   const running = new Set()
@@ -31,11 +37,24 @@ function fakeOpenCode() {
   const ctx = {
     session: {
       get: async ({ sessionID }) => ({ data: sessions[sessionID] }),
-      prompt: async (input) => (prompts.push(input), running.add(input.sessionID), { id: "msg" }),
-      switchModel: async ({ sessionID, model }) => (calls.push(["switch", model.id]), (sessions[sessionID].model = model)),
+      prompt: async (input) => {
+        if (fail.prompt && input.sessionID === "ses_job") throw new Error(fail.prompt)
+        prompts.push(input)
+        running.add(input.sessionID)
+        return { id: "msg" }
+      },
+      switchModel: async ({ sessionID, model }) => {
+        calls.push(["switch", model.id])
+        if (fail.switch) throw new Error(fail.switch)
+        sessions[sessionID].model = model
+      },
       interrupt: async ({ sessionID }) => {
         calls.push(["interrupt", sessionID])
-        if (running.delete(sessionID)) publish({ type: "session.execution.interrupted", data: { sessionID, reason: "user" } })
+        if (fail.interrupt) throw new Error(fail.interrupt)
+        if (!sessions[sessionID]) throw new Error(`404 SessionNotFoundError: ${sessionID}`)
+        const interrupted = running.delete(sessionID)
+        if (interrupted) publish({ type: "session.execution.interrupted", data: { sessionID, reason: "user" } })
+        return { interrupted }
       },
     },
     event: {
@@ -54,6 +73,7 @@ function fakeOpenCode() {
   }
   return {
     ctx,
+    fail,
     prompts,
     calls,
     running,
@@ -67,7 +87,7 @@ function fakeOpenCode() {
   }
 }
 
-async function rig() {
+async function rig({ fail = {} } = {}) {
   const opencode = fakeOpenCode()
   const sink = memorySink()
   const hub = hubFor({ sinks: [sink], fallover: { timeZone: "America/Los_Angeles" }, guard: false }, { applySteer: async () => {}, tool: "delegate" })
@@ -77,9 +97,11 @@ async function rig() {
   hub.relay.watch("ses_job", { caller: "ses_lead", name: "the Builder", tree })
   await opencode.ctx.session.prompt({ sessionID: "ses_job", text: "Build it." })
   opencode.prompts.length = 0
+  Object.assign(opencode.fail, fail)
   const returned = () => sink.events.filter((e) => e.type === "job.returned")
   const toLead = () => opencode.prompts.filter((p) => p.sessionID === "ses_lead")
-  return { opencode, hub, detach, returned, toLead }
+  const notes = () => sink.events.filter((e) => e.type === "note" && e.session === "ses_job").map((e) => e.data.text)
+  return { opencode, hub, detach, returned, toLead, notes }
 }
 
 const settle = async (until, ms = 2000) => {
@@ -138,5 +160,79 @@ test("an interruption not requested by ghost ends the job at once", async () => 
   assert.match(r.toLead()[0]?.text ?? "", /which ended \(interrupted\)\./)
   assert.deepEqual(r.returned().map((e) => e.data.outcome), ["interrupted"])
   assert.equal(r.hub.children.running("ses_lead"), 0)
+  await r.detach()
+})
+
+// What the hub says on its own log, while `run` runs.
+async function logged(run) {
+  const lines = []
+  const original = console.error
+  console.error = (...args) => lines.push(args.join(" "))
+  try {
+    await run(lines)
+  } finally {
+    console.error = original
+  }
+  return lines
+}
+
+test("a person's stop queued behind the retry ends the job: fallover's interrupt finds nothing running and moves nothing", async () => {
+  const r = await rig()
+  // OpenCode published the long retry, then the person stopped the run; the hub reads both in that order.
+  r.opencode.publish(longRetry("ses_job"))
+  r.opencode.running.delete("ses_job")
+  r.opencode.publish({ type: "session.execution.interrupted", data: { sessionID: "ses_job", reason: "user" } })
+  await settle(() => r.toLead().length > 0 && r.hub.children.running("ses_lead") === 0)
+  assert.deepEqual(r.opencode.calls.map((c) => c[0]), ["interrupt"], "nothing was running, so nothing was switched")
+  assert.equal(r.opencode.prompts.filter((p) => p.sessionID === "ses_job").length, 0, "the stopped job is not asked to carry on")
+  assert.equal(r.toLead().length, 1)
+  assert.match(r.toLead()[0].text, /which ended \(interrupted\)\./)
+  assert.deepEqual(r.returned().map((e) => e.data.outcome), ["interrupted"])
+  assert.equal(r.hub.children.running("ses_lead"), 0, "the slot is free")
+  assert.equal(r.hub.relay.watching("ses_job"), false)
+  await r.detach()
+})
+
+for (const [step, fail] of [
+  ["switch", { switch: "model not found" }],
+  ["prompt", { prompt: "session busy" }],
+]) {
+  test(`a move that fails at its ${step} after the interrupt ends the job, and says why`, async () => {
+    const r = await rig({ fail })
+    const lines = await logged(async () => {
+      r.opencode.publish(longRetry("ses_job"))
+      await settle(() => r.toLead().length > 0 && r.hub.children.running("ses_lead") === 0)
+    })
+    assert.equal(r.opencode.calls[0][0], "interrupt")
+    assert.equal(r.toLead().length, 1, "the answer goes to the Lead")
+    assert.match(r.toLead()[0].text, /which ended \(interrupted\)\./)
+    assert.deepEqual(r.returned().map((e) => e.data.outcome), ["interrupted"])
+    assert.equal(r.hub.children.running("ses_lead"), 0, "the slot is free")
+    assert.equal(r.hub.relay.watching("ses_job"), false)
+    assert.ok(r.notes().some((text) => text.includes("the move failed") && text.includes(Object.values(fail)[0])), "the session says the move failed")
+    assert.ok(lines.some((line) => line.includes("ghost: plan fallover: could not move ses_job") && line.includes(Object.values(fail)[0])), "and the hub's log says it")
+    // Nothing of the failed move is left behind to pass over a later stop.
+    assert.equal(r.hub.fallover.tookOver("ses_job"), false)
+    await r.detach()
+  })
+}
+
+test("when fallover's interrupt call fails, it says so and moves nothing; the job's turn was not stopped and keeps its slot", async () => {
+  const r = await rig({ fail: { interrupt: "connection reset" } })
+  const lines = await logged(async (said) => {
+    r.opencode.publish(longRetry("ses_job"))
+    await settle(() => r.notes().length > 0 && said.length > 0)
+  })
+  assert.deepEqual(r.opencode.calls.map((c) => c[0]), ["interrupt"], "no switch after a failed interrupt")
+  assert.equal(r.opencode.prompts.filter((p) => p.sessionID === "ses_job").length, 0, "no carry-on prompt")
+  assert.ok(r.notes().some((text) => text.includes("could not stop this session's retry") && text.includes("connection reset")))
+  assert.ok(lines.some((line) => line.includes("ghost: plan fallover: could not interrupt ses_job") && line.includes("connection reset")))
+  assert.equal(r.toLead().length, 0, "the job has not ended")
+  assert.equal(r.hub.children.running("ses_lead"), 1, "and keeps its slot")
+  assert.ok(r.hub.relay.watching("ses_job"))
+  // Its real end, later, is returned as usual.
+  r.opencode.finish("ses_job", "done after the retry")
+  await settle(() => r.toLead().length > 0 && r.hub.children.running("ses_lead") === 0)
+  assert.deepEqual(r.returned().map((e) => e.data.outcome), ["succeeded"])
   await r.detach()
 })
