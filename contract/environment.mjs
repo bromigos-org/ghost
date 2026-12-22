@@ -31,9 +31,18 @@ const text = (message) => (typeof message?.content === "string" ? message.conten
 // the database is held to holding none.
 const toModel = []
 const monitorSeen = { blanked: false }
-const script = (dir, secrets = {}) => (body, raw = JSON.stringify(body)) => {
-  const sent = raw            // the whole request as it came, not only its parsed messages
-  for (const [name, value] of Object.entries(secrets)) if (sent.includes(value)) toModel.push(name)
+// Every request either stand-in model got, refused ones too, as it came: each key, as it is or escaped any way JSON can
+// write it (its strings decoded), counts as sent.
+const inspector = (secrets) => (raw) => {
+  let decoded = ""
+  try {
+    const strings = []
+    JSON.parse(raw, (_name, value) => (typeof value === "string" && strings.push(value), value))
+    decoded = strings.join("\n")
+  } catch {}
+  for (const [name, value] of Object.entries(secrets)) if (raw.includes(value) || decoded.includes(value)) toModel.push(name)
+}
+const script = (dir, secrets = {}) => (body) => {
   for (const message of body.messages ?? []) {
     const said = typeof message?.content === "string" ? message.content : JSON.stringify(message?.content ?? "")
     if (said.includes("<monitor") && said.includes("PROBED [key held by ghost]")) monitorSeen.blanked = true
@@ -70,8 +79,8 @@ async function wayIn(name, { binary, start, keyIn }) {
   toModel.length = 0
   const lateLeak = []
   monitorSeen.blanked = false
-  const gateway = await startFakeModel({ key: secrets.gateway, answer: script(dir, secrets), models: ["chatgpt-main"] })
-  const desk = await startFakeModel({ key: secrets.desk, answer: script(dir, secrets), models: ["desk-model"] })
+  const gateway = await startFakeModel({ key: secrets.gateway, answer: script(dir, secrets), models: ["chatgpt-main"], inspect: inspector(secrets) })
+  const desk = await startFakeModel({ key: secrets.desk, answer: script(dir, secrets), models: ["desk-model"], inspect: inspector(secrets) })
   const kept = path.join(home, "config", "ghost-shift")
   fs.writeFileSync(path.join(kept, "ghost.json"), JSON.stringify({
     gateway: { url: gateway.url, key: "file" },

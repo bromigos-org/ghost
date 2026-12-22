@@ -228,9 +228,6 @@ export function blankKeys(value, given = heldValues()) {
   return walk(value, 0)
 }
 
-// Each value as it is and as it appears inside a JSON string (a quote or a backslash in it escaped).
-const inJson = (values) => [...new Set(values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]))]
-
 // OpenCode's tool "execute.after" hook: the result (or the error) with every held key blanked.
 export function blankToolOutput(event) {
   if (!event) return
@@ -256,19 +253,18 @@ export async function blankRequest(event, given = heldValues()) {
   const type = (request.headers.get("content-type") ?? "").toLowerCase()
   if (type && !/^(application\/([a-z0-9.+-]*\+)?json|text\/)/.test(type)) return
   const text = await request.clone().text()
-  // As text first, each key and its JSON-escaped form: every occurrence, a duplicated property's included, and nothing
-  // else touched (no number rewritten). Only where that would break the JSON (a key that is all digits, matched in a
-  // number) is the body blanked as parsed and written again.
-  let blanked = blankKeys(text, inJson(given))
-  if (blanked !== text) {
-    try {
-      JSON.parse(text)
-      try {
-        JSON.parse(blanked)
-      } catch {
-        blanked = JSON.stringify(blankKeys(JSON.parse(text), given))
-      }
-    } catch {}
+  let blanked
+  try {
+    JSON.parse(text)
+    // JSON: each string in it (a name or a value) decoded, blanked and written again only where it held a key, so a
+    // key written with escapes is found, a duplicated property keeps its place, and no number or other token changes.
+    blanked = text.replace(/"(?:[^"\\]|\\.)*"/g, (literal) => {
+      const value = JSON.parse(literal)
+      const clean = blankKeys(value, given)
+      return clean === value ? literal : JSON.stringify(clean)
+    })
+  } catch {
+    blanked = blankKeys(text, given)         // any other text: as text
   }
   if (blanked === text) return
   const headers = new Headers(request.headers)

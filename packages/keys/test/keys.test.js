@@ -293,3 +293,12 @@ test("a key in a duplicated JSON property is blanked, and other numbers are left
   await blankRequest(event, [KEY])
   assert.equal(await event.request.text(), `{"s":"${BLANK}","s":"ok","n":9007199254740993}`)
 })
+
+test("a key written with JSON escapes is blanked too, in its string alone", async () => {
+  const { blankRequest, BLANK } = await import("../src/index.js")
+  const escaped = KEY.replace("s", "\\u0073")
+  const body = `{"a":"${escaped}","n":9007199254740993,"d":"${KEY}","d":1}`
+  const event = { request: new Request("https://gateway.example/v1", { method: "POST", body, headers: { "content-type": "application/json" } }) }
+  await blankRequest(event, [KEY, "9007199254740993"])
+  assert.equal(await event.request.text(), `{"a":"${BLANK}","n":9007199254740993,"d":"${BLANK}","d":1}`, "a number is no string: left as it is")
+})
