@@ -81,6 +81,6 @@ jobs:
             git tag -a "$TAG" -m "ghost ${TAG#v}" "$SHA"
             git push -q origin "refs/tags/$TAG"
           fi
-          gh workflow run release.yml -R "$REPO" --ref "$TAG"
-          gh workflow run publish.yml -R "$REPO" --ref "$TAG"
+          gh workflow run release.yml -R "$REPO" --ref "$TAG" -f sha="$SHA"
+          gh workflow run publish.yml -R "$REPO" --ref "$TAG" -f sha="$SHA"
           echo "Tagged $TAG on ${SHA%"${SHA#???????}"}; release.yml and publish.yml started" | tee -a "$GITHUB_STEP_SUMMARY"

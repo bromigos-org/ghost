@@ -85,8 +85,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION" -m "ghost $VERSION" "$SHA"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "refs/tags/v$VERSION"
-          gh workflow run release.yml -R "$REPO" --ref "v$VERSION"
-          gh workflow run publish.yml -R "$REPO" --ref "v$VERSION"
+          gh workflow run release.yml -R "$REPO" --ref "v$VERSION" -f sha="$SHA"
+          gh workflow run publish.yml -R "$REPO" --ref "v$VERSION" -f sha="$SHA"
           echo "url=https://github.com/$REPO/actions/workflows/release.yml" >> "$GITHUB_OUTPUT"
           echo "Tagged v$VERSION on ${SHA%"${SHA#???????}"}; release.yml and publish.yml started" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Post the decision

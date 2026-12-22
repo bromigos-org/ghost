@@ -9,8 +9,14 @@ name: Publish to npm
 on:
   push:
     tags: ["v*.*.*"]
-  # release-tag.yml starts it on the tag it pushed (a tag pushed with a workflow's own token starts nothing)
+  # release-tag.yml and release-schedule.yml start it on the tag they pushed (a tag pushed with a workflow's own
+  # token starts nothing), naming the commit they checked
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "The commit the tag must name (the run refuses any other)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -60,7 +66,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
+          WANT: ${{ inputs.sha }}
         run: |
+          [ -z "$WANT" ] || [ "$WANT" = "$SHA" ] || { echo "::error::$TAG names $SHA, not $WANT as checked: publishing nothing"; exit 1; }
           remote=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" "refs/tags/$TAG^{}") || { echo "::error::the remote tag couldn't be read"; exit 1; }
           at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG" '$2 == t || $2 == t"^{}" {c = $1} END {print c}')
           [ "$at" = "$SHA" ] || { echo "::error::$TAG now names ${at:-nothing}, not $SHA: publishing nothing"; exit 1; }
