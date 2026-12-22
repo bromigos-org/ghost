@@ -10,7 +10,7 @@ name: release-tag
 
 on:
   push:
-    branches: [main, ci/release-schedule]  # TEMPORARY: the branch, removed before merge
+    branches: [main]
     paths: [package.json]
   workflow_dispatch:
     inputs:

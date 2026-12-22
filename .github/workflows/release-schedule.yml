@@ -16,8 +16,6 @@ name: release-schedule
 # and one opened with the workflow's own token would run none.
 
 on:
-  push:  # TEMPORARY: registers the workflow so a branch run can be dispatched; removed before merge
-    branches: [ci/release-schedule]
   schedule:
     - cron: "0 16 * * 1-5" # 8:00 PST, 9:00 PDT
   workflow_dispatch:
@@ -40,7 +38,6 @@ concurrency:
 jobs:
   version:
     name: The version pull request, if one is due
-    if: github.event_name != 'push'  # TEMPORARY, with the push trigger
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
