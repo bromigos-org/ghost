@@ -180,7 +180,9 @@ export function wholeSentences(text, most) {
   return end ? text.slice(0, end) : text
 }
 // A store's words as one plain line: no terminal controls, no marks that turn the direction of writing, no more than `most`.
-const plainLine = (value, most) => (typeof value === "string" ? plainWords(value.slice(0, most).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")) : "")
+const COLOURS = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)/g
+const bareLine = (value, most) => (typeof value === "string" ? value.slice(0, most).replace(COLOURS, "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ") : "")
+const plainLine = (value, most) => plainWords(bareLine(value, most))
 const pageOf = (link) => {
   const url = typeof link === "string" && link.length <= 2000 && URL.canParse(link) ? new URL(link) : null
   return url?.protocol === "https:" && !url.username && !url.password ? url.href : null
@@ -193,10 +195,12 @@ export function vectorView(answer, company = null) {
     .map((row) => {
       const title = plainLine(row.title, 200) || null
       const ref = typeof row.ref === "string" && /^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$/.test(row.ref) ? row.ref : null
-      const line = plainLine(row.line, 600)
+      // The name goes in before the cleaning, which takes a session's number (GS-12) out.
+      const name = title ? `“${title}”` : ref?.startsWith("GS-") ? "a ghost's work" : "a ticket"
+      const line = bareLine(row.line, 600)
       return {
         at: typeof row.at === "string" && Number.isFinite(Date.parse(row.at)) ? row.at : null,
-        text: ref ? line.split(ref).join(title ? `“${title}”` : "a ticket") : line,
+        text: plainWords(ref ? line.replace(new RegExp(`\\b${ref}\\b`, "g"), () => name) : line),
         title,
         kind: typeof row.kind === "string" ? row.kind : null,
         url: pageOf(row.link),

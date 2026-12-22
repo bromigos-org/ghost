@@ -20,6 +20,7 @@ import {
   readToken,
   ticketsView,
   userConfigFile,
+  VECTOR_TIMEOUT_MS,
   vectorView,
   wholeSentences,
   writerOf,
@@ -232,6 +233,13 @@ test("VECTOR's record is a store's text: no terminal controls, no odd shape and 
   assert.equal(vectorView({ mode: "watch", company: "other", record: [{ line: "Theirs." }] }, "acme"), null, "another company's record is not this one's")
 })
 
+test("a ghost's stopped work is said by name, and a colour code leaves nothing behind", () => {
+  const read = (row) => vectorView({ mode: "watch", record: [row] }).lines[0].text
+  assert.equal(read({ line: "GS-12 has not moved. GS-123 has.", ref: "GS-12", title: "Port $& gate" }), "“Port $& gate” has not moved. has.")
+  assert.equal(read({ line: "GS-12 has not moved.", ref: "GS-12" }), "a ghost's work has not moved.")
+  assert.equal(read({ line: "\u001b[31mRed\u001b[0m \u001b]8;;https://x.example\u0007here" }), "Red here")
+})
+
 test("the newest line ends where a sentence does, and never inside a ticket's name", () => {
   const line = "97 tickets are ready and not started. Nothing starts because all 24 slots are in use. Also 31 merged and not live, 6 stopped."
   assert.equal(wholeSentences(line, 104), "97 tickets are ready and not started. Nothing starts because all 24 slots are in use.")
@@ -252,7 +260,8 @@ test("a store that is slow with VECTOR's record holds the rest up for its own sh
   try {
     const read = await readCompany({ store: `http://127.0.0.1:${server.address().port}`, token: "t", company: "acme" })
     assert.equal(read.vector, null)
-    assert.ok(read.command && Date.now() - began < 6_000, `${Date.now() - began} ms`)
+    const took = Date.now() - began
+    assert.ok(read.command && took >= VECTOR_TIMEOUT_MS - 100 && took < VECTOR_TIMEOUT_MS + 2_000, `${took} ms`)
   } finally {
     for (const res of held) res.destroy()
     await new Promise((done) => server.close(done))

@@ -373,7 +373,7 @@ function VectorLine(props) {
     <Show when={props.vector}>
       <HoverRow c={props.c} visit={props.visit} hint={`${newest()?.at ? `${clock(newest().at)} · ` : ""}Click, or /vector, for all of it and why`}>
         <text fg={props.c.ink} wrapMode="none"><b>VECTOR</b></text>
-        <text fg={props.c.ink2} wrapMode="word">{fit(wholeSentences(newest()?.text ?? NO_ROUND, 104), 140)}</text>
+        <text fg={props.c.ink2} wrapMode="word">{fit(wholeSentences(newest()?.text ?? NO_ROUND, 104), 240)}</text>
       </HoverRow>
     </Show>
   )
