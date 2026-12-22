@@ -183,6 +183,13 @@ describe("a failure", () => {
     assert.equal(said, "release: notes stopped: git failed (exit 128)")
     assert.doesNotMatch(said, /private/)
     assert.match(failureLine("due", { code: "ENOBUFS", spawnargs: ["gh", "api"] }), /output was too long/)
+    let parse
+    try {
+      JSON.parse("{private words")
+    } catch (error) {
+      parse = error
+    }
+    assert.equal(failureLine("due", parse), "release: due stopped: a step failed (SyntaxError)", "a parse error's quote of its input stays out")
   })
 
   it("from the command line says only that line", () => {

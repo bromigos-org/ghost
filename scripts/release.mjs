@@ -24,6 +24,8 @@ const URL = `https://github.com/${REPO}`
 export const VERSION_SUBJECT = /^ghost (\d+\.\d+\.\d+)(?: \(#\d+\))?$/
 const TAG = /^v(\d+)\.(\d+)\.(\d+)$/
 export const STATUS_LABEL = "release-schedule"
+/** An error in our own words, safe to print. */
+export class ReleaseError extends Error {}
 const STATUS_TITLE = "Release schedule: what goes out next, and why not"
 // The workflows that are the release itself, not a test of main.
 const NOT_CHECKS = new Set(["Release", "Publish to npm", "release-schedule", "release-tag", "macOS runner", "Install from the public address"])
@@ -73,7 +75,7 @@ export function bumpPatch(version) {
 /** package.json's text with its version set, nothing else touched. */
 export function setVersion(text, version) {
   const out = text.replace(/("version"\s*:\s*")[^"]+(")/, `$1${version}$2`)
-  if (out === text && !text.includes(`"version": "${version}"`)) throw new Error("package.json has no version line")
+  if (out === text && !text.includes(`"version": "${version}"`)) throw new ReleaseError("package.json has no version line")
   return out
 }
 
@@ -200,7 +202,7 @@ export function releaseExists(tag, call = (p) => execFileSync("gh", ["api", p], 
   } catch (error) {
     if (/HTTP 404|Not Found/.test(`${error.stderr ?? ""}${error.message ?? ""}`)) return false
     // what gh printed stays out: this log is public
-    throw new Error(`could not read ${tag}'s GitHub Release (gh failed${error?.status != null ? `, exit ${error.status}` : ""})`)
+    throw new ReleaseError(`could not read ${tag}'s GitHub Release (gh failed${error?.status != null ? `, exit ${error.status}` : ""})`)
   }
 }
 
@@ -301,8 +303,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     main(process.argv.slice(2))
   } catch (error) {
-    // our own errors (releaseExists, setVersion) are our words; a command's failure is summed up without its output
-    console.error(error?.spawnargs || error?.path || error?.stdout !== undefined ? failureLine(process.argv[2], error) : `release: ${process.argv[2]} stopped: ${String(error?.message ?? error).split("\n")[0].slice(0, 300)}`)
+    // only our own errors (ReleaseError) are printed as they are; anything else (a command's failure, a parse
+    // error quoting its input) is summed up without its text
+    console.error(error instanceof ReleaseError ? `release: ${process.argv[2]} stopped: ${error.message}` : failureLine(process.argv[2], error))
     process.exit(1)
   }
 }
