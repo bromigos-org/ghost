@@ -207,7 +207,7 @@ const ANY_ID = /\b(?:GS-[0-9]+|ses_[0-9a-z]{26}|(?=[0-9a-f]*[0-9])[0-9a-f]{7,64}
 // done", "Waits for acme/app#12 to land") read as what it is; the card's own key stays behind the copy action.
 // Only those sentences: a version or a standard in a title ("GPT-6", "UTF-8") is not a ticket.
 const WAITS_FOR_TICKET = /\bWaits for ([A-Z][A-Z0-9]{0,11}-[0-9]+) to be done\b/g
-const WAITS_FOR_PR = /\bWaits for [A-Za-z0-9][A-Za-z0-9-]{0,38}\/([A-Za-z0-9._-]{1,100})#[0-9]+ to land\b/g
+const WAITS_FOR_PR = /\bWaits for (?:[A-Za-z0-9][A-Za-z0-9-]{0,38}\/)?([A-Za-z0-9._-]{1,100})#[0-9]+ to land\b/g
 export function plainWords(text) {
   return String(text ?? "")
     .replace(TAIL_ID, "")

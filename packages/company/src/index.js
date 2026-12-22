@@ -30,6 +30,7 @@ export * from "./workfeed.js"
 export * from "./fleet.js"
 export * from "./nextturn.js"
 export * from "./stagelines.js"
+export * from "./holds.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000
