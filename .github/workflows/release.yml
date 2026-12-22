@@ -75,6 +75,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          node -e 'process.exit(/^v\d+\.\d+\.\d+$/.test(process.argv[1]) ? 0 : 1)' "$TAG" || { echo "::error::$TAG isn't a release version (vX.Y.Z)"; exit 1; }
           version=$(node -p 'require("./package.json").version')
           [ "$(printf '%s\n%s\n' "$version" "${TAG#v}" | sort -V | tail -n 1)" = "${TAG#v}" ] || { echo "::error::tag $TAG but package.json says $version, a newer version"; exit 1; }
           npm pkg set version="${TAG#v}"
