@@ -63,7 +63,7 @@ async function once({ args = [], typed = false, models = null, ghostJson = {}, p
   }
   await gateway?.close()
   web.close()
-  fs.rmSync(runtime, { recursive: true, force: true })
+  fs.rmSync(runtime, { recursive: true, force: true, maxRetries: 5 })
   if (process.argv.includes("--keep")) (fs.writeFileSync(path.join(home, "output"), output), console.log(`kept ${home}`))
   else fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   return { output: output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""), hosted: hosted(), answered: answered(), byLead: answered() && byLead(), took, code: child.exitCode }

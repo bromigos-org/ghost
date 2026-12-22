@@ -137,6 +137,10 @@ async function asGhost(content) {
   const end = Date.now() + 60_000
   while (Date.now() < end && !events.some((event) => event.type === "message" && event.message?.type === "result")) await new Promise((resolve) => setTimeout(resolve, 100))
   child.stop()
+  // The program may still be writing in its folders as it ends: wait until it has (its "exit"), so nothing is
+  // deleted under it (ENOTEMPTY when the folder goes).
+  const gone = Date.now() + 15_000
+  while (Date.now() < gone && !events.some((event) => event.type === "exit")) await new Promise((resolve) => setTimeout(resolve, 50))
   return { events, sent: seen.slice(before), result: events.find((event) => event.type === "message" && event.message?.type === "result")?.message ?? null }
 }
 
@@ -158,6 +162,7 @@ const slash = await asGhost("/config set model other ASKED-THIS")
 check(slash.result?.subtype === "success" && userTexts(slash.sent).includes("\u200b/config set model other ASKED-THIS"), "a message that starts with / reaches the model whole, as text, not as a command", `${slash.sent.length} requests`)
 
 service.close()
-fs.rmSync(dir, { recursive: true, force: true })
+// Every program has ended (asGhost waits for it); the retries are only the backstop for a straggler's last write.
+fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
 console.log(failed ? `claude-text: ${failed} failed` : "claude-text passed")
 process.exit(failed ? 1 : 0)
