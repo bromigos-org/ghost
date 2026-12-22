@@ -246,6 +246,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
   is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **What the clock starts next.** `/next`, or "Next turn" in the command list, scrolls the scheduled jobs toward a
+  NOW line: one lane per runner pool, 3-minute beats, each job's next runs as `◆`, the last beat's misses as `×`
+  below NOW. What frees up for the whole fleet crosses every lane with its effect: GitHub's API allowance coming
+  back ("16 cards can retry"), an account's week resetting ("a writer is back"); two pools starting in the same
+  beat say "parallel starts". Under it, what the clock doesn't release: the merge line, the pin, the publish.
+  It reads the schedules board (`GET /v1/schedules/board`) once a minute while open.
 - **The fleet, live.** `/fleet`, or "Fleet" in the command list, shows every ghost and builder at work as a small
   ghost (ghost's own mark, in its job's colour) drifting along a track from ticket to live: writing, PR, review,
   CI, the merge line. Each stop shows how many wait there. A ghost glides on when its work moves, shows `…` while

@@ -13,6 +13,7 @@
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
+import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -1049,6 +1050,202 @@ function registerFleet(context, feedFor, useWork, update) {
   } })
 }
 
+// The schedules board for a folder's company, with the place and account it was read for: { board, store, company, who }.
+// `alive()` is asked after every wait, so a view closed meanwhile sends nothing more.
+// Exactly the same store, company and account as the Company feed shows (an unknown one is not the same).
+
+async function turnBoard(folder, alive) {
+  const configFile = userConfigFile()
+  const placeNow = async () => {
+    let config = {}
+    try {
+      config = JSON.parse(await fs.promises.readFile(configFile, "utf8")) ?? {}
+    } catch {}
+    return folder ? placeOf({ config, folder }) : null
+  }
+  const place = await placeNow()
+  if (!place) throw new Error("no company configured for this folder")
+  const { store, company } = place
+  const { token, why, who } = await readToken({ configFile })
+  if (!alive()) return null
+  // ghost.json may have moved the folder while the sign-in was read: the token goes to no store but this one's.
+  const still = await placeNow()
+  if (!alive() || still?.store !== store || still?.company !== company) return null
+  if (!token) throw new Error(why === "expired" ? "sign-in expired" : "sign-in required")
+  const board = await readBoard({ company, get: (route) => get({ store, token, route }) })
+  return { board, store, company, who }
+}
+
+const turnTime = new Intl.DateTimeFormat("en", { hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
+const turnDate = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", timeZoneName: "short" })
+const turnHolds = { publish: "Publish", merge: "Merge line", pin: "Pin", review: "Review", roll: "Roll-out", check: "Check" }
+
+function highway(turn, width, company, notice) {
+  const { rows, lanes, held, now } = turn
+  const size = width - 6 // frame and two cells of padding on each side
+  const impact = Math.min(30, Math.max(20, Math.floor(width / 4)))
+  const track = size - 9 - impact
+  const edge = (i) => Math.floor(i * track / lanes.length)
+  const span = (text, tone = "ink3") => ({ text, tone })
+  const line = (...parts) => {
+    const used = parts.reduce((n, part) => n + Bun.stringWidth(part.text), 0)
+    return [span("│  "), ...parts, span(" ".repeat(size - used) + "  │")]
+  }
+  const rule = (left, title, right, tone) => [span(left + "─ "), span(title, tone), span(" " + "─".repeat(width - 5 - Bun.stringWidth(title)) + right)]
+  const date = turnDate.formatToParts(now)
+  const part = (type) => date.find((p) => p.type === type)?.value
+  const zone = part("timeZoneName")
+  const stamp = `${part("day")} ${part("month").toUpperCase()}  ${turnTime.format(now)} ${zone}`
+  const title = "▐>_▌  NEXT TURN  /  SCHEDULE HIGHWAY"
+  const header = [
+    [span("╭" + "─".repeat(width - 2) + "╮")],
+    line(span(title, "accentText"), span(centred(fit(company, size - title.length - stamp.length - 2), size - title.length - stamp.length), "ink2"), span(stamp, "ink")),
+    rule("├", "INBOUND  ↓  3 min / beat    ◆ scheduled   ═ reset   · clear   × last miss", "┤", "ink2"),
+  ]
+  if (notice) header.push(line(span(fit(notice, size), "amberText")))
+  const columns = (render) => lanes.map((lane, i) => {
+    const w = edge(i + 1) - edge(i)
+    const cell = render(lane)
+    const gap = w >= 5 ? " " : ""
+    return span(w ? field(cell.text, w - gap.length) + gap : "", cell.tone)
+  })
+  const labels = columns(({ label }) => span(label, "ink"))
+  if (!lanes.length) labels.push(span(field(notice ? "" : "No enabled schedules", track)))
+  header.push(line(span(field(zone, 9), "info"), ...labels, span("IMPACT", "info")))
+
+  const body = []
+  for (const row of rows) {
+    const time = (tone) => span(turnTime.format(row.at) + "    ", tone)
+    if (row.now) {
+      body.push(line(time("accentText"), span("▸" + centred(" NOW ", track + impact - 2, "━") + "◂", "accentText")))
+    }
+    for (const event of row.events) {
+      const label = fit(event.label.toUpperCase(), track - 8)
+      const bar = centred(` ${label} `, track - 2, "═") + "▶ "
+      // An event at its own minute, not its beat's.
+      body.push(line(span(turnTime.format(event.at) + "    ", "amberText"), span(bar + fit(event.effect, impact), "amberText")))
+    }
+    // Share the beat, not the cell: keep coincident jobs and resets individually readable.
+    const depth = Math.max(row.now || row.events.length ? 0 : 1, ...lanes.map(({ key }) => row.items[key].length))
+    for (let i = 0; i < depth; i++) {
+      const cells = columns(({ key }) => {
+        const item = row.items[key][i]
+        if (!item) return span(i ? "" : "·")
+        const miss = item.state === "missed"
+        return span(`${miss ? "×" : "◆"} ${item.title}`, miss ? "red" : "ink")
+      })
+      const missed = lanes.some(({ key }) => row.items[key][i]?.state === "missed")
+      const note = missed ? span("last miss", "red") : span(!i && row.parallel ? "parallel starts" : "", "info")
+      body.push(line(i ? span("         ") : time(missed ? "red" : "ink2"), ...cells, note))
+    }
+  }
+  const counts = Object.entries(turnHolds).map(([key, label]) => `${label} ${number(held[key])}`)
+  const gap = Math.min(6, Math.floor((size - counts.join("").length) / (counts.length - 1)))
+  const footer = [rule("├", "ON HOLD  /  not released by the clock", "┤", "ink2")]
+  const across = gap < 1 ? 3 : counts.length
+  for (let i = 0; i < counts.length; i += across) {
+    footer.push(line(span(counts.slice(i, i + across).join(" ".repeat(gap < 1 ? 3 : gap)), "ink")))
+  }
+  footer.push(rule("╰", "↑↓ scroll   Esc back", "╯", "info"))
+  return { header, body, footer }
+}
+
+function NextTurn(props) {
+  const dims = useTerminalDimensions()
+  const c = () => colours(props.context)
+  const [state, setState] = createSignal({})
+  const [now, setNow] = createSignal(Date.now())
+  const [schedule, setSchedule] = createSignal({ notice: "Reading schedules…" })
+  if (props.folder) onCleanup(untrack(() => props.feedFor(props.folder).subscribe(setState)))
+  let closed = false
+  async function refresh() {
+    setNow(Date.now())
+    try {
+      const read = await turnBoard(props.folder, () => !closed)
+      if (closed || !read) return
+      // Only a board read for the company and account the Company feed shows now; another's is never drawn.
+      const shown = untrack(state)
+      // Shown only for the account the feed shows; otherwise kept aside, and the feed's next word decides (the effect
+      // below): shown if it turns out the same, read again once if not. Never read again straight from here, so a
+      // sign-in that differs from the feed's can't make the reads go round.
+      if (boardFor(shown, read) === "show") setSchedule({ board: read.board, store: read.store, company: read.company, who: read.who })
+      else setSchedule({ notice: "Reading schedules…", pending: read, waiting: true })
+    } catch (error) {
+      if (!closed) setSchedule({ notice: `schedules unavailable: ${error.message || error}` })
+    }
+  }
+  // The feed moved to another company or account: the board shown goes at once, and is read again.
+  createEffect(() => {
+    const shown = state()
+    const board = untrack(schedule)
+    const verdict = boardFor(shown, board.board ? board : board.pending)
+    // Not known whose yet, signed out or refused: nothing is shown, and a read follows once it is known.
+    if (verdict === "wait") {
+      if (board.board || board.pending) setSchedule({ notice: shown.state === "loading" ? "Reading schedules…" : "schedules unavailable: not signed in for this company", waiting: true })
+      else setSchedule((was) => ({ ...was, waiting: true }))
+      return
+    }
+    if (verdict === "show") {
+      if (!board.board) setSchedule({ board: board.pending.board, store: board.pending.store, company: board.pending.company, who: board.pending.who })
+      return
+    }
+    // Another account or company than the board's, or a read the feed has been waiting on.
+    if (board.board || board.pending || board.waiting) {
+      setSchedule({ notice: "Reading schedules…" })
+      void refresh()
+    }
+  })
+  refresh()
+  const timer = setInterval(refresh, 60_000)
+  onCleanup(() => { closed = true; clearInterval(timer) })
+
+  const turn = createMemo(() => nextTurn({ board: schedule().board, view: state().view, held: state().view?.held ?? [], now: now() }))
+  const page = createMemo(() => highway(turn(), Math.max(80, dims().width), state().view?.name ?? state().company ?? "Company", schedule().notice))
+  const [offset, scroll] = createSignal(0)
+  const capacity = () => Math.max(1, dims().height - page().header.length - page().footer.length)
+  const limit = () => Math.max(0, page().body.length - capacity())
+  const move = (by) => scroll(Math.max(0, Math.min(limit(), Math.min(offset(), limit()) + by)))
+  const lines = createMemo(() => {
+    const { header, body, footer } = page()
+    const start = limit() - Math.min(offset(), limit())
+    return [...header, ...body.slice(start, start + capacity()), ...footer]
+  })
+  const keys = { up: () => move(1), down: () => move(-1), escape: props.close }
+  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  return (
+    <box width="100%" height="100%" backgroundColor={c().s1} overflow="hidden">
+      <For each={lines()}>{(parts) => (
+        <text height={1} flexShrink={0} wrapMode="none" backgroundColor={parts[1]?.tone === "accentText" ? c().s3 : undefined}>
+          <For each={parts}>{(part) => <span style={{ fg: c()[part.tone] }}>{part.text}</span>}</For>
+        </text>
+      )}</For>
+    </box>
+  )
+}
+
+function registerNextTurn(context, feedFor) {
+  const { router } = context.ui
+  const name = "ghost.next"
+  const isOpen = () => router.current().type === "plugin" && router.current().name === name
+  function show() {
+    if (isOpen()) return
+    const current = router.current()
+    const sessionID = current.type === "session" ? current.sessionID : undefined
+    const session = sessionID && context.data.session.get(sessionID)
+    const folder = session?.location?.directory ?? context.location?.directory ?? context.data.location.default()?.directory
+    router.navigate({ type: "plugin", name, data: { folder, sessionID } })
+  }
+  context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: name, title: "Next turn", group: "ghost", palette: true, slash: { name: "next" }, run: show },
+  ] }))
+  return router.register({ name, render: ({ data }) => {
+    const close = () => router.navigate(data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
+    return <NextTurn context={context} folder={data.folder} feedFor={feedFor} isOpen={isOpen} close={close} />
+  } })
+}
+
 // ghost's own start screen. OpenCode's home screen draws its wordmark in no slot a plugin can claim, so on the home
 // screen ghost finds that wordmark among the screen's parts, by its own drawing (OpenCode 2.4.5's: four rows of
 // "█▀▀█ █▀▀█ ..."), hides it, and puts its start screen in the same place. Nothing is changed when the wordmark is not
@@ -1239,7 +1436,7 @@ export default {
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
-    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), startScreen(context, feedFor), exitNote(context)]
+    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), registerNextTurn(context, feedFor), startScreen(context, feedFor), exitNote(context)]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {
         // The home screen's own owner: the start screen is drawn with it, so it has the screen's renderer.
