@@ -239,10 +239,10 @@ function bar(fraction, width) {
 }
 
 // The marker sits between cells so it never hides the last fraction of usage.
-function usage(writer) {
-  const fill = bar(writer.used / 100, 12).padEnd(12, writer.used == null ? " " : "·")
+function usage(writer, width = 12) {
+  const fill = bar(writer.used / 100, width).padEnd(width, writer.used == null ? " " : "·")
   if (writer.pace == null) return fill + "?"
-  const at = Math.round(writer.pace * 12 / 100)
+  const at = Math.round(writer.pace * width / 100)
   return fill.slice(0, at) + "│" + fill.slice(at)
 }
 
@@ -325,15 +325,29 @@ function Writers(props) {
       <Show when={props.writers?.length} fallback={<text fg={c().ink3} wrapMode="none">{props.writers ? "· No accounts" : "? Usage unknown"}</text>}>
         <For each={props.writers}>
           {(writer) => {
+            // Names up to 17 wide ("Copilot (lab use)"); the meter gives way so the row stays 36 wide.
+            const name = Math.min(17, Math.max(8, ...props.writers.map((one) => Bun.stringWidth(one.label))))
+            const meter = Math.max(6, 36 - 10 - name)
             const health = writer.health
             const pace = writer.pace == null ? "unknown" : `${writer.pace}%`
-            const hint = `${writer.benched ? "resting" : health} · pace ${pace}${writer.stale ? " · stale reading" : ""}`
+            // Copilot counts credits over a month (the gateway's estimate); the others a share of their week.
+            // Short enough for the hover's two lines: "13,350/20,000 credits, est. · pace 67% · resets Jan 1".
+            const credits = writer.credits ? `${writer.credits.used.toLocaleString("en")}${writer.credits.limit ? `/${writer.credits.limit.toLocaleString("en")}` : ""} credits${writer.estimate ? ", est." : ""} · ` : ""
+            const resets = writer.resetsAt ? ` · resets ${new Date(writer.resetsAt).toLocaleDateString("en", { month: "short", day: "numeric", timeZone: "UTC" })}` : ""
+            const lab = writer.scope === "lab" ? " The account's total, editor included, is on GitHub's billing page." : ""
+            const hint = `${credits}${writer.credits ? "" : `${writer.benched ? "resting" : health} · `}pace ${pace}${resets}${writer.stale ? " · old reading" : ""}.${lab}`
             const pct = writer.used == null ? "—" : `${Math.round(writer.used)}%`
+            if (writer.reported === false)
+              return (
+                <HoverRow c={c()} explain={`The store has no reading of this plan's use yet.${writer.scope === "lab" ? " The account's total, editor included, is on GitHub's billing page." : ""}`}>
+                  <text fg={c().ink3} wrapMode="none">{`${healthMarks.unknown} `}{field(writer.label, name)}{" not reported"}</text>
+                </HoverRow>
+              )
             return (
-              <HoverRow c={c()} hint={hint}>
+              <HoverRow c={c()} explain={hint}>
                 <text fg={healthTone(c(), health)} wrapMode="none">
-                  {`${healthMarks[health]} `}<span style={{ fg: c().ink2 }}>{field(writer.label, 13)}</span>
-                  {`▕${usage(writer)}▏ ${pct.padStart(4)}${writer.stale ? "~" : ""}`}
+                  {`${healthMarks[health]} `}<span style={{ fg: c().ink2 }}>{field(writer.label, name)}</span>
+                  {`▕${usage(writer, meter)}▏ ${pct.padStart(4)}${writer.stale ? "~" : ""}`}
                 </text>
               </HoverRow>
             )
