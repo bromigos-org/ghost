@@ -187,6 +187,58 @@ export function programIdentity(file) {
 // box: for `ghost --sandbox`, the box the program runs in (packages/box claude.js claudeBox): paths() says where this
 // child's folder (its MCP socket and settings), node and the bridge are inside it, and command({ file, args, env, dir })
 // gives what to start instead of the program itself.
+// How a box is ended (createClaudeChild's stop), every signal checked first: bubblewrap's own group (`leader`: it was
+// spawned detached, so it leads one), only while bubblewrap is ours and unreaped (`reaped`) and still the process it
+// was (its start time, read right before); and the box's first process bubblewrap named (`inner()`), only while it is
+// that one. Never pid 0 or 1, a negative number but that group's, ghost itself or ghost's own group. Each returns
+// whether it signalled. The rest is for tests.
+export function boxEnds({ leader, inner = () => null, reaped = () => false, start = processStart, kill = signal, self = process.pid, group = ownGroup }) {
+  const safe = (pid) => Number.isInteger(pid) && pid > 1 && pid !== self && pid !== group()
+  const same = (who) => who && who.start !== null && who.start !== undefined && start(who.pid) === who.start
+  return {
+    group() {
+      if (!safe(leader?.pid) || reaped() || !same(leader)) return false
+      return kill(-leader.pid, "SIGKILL")
+    },
+    inner() {
+      const named = inner()
+      if (!safe(named?.pid) || !same(named)) return false
+      return kill(named.pid, "SIGKILL")
+    },
+  }
+}
+
+// One signal, or false when it could not be sent.
+function signal(target, name) {
+  try {
+    process.kill(target, name)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// This process's own group (/proc/self/stat field 5), or null.
+function ownGroup() {
+  try {
+    const raw = fs.readFileSync("/proc/self/stat", "latin1")
+    return Number(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[2])
+  } catch {
+    return null
+  }
+}
+
+// A process's start time (/proc/<pid>/stat field 22), or null when it can't be read: what tells it from a later
+// process given the same pid.
+function processStart(pid) {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+    return Number(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[19])
+  } catch {
+    return null
+  }
+}
+
 export async function createClaudeChild({ file, identity = null, node = process.execPath, model: asked, system, tools, cwd, env = {}, on, box = null }) {
   const model = claudeModel(asked)
   if (!model) throw Object.assign(new Error(`ghost does not run ${asked} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5`), { code: "model_refused" })
@@ -249,6 +301,7 @@ export async function createClaudeChild({ file, identity = null, node = process.
     if (!inUse.size) process.off("exit", removeAll)
   }
   let child
+  let run
   // Anything that fails before the program runs takes this child's folder and listener with it.
   try {
     await new Promise((resolve, reject) => {
@@ -261,18 +314,21 @@ export async function createClaudeChild({ file, identity = null, node = process.
     write("mcp.json", JSON.stringify({ mcpServers: { [SERVER]: { type: "stdio", command: there.node, args: [there.bridge, thereAt("s")], alwaysLoad: true } } }))
     write("system.md", systemText(system, tools))
     const args = claudeArgs({ model, mcpFile: thereAt("mcp.json"), systemFile: thereAt("system.md") })
-    const run = box ? box.command({ file, args, env: { ...env, ...CHILD_ENV }, dir }) : { command: file, args, env: { ...env, ...CHILD_ENV }, cwd: cwd ?? undefined }
-    child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ["pipe", "pipe", "pipe"] })
+    run = box ? box.command({ file, args, env: { ...env, ...CHILD_ENV }, dir }) : { command: file, args, env: { ...env, ...CHILD_ENV }, cwd: cwd ?? undefined }
+    // A box in a process group of its own: bubblewrap, and its box while that is still being set up (it has not left
+    // for a session of its own yet), can then be ended together.
+    child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: run.infoFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"], detached: Boolean(box) })
   } catch (error) {
     cleanup()
     throw error
   }
   let stderr = ""
-  const ended = (code, signal, message = "") => {
+  // `leftover`: the place is freed without the program seen to end (its output still open): it may still be running.
+  const ended = (code, signal, message = "", leftover = false) => {
     if (closed) return
     closed = true
     cleanup()
-    on({ type: "exit", code, signal, stderr: (message || stderr).trim() })
+    on({ type: "exit", code, signal, stderr: (message || stderr).trim(), ...(leftover ? { leftover: true } : {}) })
   }
   child.stdin.on("error", () => {})
   lines(child.stdout, (line) => {
@@ -283,6 +339,46 @@ export async function createClaudeChild({ file, identity = null, node = process.
   child.stderr.on("data", (chunk) => (stderr = (stderr + chunk).slice(-STDERR_MAX)))
   child.on("error", (error) => ended(127, null, error.message))
   child.on("close", (code, signal) => ended(code, signal))
+  // A box: its own first process, by the pid bubblewrap gave and its start time then. Killing it ends everything in
+  // the box. Killing bubblewrap alone could leave it running if it lands while the box is being set up (it then
+  // holds the program's output open, so "close" never came, and the relay kept the program's place: 22 Dec 2026).
+  let inner = null
+  const innerReady = run?.infoFd === 3 && child.stdio[3]
+    ? new Promise((resolve) => {
+        let said = ""
+        child.stdio[3].setEncoding("utf8")
+        child.stdio[3].on("data", (chunk) => {
+          said += chunk
+          const pid = Number(/"child-pid"\s*:\s*(\d+)/.exec(said)?.[1])
+          if (pid > 1 && !inner) {
+            inner = { pid, start: processStart(pid) }
+            resolve(inner)
+          }
+        })
+        child.stdio[3].on("error", () => resolve(null))
+        child.stdio[3].on("end", () => resolve(inner))
+      })
+    : null
+  // bubblewrap gone and its output still open after a moment: what held it is ended, the streams are let go, and the
+  // place is freed all the same.
+  child.on("exit", (code, signal) => {
+    if (!box) return
+    // bubblewrap is gone: the box's first process (if bubblewrap named it), and after a moment, if the output is still
+    // open, the streams are let go and the place freed, said as a leftover.
+    killInner()
+    setTimeout(() => {
+      if (closed) return
+      killInner()
+      child.stdout.destroy()
+      child.stderr.destroy()
+      ended(code, signal, "", true)
+    }, 2000).unref()
+  })
+  // bubblewrap's own group (spawned detached: it leads it): only while bubblewrap is ours and unreaped, and still the
+  // process it was (its start time, read just before), never ghost's own group, never pid 0 or 1.
+  const ends = boxEnds({ leader: { pid: child.pid, start: processStart(child.pid) }, inner: () => inner, reaped: () => child.exitCode !== null || child.signalCode !== null })
+  const killGroup = () => ends.group()
+  const killInner = () => ends.inner()
 
   return {
     pid: child.pid,
@@ -304,7 +400,17 @@ export async function createClaudeChild({ file, identity = null, node = process.
       child.stdin.end()
       // A Claude box (packages/box claude.js) keeps nothing to put away, and bubblewrap does not pass SIGTERM on to
       // what runs in it: it is ended at once. The program itself gets a moment to end on its own.
-      if (box) return void child.kill("SIGKILL")
+      if (box) {
+        // The box's own first process: everything in the box goes with it, and bubblewrap then ends by itself. Before
+        // bubblewrap has said which it is, wait for that a moment; bubblewrap itself is killed after, as before.
+        const killAll = () => {
+          killInner()
+          killGroup()
+        }
+        if (inner || !innerReady) return void killAll()
+        Promise.race([innerReady, new Promise((resolve) => setTimeout(resolve, 2000).unref())]).then(killAll)
+        return
+      }
       child.kill("SIGTERM")
       setTimeout(() => child.kill("SIGKILL"), 5000).unref()
     },

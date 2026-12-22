@@ -215,7 +215,10 @@ function claudeBoxRun({ bwrap, conf, program, way, binds, env, args, ghost, node
   const own = [["--ro-bind", node, `${BOX.node}/node`], ["--ro-bind", path.join(ghost, "packages/box/src/inside.mjs"), IN_BOX.inside], ["--ro-bind", path.join(ghost, "packages/claude/src/bridge.mjs"), IN_BOX.bridge]]
   return {
     command: bwrap,
-    args: [...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), PATH: `${BOX.node}:/usr/local/bin:/usr/bin:/bin`, HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
+    // bubblewrap says on descriptor 3 the pid of the box's own first process (its "child-pid"), so a stop can end the
+    // whole box, not only bubblewrap (packages/claude child.js).
+    infoFd: 3,
+    args: ["--info-fd", "3", ...boxArgs({ conf, network: way, binds: [...own, ...program.binds, ...binds], env: { ...ownSwitches(env), PATH: `${BOX.node}:/usr/local/bin:/usr/bin:/bin`, HOME: BOX.home, CLAUDE_CONFIG_DIR: IN_BOX.signIn, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ...env.box } }), "--chdir", IN_BOX.work, "--", `${BOX.node}/node`, IN_BOX.inside, BOX.way, String(PORT), "here", program.command, ...args],
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
   }
 }
@@ -597,6 +600,7 @@ export async function startClaudeRelay({ file, claude, conf, ghost, bwrap = "bwr
               // Its place is free when it has ended, not before. What it said on stderr is for ghost's log only,
               // and only that it ended: a cut piece of it could hold part of a token.
               running.delete(socket)
+              if (event.leftover) note("a Claude box was let go 2 s after bubblewrap ended, without Claude Code seen to end: it may still be running")
               if (event.code) note(`Claude Code in a Claude box ended with ${event.code ?? event.signal}`)
               send({ ev: "exit", code: Number.isInteger(event.code) ? event.code : null, signal: word(event.signal, 20) ?? null, stderr: "" })
               return end()
