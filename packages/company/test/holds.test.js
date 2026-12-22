@@ -1,7 +1,7 @@
 // Hold Board's data: which gate holds each open card, each gate's gauge from the store, and what frees it.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { gateOf, holdBoard, plainWords, readHolds } from "../src/index.js"
+import { gateOf, holdBoard, machineKind, plainWords, readHolds } from "../src/index.js"
 
 const NOW = Date.parse("2026-12-21T21:15:00Z")
 const ALLOWANCE = "Waiting: GitHub's allowance is nearly gone (1,649 of 5,750 left), and it is kept for the runs already going; it returns at 21:51 UTC, and the next tick plans this"
@@ -62,7 +62,7 @@ test("the board: each gate's cards, gauge and what frees it; the one holding mos
   assert.equal(github.frees.at, Date.parse("2026-12-21T21:51:00Z"))
   assert.equal(github.why, "Waiting: GitHub's allowance is nearly gone")
   const slots = gate(board, "slots")
-  assert.deepEqual([slots.state, slots.cards, slots.gauge.words], ["hold", 156, "6 of 6 in use"])
+  assert.deepEqual([slots.state, slots.cards, slots.gauge.words], ["hold", 156, "6 of 6 started"])
   const runners = gate(board, "runners")
   assert.equal(runners.cards, 4, "3 queued on the pools and 1 on the merge line's commits")
   assert.equal(runners.gauge.words, "agents 4 running of 4")
@@ -175,4 +175,54 @@ test("the reads: the open cards, the statistics and the line, for the folder's c
   assert.deepEqual(asked, ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/stats?companies=acme&days=7&bucket=day", "/v1/line?companies=acme"])
   assert.equal(gate(board, "line").cards, 16, "the flow's middle stands in for the line")
   assert.equal(gate(board, "line").frees.words, "when the branch is green", "cards that say the branch is red, with no line read")
+})
+
+test("each pool's kind of machine in words", () => {
+  assert.deepEqual(
+    ["acme-agents", "acme-agents-spark", "acme-agents-amd64", "acme-agents-shell", "acme-agents-shell-large", "acme-agents-shell-small", "acme-agents-shell-spark"].map((pool) => machineKind(pool, "acme")),
+    ["lane", "snap lane", "amd64 lane", "shell", "large shell", "small shell", "snap shell"],
+  )
+})
+
+// 23:12 on 21 December: every slot started, 7 jobs running, 17 waiting for a machine.
+const FULL = {
+  fleet: { state: "ok", by_company: [{ company: "acme", slots: { in_use: 24, capacity: 24 }, runners: [{ label: "acme-agents", running: 20, queued: 4, max: 2 }],
+    pools: { state: "ok", pools: [
+      { pool: "acme-agents", running: 4, waiting: 14, max: 4, at_most: true },
+      { pool: "acme-agents-shell", running: 3, waiting: 0, max: 6, at_most: false },
+      { pool: "acme-agents-shell-large", running: 0, waiting: 2, max: 2, at_most: false },
+      { pool: "acme-agents-shell-spark", running: 0, waiting: 1, max: 1, at_most: false },
+    ] } }] },
+}
+
+test("started is not running: every slot started, the jobs running and those waiting for a machine, by kind; that is the cause", () => {
+  const board = holdBoard({ command: { held_counts: [] }, stats: FULL, line: null, company: "acme", now: NOW })
+  const slots = gate(board, "slots")
+  assert.equal(slots.gauge.words, "24 of 24 started")
+  assert.equal(slots.why, "24 started · 7 jobs running · at least 17 wait for a machine")
+  const machines = gate(board, "runners")
+  assert.deepEqual([machines.label, machines.state, machines.cards], ["Lab machines", "hold", 17])
+  assert.equal(machines.why, "at least 17 jobs wait for a machine: lane at least 14, large shell 2, snap shell 1")
+  assert.deepEqual(machines.pools.map((pool) => [pool.label, pool.running, pool.queued, pool.atMost]), [["lane", 4, 14, true], ["shell", 3, 0, false], ["large shell", 0, 2, false], ["snap shell", 0, 1, false]])
+  assert.deepEqual(board.cause, { key: "runners", words: "Lab machines are full: at least 17 jobs wait for one (lane at least 14, large shell 2, snap shell 1)", at: null })
+})
+
+test("a pool not read makes the totals '?'; a pool at its most with none waiting still says 'at least'", () => {
+  const pools = (list) => ({ fleet: { state: "ok", by_company: [{ ...FULL.fleet.by_company[0], pools: { state: "ok", pools: list } }] } })
+  const partial = holdBoard({ command: { held_counts: [] }, stats: pools([{ pool: "acme-agents", running: null, waiting: null, max: null, at_most: null }, { pool: "acme-agents-shell-large", running: 0, waiting: 2, max: 2, at_most: false }]), line: null, company: "acme", now: NOW })
+  assert.equal(gate(partial, "slots").why, "24 started · ? jobs running · ? wait for a machine")
+  assert.equal(gate(partial, "runners").why, "at least 2 jobs wait for a machine: large shell 2", "what it knows, as a floor")
+  const full = holdBoard({ command: { held_counts: [] }, stats: pools([{ pool: "acme-agents", running: 4, waiting: 0, max: 4, at_most: true }, { pool: "acme-agents-shell-large", running: 0, waiting: 2, max: 2, at_most: false }]), line: null, company: "acme", now: NOW })
+  assert.equal(gate(full, "slots").why, "24 started · 4 jobs running · at least 2 wait for a machine")
+  assert.equal(gate(full, "runners").why, "at least 2 jobs wait for a machine: large shell 2, lane at least 0")
+  const saturated = holdBoard({ command: { held_counts: [] }, stats: pools([{ pool: "acme-agents", running: 4, waiting: 0, max: 4, at_most: true }]), line: null, company: "acme", now: NOW })
+  assert.deepEqual([gate(saturated, "runners").state, gate(saturated, "runners").why], ["unknown", "lane at its most: jobs may wait at GitHub"], "a floor of zero is not GO")
+})
+
+test("pools the store doesn't read: running and waiting are '?', never zero, and no machine cause", () => {
+  const stats = { fleet: { state: "ok", by_company: [{ ...FULL.fleet.by_company[0], pools: { state: "unavailable", reason: "not set", pools: [] } }] } }
+  const board = holdBoard({ command: { held_counts: [] }, stats, line: null, company: "acme", now: NOW })
+  assert.equal(gate(board, "slots").why, "24 started · ? jobs running · ? wait for a machine")
+  assert.equal(gate(board, "runners").label, "Runners", "the tick's runs, as before")
+  assert.equal(board.cause, null)
 })

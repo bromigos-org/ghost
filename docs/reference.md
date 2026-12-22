@@ -260,7 +260,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   more than its listed size says "size not known"), the cards' own
   words for why, and what frees it ("back 20:51", "when a ghost finishes"). The top line names the cause when the
   board can tell it ("GitHub's hourly limit is holding starts: 12 slots free, 113 queued, back 23:20": free slots
-  with a queue that doesn't start), then the gate holding most. ↑↓ picks a gate and
+  with a queue that doesn't start; "Lab machines are full: at least 17 jobs wait for one (lane at least 14, large
+  shell 2, snap shell 1)": every slot started, its jobs waiting for a machine), then the gate holding most. Started is
+  not running: the slots gate says "24 started · 7 jobs running · at least 17 wait for a machine", and the Lab
+  machines gate lists each pool (lane, shells, snap) with its jobs running and waiting, from the lab's runner pools
+  the store reads (`fleet` `pools`; counted by jobs, and "at least" while a pool is at its most). A store that
+  doesn't read the pools says "?" there and shows the tick's runs per runner set instead. ↑↓ picks a gate and
   lists every reason under it. It reads the open cards, the statistics' fleet row and the merge line once a minute
   (`GET /v1/command`, `/v1/stats`, `/v1/line`).
 - **Is the fleet moving.** `/throughput`, or "Throughput" in the command list: work started, merged and live by day

@@ -38,6 +38,20 @@ const FREE_GHOST = /^Queued\b|ghost is free/i
 const number = (text) => Number(String(text).replace(/,/g, ""))
 const whole = (value) => (Number.isInteger(value) && value >= 0 ? value : null)
 
+// A runner pool's kind of machine in words, from its name: "acme-agents" a lane, "acme-agents-shell-large" a large
+// shell, "-spark" on snap, "-amd64" an amd64 one.
+export function machineKind(pool, company = null) {
+  let rest = String(pool ?? "")
+  if (company && rest.startsWith(`${company}-`)) rest = rest.slice(company.length + 1)
+  rest = rest.replace(/^agents(-|$)/, "")
+  const snap = /(^|-)spark$/.test(rest)
+  rest = rest.replace(/-?spark$/, "")
+  const amd = /(^|-)amd64$/.test(rest)
+  rest = rest.replace(/-?amd64$/, "")
+  const kind = rest === "" ? "lane" : rest === "shell" ? "shell" : rest.startsWith("shell-") ? `${rest.slice(6).replace(/-/g, " ")} shell` : rest.replace(/-/g, " ")
+  return [snap ? "snap" : null, amd ? "amd64" : null, kind].filter(Boolean).join(" ")
+}
+
 // Which gate holds one row of the Command Center's held counts; null for work moving now (a ghost on it, a job running).
 export function gateOf(row) {
   const words = row?.waits_for ?? ""
@@ -131,13 +145,25 @@ export function holdBoard({ command, stats, line, company, now }) {
   const slots = at("slots")
   const used = whole(mine?.slots?.in_use)
   const capacity = whole(mine?.slots?.capacity)
-  if (used !== null && capacity) slots.gauge = { used, of: capacity, unit: "slots", words: `${used} of ${capacity} in use` }
+  if (used !== null && capacity) slots.gauge = { used, of: capacity, unit: "slots", words: `${used} of ${capacity} started` }
   else if (!mine?.slots) slots.state = "unknown"
   if (slots.cards) slots.frees = { at: null, words: "when a ghost finishes" }
 
   // Runners: each pool's runs started and waiting, of its size where the lab's files say it.
+  // The lab's machines now (the store's `pools`, jobs not runs) when it reads them; else the tick's runs per runner set.
   const runners = at("runners")
-  const pools = (mine?.runners ?? []).map((pool) => ({
+  const lab = mine?.pools?.state === "ok" && Array.isArray(mine.pools.pools) ? mine.pools.pools : null
+  const machines = lab
+    ? lab.map((pool) => ({
+        label: machineKind(pool.pool, company),
+        running: whole(pool.running),
+        queued: whole(pool.waiting),
+        max: whole(pool.max),
+        atMost: pool.at_most === true,
+        jobs: true,
+      }))
+    : null
+  const pools = machines ?? (mine?.runners ?? []).map((pool) => ({
     label: typeof pool.label === "string" && pool.label ? pool.label : "a runner pool",
     running: whole(pool.running) ?? 0,
     queued: whole(pool.queued) ?? 0,
@@ -149,15 +175,44 @@ export function holdBoard({ command, stats, line, company, now }) {
   // Runs no runner has started yet on the merge line's queue commits count as waiting too.
   const lineRuns = (line?.state === "ok" ? line.repos ?? [] : []).reduce((n, repo) => n + (whole(repo?.counts?.runs_waiting) ?? 0), 0)
   // No row for this company, or a row without its pools: not read, never a clear gate.
-  if (!Array.isArray(mine?.runners)) runners.state = "unknown"
+  if (!machines && !Array.isArray(mine?.runners)) runners.state = "unknown"
   runners.pools = pools
-  runners.cards = pools.reduce((n, pool) => n + pool.queued, 0) + lineRuns
-  const busiest = pools.filter((pool) => pool.max).sort((a, b) => b.running / b.max - a.running / a.max)[0]
-  // The gauge is the busiest pool's runs of its size (a size the lab's files give, which can be older than the runs).
-  if (busiest) runners.gauge = { used: busiest.running, of: busiest.max, unit: "runs", words: `${busiest.label} ${busiest.running} running of ${busiest.max}` }
-  if (runners.cards) {
-    runners.why = `${runners.cards} run${runners.cards === 1 ? "" : "s"} waiting for a runner`
-    runners.frees = { at: null, words: "when a run ends" }
+  if (machines) {
+    // Jobs waiting for a machine, by kind; a pool at its most is handed no more, so its count is a floor ("at least").
+    runners.label = "Lab machines"
+    runners.hint = "The lab's machines that run the jobs (lanes and shells), counted by jobs: running, and waiting for a machine"
+    // A pool at its most is listed even with none handed over waiting: more may wait at GitHub ("at least 0").
+    const waits = machines.filter((pool) => pool.queued > 0 || pool.atMost).sort((a, b) => (b.queued ?? 0) - (a.queued ?? 0))
+    runners.jobs = true
+    // Totals only when every pool was read: a pool not read makes them "?", never a sum of the rest; the gate then
+    // counts what it knows as a floor ("at least").
+    const unread = machines.some((pool) => pool.queued === null)
+    runners.cards = machines.reduce((n, pool) => n + (pool.queued ?? 0), 0)
+    runners.floor = unread || machines.some((pool) => pool.atMost)
+    runners.running = machines.some((pool) => pool.running === null) ? null : machines.reduce((n, pool) => n + pool.running, 0)
+    runners.waiting = unread ? null : runners.cards
+    runners.kinds = waits.map((pool) => `${pool.label} ${pool.atMost ? "at least " : ""}${pool.queued ?? "?"}`)
+    if (machines.some((pool) => pool.running === null || pool.queued === null) && !runners.cards) runners.state = "unknown"
+    // None waiting that the lab knows of, but a pool at its most: GitHub hands it no more, so jobs may still wait
+    // there. Not GO: not known.
+    const full = machines.filter((pool) => pool.atMost)
+    if (!runners.cards && full.length) {
+      runners.state = "unknown"
+      runners.why = `${full.map((pool) => pool.label).join(", ")} at ${full.length === 1 ? "its" : "their"} most: jobs may wait at GitHub`
+    }
+    if (runners.cards) {
+      runners.why = `${runners.floor ? "at least " : ""}${runners.cards} job${runners.cards === 1 ? "" : "s"} wait for a machine: ${runners.kinds.join(", ")}`
+      runners.frees = { at: null, words: "when a machine is free" }
+    }
+  } else {
+    runners.cards = pools.reduce((n, pool) => n + pool.queued, 0) + lineRuns
+    const busiest = pools.filter((pool) => pool.max).sort((a, b) => b.running / b.max - a.running / a.max)[0]
+    // The gauge is the busiest pool's runs of its size (a size the lab's files give, which can be older than the runs).
+    if (busiest) runners.gauge = { used: busiest.running, of: busiest.max, unit: "runs", words: `${busiest.label} ${busiest.running} running of ${busiest.max}` }
+    if (runners.cards) {
+      runners.why = `${runners.cards} run${runners.cards === 1 ? "" : "s"} waiting for a runner`
+      runners.frees = { at: null, words: "when a run ends" }
+    }
   }
 
   // Merge line: what is under test and what waits behind it; a red default branch holds the whole line.
@@ -201,6 +256,17 @@ export function holdBoard({ command, stats, line, company, now }) {
   // Free slots with a queue that doesn't start: the starts wait for GitHub's allowance, not for a ghost. That is the
   // board's cause, named first.
   let cause = null
+  // Started is not running: with every slot started, how many jobs run and how many wait for a lab machine (from the
+  // lab's pools; "?" when the store doesn't read them). Machines waiting is then the cause.
+  if (slots.gauge && slots.gauge.used >= slots.gauge.of) {
+    const running = machines && runners.running !== null ? runners.running : "?"
+    const waiting = machines && runners.waiting !== null ? `${runners.floor ? "at least " : ""}${runners.waiting}` : "?"
+    slots.why = `${slots.gauge.used} started · ${running} jobs running · ${waiting} wait for a machine`
+    if (machines && runners.waiting) {
+      slots.frees = runners.frees
+      cause = { key: "runners", words: `Lab machines are full: ${waiting} jobs wait for one (${runners.kinds.join(", ")})`, at: null }
+    }
+  }
   if (slots.gauge && slots.gauge.used < slots.gauge.of && slots.cards && github.cards) {
     const free = slots.gauge.of - slots.gauge.used
     slots.why = `${free} slots free: starts wait for GitHub's allowance`
