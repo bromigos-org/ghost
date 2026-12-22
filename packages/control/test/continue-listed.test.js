@@ -112,7 +112,8 @@ test("an engine that starts the stream itself gets no second session.started fro
     assert.deepEqual(tracked, [opened.session], "the control hands the new session to the engine's track")
     const starts = async () => (await call("events.read", { session: opened.session })).events.map((event) => [event.type, event.actor])
     // The engine's own start, and none from the control (actor "ghost"): the control writes one only when
-    // the stream is still missing after track.
+    // the stream is still missing after track. A control that wrote its start whatever track did would leave
+    // [engine, ghost] here and fail this.
     assert.deepEqual(await starts(), [["session.started", "engine"]])
     assert.ok((await call("sessions.list")).sessions.some((row) => row.session === opened.session && row.continues?.ref === source.mirror.ref))
     // Continued again: track runs again, the stream already exists, and there is still exactly one start.
