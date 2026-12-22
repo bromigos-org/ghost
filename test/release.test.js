@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
+import { bumpPatch, decide, failureLine, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -172,5 +172,29 @@ describe("main's own runs", () => {
     ]
     assert.match(headVerdict(sha, runs, [])[0], /CI: failure/)
     assert.match(headVerdict(sha, [{ ...runs[0], conclusion: "skipped" }], [])[0], /CI: skipped/, "CI itself must pass, not skip")
+  })
+})
+
+describe("a failure", () => {
+  it("is one line with none of the failed command's output", () => {
+    const error = Object.assign(new Error("Command failed: git log\nprivate words"), { path: "git", status: 128, stdout: "private words", stderr: "more private words" })
+    const said = failureLine("notes", error)
+    assert.equal(said, "release: notes stopped: git failed (exit 128)")
+    assert.doesNotMatch(said, /private/)
+    assert.match(failureLine("due", { code: "ENOBUFS", spawnargs: ["gh", "api"] }), /output was too long/)
+  })
+
+  it("from the command line says only that line", () => {
+    const dir = tempDir("rel-fail-")
+    execFileSync("git", ["-C", dir, "init", "-q", "-b", "main"])
+    fs.mkdirSync(path.join(dir, "scripts"))
+    for (const f of ["release.mjs", "privacy-scan.mjs"]) fs.copyFileSync(path.join(import.meta.dirname, "..", "scripts", f), path.join(dir, "scripts", f))
+    let stderr = ""
+    try {
+      execFileSync(process.execPath, [path.join(dir, "scripts", "release.mjs"), "notes", "--to", "no-such-ref-private-words"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+    } catch (error) {
+      stderr = error.stderr
+    }
+    assert.match(stderr, /^release: notes stopped: git failed \(exit \d+\)\n$/)
   })
 })

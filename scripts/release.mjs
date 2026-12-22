@@ -156,8 +156,20 @@ export function sayTime(now) {
 
 // ------------------------------------------------------------------ the command line
 
-const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8" }).trim()
-const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim()
+// Big enough for a long history or a full API page; what a command printed never reaches the log (failureLine).
+const BUFFER = 64 * 1024 * 1024
+const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8", maxBuffer: BUFFER, stdio: ["ignore", "pipe", "pipe"] }).trim()
+const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: BUFFER, stdio: ["ignore", "pipe", "pipe"] }).trim()
+
+/** One line for a failure, with no output of the command that failed: its stdout and stderr can hold commit
+ *  subjects or pull request text the privacy scan never saw, and this log is public. */
+export function failureLine(cmd, error) {
+  // the program's name alone: from execFileSync's "Command failed: <program> <arguments>", never its arguments
+  const named = typeof error?.path === "string" ? error.path : Array.isArray(error?.spawnargs) ? String(error.spawnargs[0]) : (/^Command failed: (\S+)/.exec(String(error?.message ?? "")) || [])[1]
+  const what = named && /^[\w./-]+$/.test(named) ? path.basename(named) : "a step"
+  const why = error?.code === "ENOBUFS" ? "its output was too long" : error?.status != null ? `exit ${error.status}` : error?.name || "an error"
+  return `release: ${cmd} stopped: ${what} failed (${why})`
+}
 const ghJson = (p) => JSON.parse(gh("api", "-H", "Accept: application/vnd.github+json", p) || "null")
 
 function newestTag(ref = "origin/main") {
@@ -284,4 +296,12 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main(process.argv.slice(2))
+  } catch (error) {
+    // our own errors (releaseExists, setVersion) are our words; a command's failure is summed up without its output
+    console.error(error?.spawnargs || error?.path || error?.stdout !== undefined ? failureLine(process.argv[2], error) : `release: ${process.argv[2]} stopped: ${String(error?.message ?? error).split("\n")[0].slice(0, 300)}`)
+    process.exit(1)
+  }
+}
