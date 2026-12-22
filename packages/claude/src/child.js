@@ -388,14 +388,18 @@ export async function createClaudeChild({ file, identity = null, node = process.
     setTimeout(() => {
       if (!closed) killInner()
     }, 500).unref()
-    setTimeout(() => {
+    // Never while ghost itself holds the output back (its reader can't take more: holds.held): what is unread is
+    // the program's, and waits; the 2 s count from when it is read again.
+    const release = () => {
       if (closed) return
+      if (holds.held) return void setTimeout(release, 2000).unref()
       killInner()
       child.stdout.destroy()
       child.stderr.destroy()
       child.stdio[3]?.destroy()
       ended(code, signal, "", true)
-    }, 2000).unref()
+    }
+    setTimeout(release, 2000).unref()
   })
   // bubblewrap's own group (spawned detached: it leads it): only while bubblewrap is ours and unreaped, and still the
   // process it was (its start time, read just before), never ghost's own group, never pid 0 or 1.

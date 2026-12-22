@@ -620,9 +620,10 @@ test("a stop ends a box whole, also what in it no longer follows bubblewrap, so 
 
 test("a box is ended only by signals that can't reach anything else: never pid 0 or 1, ghost or its group, a reused pid", () => {
   const sent = []
-  const starts = { 500: 7, 600: 9 }
+  // every pid has a start time that matches: only the pid rules can refuse the forbidden ones
+  const starts = new Proxy({ 500: 7, 600: 9 }, { get: (known, pid) => known[pid] ?? 7 })
   const ends = (leader, inner, more = {}) =>
-    boxEnds({ leader, inner: () => inner, start: (pid) => starts[pid] ?? null, kill: (target, sig) => (sent.push([target, sig]), true), self: 100, group: () => 90, ...more })
+    boxEnds({ leader, inner: () => inner, start: (pid) => starts[pid], kill: (target, sig) => (sent.push([target, sig]), true), self: 100, group: () => 90, ...more })
   for (const pid of [0, 1, -5, 100, 90, 1.5, null, undefined]) {
     assert.equal(ends({ pid, start: 7 }, { pid, start: 7 }).group(), false, `group of ${pid}`)
     assert.equal(ends({ pid, start: 7 }, { pid, start: 7 }).inner(), false, `inner ${pid}`)
@@ -632,6 +633,7 @@ test("a box is ended only by signals that can't reach anything else: never pid 0
   assert.equal(ends({ pid: 500, start: 7 }, null, { reaped: () => true }).group(), false, "bubblewrap reaped: its group isn't ours to name")
   assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: 8 }).inner(), false, "the inner pid is another process now")
   assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: null }).inner(), false, "no start time known: not signalled")
+  assert.equal(boxEnds({ leader: { pid: 500, start: 7 }, inner: () => ({ pid: 600, start: 9 }), start: () => null, kill: () => true, self: 100, group: () => 90 }).inner(), false, "a start time that can't be read now: not signalled")
   assert.equal(ends({ pid: 500, start: 7 }, null).inner(), false, "bubblewrap named none")
   assert.deepEqual(sent, [])
   assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: 9 }).group(), true)
