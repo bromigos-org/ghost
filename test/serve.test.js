@@ -8,6 +8,10 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import { hostArgs, listeningUrl, maskLine, NO_STANDALONE, warmFolder } from "../bin/serve.mjs"
 import { tempDir } from "./temp.js"
+import { requireSealed } from "./sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const GHOST = path.join(ROOT, "bin", "ghost.mjs")

@@ -10,6 +10,10 @@ import { createMonitors, MAX_MINUTES, monitorStore } from "../lib/monitor.js"
 import { effectOf, permissionRules } from "../lib/permissions.js"
 import { backgroundShell, createTranslator } from "../lib/translate.js"
 import { policyOf, systemPrompt, validateJobOverrides } from "../../../packages/jobs/src/index.js"
+import { requireSealed } from "../../../test/sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

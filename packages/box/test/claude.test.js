@@ -11,6 +11,10 @@ import { programIdentity } from "../../claude/src/child.js"
 import { CLAUDE_HOSTS, claudeClient, claudeProgram, messageOut, programChain, scrub, signInBinds, startClaudeRelay, streamScrubber } from "../src/claude.js"
 import { BOX, whyNot, writeConf } from "../src/index.js"
 import { hostAllowed, hostList } from "../src/outside.js"
+import { requireSealed } from "../../../test/sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const temp = (t) => {
@@ -297,9 +301,17 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
   })
   child.answer(call.id, [{ type: "text", text: "again" }])
   await first.waitFor((event) => event.type === "exit")
-  // The first box is gone: one more may start, then the minute's limit holds.
+  // The first box's session is gone: one more may start once its program has ended (the relay ended the session and
+  // the session's socket closed before the program it stopped had ended: the place is kept until then, by design),
+  // then the minute's limit holds.
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
-  assert.match(await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })]), /"started".*no call is waiting with that id/s)
+  let second = ""
+  for (let i = 0; i < 300; i++) {
+    second = await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })])
+    if (!/running already/.test(second)) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  assert.match(second, /"started".*no call is waiting with that id/s)
   // A program keeps its place until it has ended: wait for that (on a busy computer it can take a while), then the
   // minute's limit holds.
   let third = ""
