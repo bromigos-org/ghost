@@ -59,18 +59,20 @@ function summarizeInput(tool, input = {}) {
   return JSON.stringify(input)
 }
 
-// What tells one call from another for the loop guard: the whole input but its words about itself (a description, a
-// title), keys in order. A read of lines 100-200 and one of 300-400 of the same file are two calls, though their summary
-// is the same path; the same shell command with another description is the same call. Kept as an HMAC under a key of
+// What tells one call from another for the loop guard: the whole input, keys in order; for a shell, without its words
+// about itself (description, title). A read of lines 100-200 and one of 300-400 of the same file are two calls, though
+// their summary is the same path; the same shell command with another description is the same call; three tickets with
+// different titles are three calls. Kept as an HMAC under a key of
 // this process's own, so the record can't be used to check a guess at what the input held (a masked secret).
 const SAYS_ITSELF = new Set(["description", "title"])
 const KEYED = crypto.randomBytes(32)
-export function inputKey(input = {}) {
+export function inputKey(input = {}, tool = null) {
+  const words = SHELL_TOOLS.has(tool)
   const sorted = (value, top) =>
     Array.isArray(value)
       ? value.map((entry) => sorted(entry, false))
       : value && typeof value === "object"
-        ? Object.fromEntries(Object.keys(value).filter((key) => !(top && SAYS_ITSELF.has(key))).sort().map((key) => [key, sorted(value[key], false)]))
+        ? Object.fromEntries(Object.keys(value).filter((key) => !(top && words && SAYS_ITSELF.has(key))).sort().map((key) => [key, sorted(value[key], false)]))
         : value
   let text
   try {
@@ -211,7 +213,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       // A destructive call (packages/jobs tools.js: an edit, a shell command that is not a plain search) is
       // marked in the record, so every one is logged where the session's reader sees it.
       const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
-      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), key: inputKey(data.input), ...(destructive ? { destructive: true } : {}) }, "agent")
+      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), key: inputKey(data.input, tool), ...(destructive ? { destructive: true } : {}) }, "agent")
     },
     // A shell command OpenCode keeps running: one the model started in the background, or one that moved there.
     "session.shell.started": async (data) => {
