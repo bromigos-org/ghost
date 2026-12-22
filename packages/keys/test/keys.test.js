@@ -302,3 +302,55 @@ test("a key written with JSON escapes is blanked too, in its string alone", asyn
   await blankRequest(event, [KEY, "9007199254740993"])
   assert.equal(await event.request.text(), `{"a":"${BLANK}","n":9007199254740993,"d":"${BLANK}","d":1}`, "a number is no string: left as it is")
 })
+
+test("the shell-output scan opens only files changed since the session began and grown since the last call", async () => {
+  const { blankShellFiles } = await import("../src/index.js")
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "keys-cheap-"))
+  const folder = path.join(data, "opencode", "shell", "abc")
+  fs.mkdirSync(folder, { recursive: true })
+  const opened = []
+  const real = fs.openSync
+  fs.openSync = (file, ...rest) => (String(file).includes("keys-cheap-") && opened.push(path.basename(String(file))), real(file, ...rest))
+  try {
+    const old = path.join(folder, "sh_old.out")
+    fs.writeFileSync(old, "nothing\n")
+    fs.utimesSync(old, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000))
+    const now = path.join(folder, "sh_now.out")
+    fs.writeFileSync(now, `x ${KEY}\n`)
+    const seen = new Map()
+    const since = Date.now() - 600_000
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now])
+    assert.deepEqual(opened, ["sh_now.out"], "the old one only looked at, never opened")
+    opened.length = 0
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [])
+    assert.deepEqual(opened, [], "nothing new since the last call: nothing opened")
+    fs.appendFileSync(now, `y ${KEY}\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "grown: opened, and the new key blanked")
+    assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
+    // Written over at the same size, at another time: read again from the start.
+    const size = fs.statSync(now).size
+    fs.writeFileSync(now, `z ${KEY}\n`.padEnd(size, "."))
+    fs.utimesSync(now, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "rewritten in place: read again")
+    // Cut short and written again, shorter than what was read: read from the start too.
+    fs.writeFileSync(now, `${KEY}\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "cut and written again: read again")
+    assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
+    // Cut to nothing, looked at, then written again longer than before: read from the start.
+    fs.writeFileSync(now, "")
+    blankShellFiles({ dataHome: data, given: [KEY], since, seen })
+    fs.writeFileSync(now, `${KEY} and more than before, ${"x".repeat(80)}\n`)
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "emptied, then regrown: read again")
+    // Grown while it was being read (its last size is past where the read stopped): read on from there next time.
+    seen.set(now, { offset: 10, size: fs.statSync(now).size, mtimeMs: fs.statSync(now).mtimeMs })
+    fs.appendFileSync(now, `late ${KEY}\n`)
+    fs.utimesSync(now, new Date(seen.get(now).mtimeMs), new Date(seen.get(now).mtimeMs))
+    const sized = fs.statSync(now).size
+    seen.set(now, { offset: 10, size: sized, mtimeMs: fs.statSync(now).mtimeMs })
+    assert.deepEqual(blankShellFiles({ dataHome: data, given: [KEY], since, seen }), [now], "not all of it read last time: read on")
+    assert.ok(!fs.readFileSync(now, "utf8").includes(KEY))
+  } finally {
+    fs.openSync = real
+    fs.rmSync(data, { recursive: true, force: true })
+  }
+})
