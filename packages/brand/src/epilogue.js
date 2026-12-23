@@ -10,9 +10,9 @@
 // leaves the terminal as it is, since taking away lines it did not see printed would take away yours.
 
 // OpenCode 2.4.5 (its Ki/Nl): the wordmark's 4 rows, a blank line, "  Session   <title>", "  Continue  opencode -s
-// <id>", a blank line; each printed line may wrap at the terminal's width.
+// <id>", a blank line; each printed line may wrap at the terminal's width. A title is cut at 50 characters.
 export const EPILOGUES = {
-  "2.4.5": { logoRows: 4, label: 10 },
+  "2.4.5": { logoRows: 4, label: 10, cut: 50 },
 }
 
 // Columns a line takes: wide characters (CJK, most emoji) two, marks that combine and invisible format characters
@@ -61,9 +61,11 @@ const UNSURE = { test: (text) => !SURE.test(text) }
 // a terminal too narrow for the wordmark, or a title with control characters in it.
 export function epilogueRows({ version, session, title, columns }) {
   const known = EPILOGUES[version]
-  if (!known || typeof session !== "string" || !SESSION.test(session) || !(columns >= LOGO_COLUMNS) || CONTROL.test(title ?? "") || UNSURE.test(title ?? "")) return null
+  // The title as OpenCode prints it: past `cut` characters, the first cut - 1 and "…" (2.4.5's cb(title, 50)).
+  const shown = String(title ?? "").length > known?.cut ? `${String(title).slice(0, known.cut - 1)}\u2026` : (title ?? "")
+  if (!known || typeof session !== "string" || !SESSION.test(session) || !(columns >= LOGO_COLUMNS) || CONTROL.test(shown) || UNSURE.test(shown)) return null
   const line = (label, value) => `  ${label.padEnd(known.label, " ")}${value}`
-  return known.logoRows + 1 + rowsOf(line("Session", title ?? ""), columns) + rowsOf(line("Continue", `opencode -s ${session}`), columns) + 1
+  return known.logoRows + 1 + rowsOf(line("Session", shown), columns) + rowsOf(line("Continue", `opencode -s ${session}`), columns) + 1
 }
 
 // The terminal codes that take those rows away: up that many rows, to the line's start, and clear to the end.

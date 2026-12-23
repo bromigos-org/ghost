@@ -8,7 +8,7 @@ import path from "node:path"
 import { Writable } from "node:stream"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { afterExit, epilogueOf, holdEpilogue, plainTitle, readNote } from "../src/epilogue.js"
+import { afterExit, epilogueOf, epilogueRows, holdEpilogue, plainTitle, readNote } from "../src/epilogue.js"
 import { tempDir } from "../../../test/temp.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -127,4 +127,12 @@ test("in a process of its own, OpenCode's write to its stdout prints nothing and
   assert.equal(run.stdout, "before\n")
   const back = afterExit({ note: readNote(fs.readFileSync(note, "utf8"), "n"), code: run.status, columns: 80 })
   assert.deepEqual(back, { erase: "", title: "Exit banner — ghost only", session: SESSION })
+})
+
+test("the eraser counts the title as OpenCode prints it: one over 50 characters is cut with '…', which it can't be sure of", () => {
+  // OpenCode 2.4.5 shows cb(title, 50): 49 characters and "…". Counting the whole title would take away rows it
+  // never printed (a 150-character title is two rows at 120 columns; OpenCode printed one).
+  const long = "x".repeat(150)
+  assert.equal(epilogueRows({ version: "2.4.5", session: SESSION, title: long, columns: 120 }), null)
+  assert.equal(epilogueRows({ version: "2.4.5", session: SESSION, title: "x".repeat(50), columns: 120 }), 8)
 })
