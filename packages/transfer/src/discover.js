@@ -145,11 +145,15 @@ function codexFiles(root, tally, depth = 0, found = []) {
 }
 
 // Copilot CLI: one folder per session, named by its id, holding the session's events.jsonl. No link is
-// followed: not a session-state folder that is itself a link, a session folder that is one, or an events.jsonl
+// followed: not a .copilot (or COPILOT_HOME) folder that is a link, a session-state folder that is itself a link, a session folder that is one, or an events.jsonl
 // that is one (counted as `linked`). A file that is missing is simply not there yet; one that cannot be
 // looked at (permissions, an I/O error) is counted as `unreadable`, never taken for missing.
 function copilotFiles(root, tally) {
   const found = []
+  if (lstatOf(path.dirname(root), tally)?.isSymbolicLink()) {
+    tally.skipped.linked = (tally.skipped.linked ?? 0) + 1
+    return found
+  }
   const top = lstatOf(root, tally)
   if (!top) return found
   if (top.isSymbolicLink()) {
@@ -179,14 +183,25 @@ function copilotFiles(root, tally) {
 
 // Only the main chat files, one directory below tmp. The short filename ID
 // can collide, and a migrated .jsonl can coexist with its .json predecessor.
+// Links are not followed: a .gemini folder, its tmp folder, a project, its chats folder or a chat file that
+// is one is counted as `linked`. Nothing else in a project folder is opened (not its .project_root).
 function geminiFiles(root, tally, probe) {
   const found = new Map()
-  if (!lstatOf(root, tally)?.isDirectory()) return []
+  const linked = () => (tally.skipped.linked = (tally.skipped.linked ?? 0) + 1)
+  if (lstatOf(path.dirname(root), tally)?.isSymbolicLink()) return (linked(), [])
+  const top = lstatOf(root, tally)
+  if (!top?.isDirectory()) return (top?.isSymbolicLink() && linked(), [])
   for (const project of entries(root)) {
+    if (project.isSymbolicLink()) linked()
     if (!project.isDirectory()) continue
     const chats = path.join(root, project.name, "chats")
-    if (!lstatOf(chats, tally)?.isDirectory()) continue
+    const folder = lstatOf(chats, tally)
+    if (!folder?.isDirectory()) {
+      if (folder?.isSymbolicLink()) linked()
+      continue
+    }
     for (const entry of entries(chats)) {
+      if (entry.isSymbolicLink() && GEMINI_FILE.test(entry.name)) linked()
       if (!entry.isFile() || !GEMINI_FILE.test(entry.name)) continue
       const file = path.join(chats, entry.name)
       const stat = lstatOf(file, tally)
