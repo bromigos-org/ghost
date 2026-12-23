@@ -104,17 +104,16 @@ export function readNote(text, nonce = null) {
 // A title as ghost prints it: nothing in it that moves the cursor or changes the terminal.
 export const plainTitle = (title) => String(title ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
 
-// OpenCode's epilogue, recognised from what it writes (OpenCode 2.4.5's Ki and Nl; the fixture
-// test/fixtures/opencode-2.4.5-epilogue.json is rebuilt from that code): colour codes only, nothing that moves the
-// cursor (which every frame of its renderer has); its wordmark's rows, drawn in block glyphs; a blank line; and then
-// "  Session   <title>" with "  Continue  opencode -s <id>", or "  Run opencode to use <version>" after an update,
-// or both; each followed by a blank line. Returns { session, title } (session null for an update alone), or null
-// for anything else, which is left to reach the terminal.
+// OpenCode's epilogue, recognised from what it writes (OpenCode 2.4.5, recorded from its binary in
+// test/fixtures/opencode-2.4.5-epilogue.json by contract/epilogue.mjs): colour codes only, nothing that moves the
+// cursor (which every frame of its renderer has); its wordmark's rows, drawn in block glyphs; a blank line;
+// "  Session   <title>"; "  Continue  opencode -s <id>"; a blank line. Returns { session, title }, or null for
+// anything else, which is left to reach the terminal. (Its "Run opencode to use <version>" lines come only after an
+// update, which ghost turns off: OPENCODE_DISABLE_AUTOUPDATE, `update: "disable"`.)
 const COLOUR = /\x1b\[[0-9;]*m/g
 const DRAWN = /^[ █▀▄]*[█▀▄][ █▀▄]*$/
 const SESSION_LINE = /^ {2}Session {3}(.*)$/
 const CONTINUE_LINE = /^ {2}Continue {2}opencode -s (ses_[A-Za-z0-9]{20,40})$/
-const UPDATE_LINE = /^ {2}Run opencode to use \S+$/
 export function epilogueOf(chunk) {
   if (typeof chunk !== "string" || chunk.length > 20000 || !chunk.endsWith("\n") || !chunk.includes("opencode")) return null
   const text = chunk.replace(COLOUR, "")
@@ -123,19 +122,10 @@ export function epilogueOf(chunk) {
   let at = 0
   while (at < lines.length && DRAWN.test(lines[at])) at++
   if (at < 3 || at > 6 || lines[at++] !== "") return null
-  let found = null
-  if (UPDATE_LINE.test(lines[at] ?? "") && lines[at + 1] === "") {
-    found = { session: null, title: "" }
-    at += 2
-  }
   const title = SESSION_LINE.exec(lines[at] ?? "")
   const session = CONTINUE_LINE.exec(lines[at + 1] ?? "")
-  if (title && session && lines[at + 2] === "") {
-    found = { session: session[1], title: title[1] }
-    at += 3
-  }
-  // What is left is the newline OpenCode adds after the epilogue: nothing more.
-  return found && at === lines.length - 1 && lines[at] === "" ? found : null
+  // What is left is the blank line and the newline OpenCode adds after the epilogue: nothing more.
+  return title && session && lines[at + 2] === "" && at + 3 === lines.length - 1 && lines[at + 3] === "" ? { session: session[1], title: title[1] } : null
 }
 
 // Holds OpenCode's epilogue back from `stream` (process.stdout): every other write goes through as it was. `onHeld`

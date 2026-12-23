@@ -1,6 +1,8 @@
 // Holding OpenCode's own exit lines back (packages/brand/src/epilogue.js epilogueOf, holdEpilogue), so that after a
 // session only ghost's banner and `ghost -s <session>` / `ghost -c` are on the terminal. The epilogues below are
-// OpenCode 2.4.5's own bytes: test/fixtures/opencode-2.4.5-epilogue.json says how they were rebuilt from its binary.
+// OpenCode 2.4.5's own bytes, recorded from its unmodified binary by `node contract/epilogue.mjs --record` (the
+// fixture's "source" says which package, its integrity, when and how); `node contract/epilogue.mjs` checks the real
+// binary still writes exactly them, and that the hold takes them away there too.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -13,7 +15,9 @@ import { tempDir } from "../../../test/temp.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "opencode-2.4.5-epilogue.json"), "utf8"))
-const SESSION = FIXTURE.session
+const SESSION = FIXTURE.short.session
+// The long title as OpenCode printed it: 49 characters and "…" (the recording holds exactly this).
+const LONG_SHOWN = `${FIXTURE.long.title.slice(0, 49)}…`
 
 // A real Writable, gathering what reaches it.
 function sink() {
@@ -25,12 +29,9 @@ function sink() {
 test("OpenCode 2.4.5's epilogue is recognised, with the session and the title it named, whatever the title holds", () => {
   assert.deepEqual(epilogueOf(FIXTURE.short.written), { session: SESSION, title: "Coordinator handoff" })
   // A title over 50 characters, cut by OpenCode with "…", and one with an em dash: the row counter refused both.
-  assert.equal(FIXTURE.long.title.endsWith("…"), true)
-  assert.deepEqual(epilogueOf(FIXTURE.long.written), { session: SESSION, title: FIXTURE.long.title })
-  assert.deepEqual(epilogueOf(FIXTURE.dash.written), { session: SESSION, title: "Exit banner — ghost only" })
-  // After an update: "Run opencode to use <version>", alone or before the session.
-  assert.deepEqual(epilogueOf(FIXTURE.update.written), { session: null, title: "" })
-  assert.deepEqual(epilogueOf(FIXTURE.both.written), { session: SESSION, title: "Coordinator handoff" })
+  assert.equal(FIXTURE.long.title.length > 50 && FIXTURE.long.written.includes(LONG_SHOWN), true)
+  assert.deepEqual(epilogueOf(FIXTURE.long.written), { session: FIXTURE.long.session, title: LONG_SHOWN })
+  assert.deepEqual(epilogueOf(FIXTURE.dash.written), { session: FIXTURE.dash.session, title: "Exit banner — ghost only" })
 })
 
 test("anything else written to the terminal is not an epilogue", () => {
@@ -60,7 +61,7 @@ test("the hold takes only the epilogue away; every other write reaches the strea
   assert.equal(stream.write(FIXTURE.long.written, () => (called = true)), true)
   await new Promise((resolve) => stream.write("after\n", "utf8", resolve))
   assert.deepEqual(seen, [frame, "after\n"])
-  assert.deepEqual(held, [{ session: SESSION, title: FIXTURE.long.title }])
+  assert.deepEqual(held, [{ session: FIXTURE.long.session, title: LONG_SHOWN }])
   assert.equal(called, true, "its callback is called as for a write that went through")
 })
 
@@ -101,7 +102,7 @@ test("a note that can't be written still keeps OpenCode's lines off the terminal
 
 test("a held note becomes ghost's own lines: nothing to erase, for titles the row counter refused", () => {
   const note = (title, code = 0) => afterExit({ note: readNote(JSON.stringify({ version: "2.4.5", session: SESSION, title, nonce: "n", held: true }), "n"), code, columns: 80 })
-  assert.deepEqual(note(FIXTURE.long.title), { erase: "", title: FIXTURE.long.title, session: SESSION })
+  assert.deepEqual(note(LONG_SHOWN), { erase: "", title: LONG_SHOWN, session: SESSION })
   assert.deepEqual(note("Exit banner — ghost only"), { erase: "", title: "Exit banner — ghost only", session: SESSION })
   assert.deepEqual(note("ship it ✔ 👍🏽"), { erase: "", title: "ship it ✔ 👍🏽", session: SESSION })
   assert.equal(note("evil\x1b[2J\u009btitle").title, "evil[2Jtitle", "nothing that moves the cursor is printed")
@@ -126,7 +127,7 @@ test("in a process of its own, OpenCode's write to its stdout prints nothing and
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout, "before\n")
   const back = afterExit({ note: readNote(fs.readFileSync(note, "utf8"), "n"), code: run.status, columns: 80 })
-  assert.deepEqual(back, { erase: "", title: "Exit banner — ghost only", session: SESSION })
+  assert.deepEqual(back, { erase: "", title: "Exit banner — ghost only", session: FIXTURE.dash.session })
 })
 
 test("the eraser counts the title as OpenCode prints it: one over 50 characters is cut with '…', which it can't be sure of", () => {
