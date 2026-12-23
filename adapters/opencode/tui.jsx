@@ -23,6 +23,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
 import { startScreen as startLayout } from "../../packages/brand/src/start.js"
+import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
 function whoOf(session) {
@@ -2029,33 +2030,43 @@ function startScreen(context, feedFor) {
 
 // The session on screen, for ghost to say how to go on with it once OpenCode has quit (bin/ghost.mjs, packages/brand
 // epilogue.js): { version, session, title } while a session is open, nothing on the home screen. Written only when it
-// changes, and only when ghost asked for it (GHOST_EXIT_NOTE).
+// changes, and only when ghost asked for it (GHOST_EXIT_NOTE). OpenCode's own epilogue is held back as it quits, and
+// the session it named is the last note, marked `held`, so ghost knows nothing of OpenCode's reached the terminal.
 function exitNote(context) {
   const file = process.env.GHOST_EXIT_NOTE
   if (!file) return () => {}
+  const nonce = process.env.GHOST_EXIT_NONCE ?? null
   let last = null
+  let held = false
+  const put = (text) => {
+    if (text === last) return
+    last = text
+    try {
+      // A new file of this process's own each time (never one already there, nor a link), then put in place.
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+      fs.writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+      fs.renameSync(temp, file)
+    } catch {
+      last = null
+      try {
+        fs.rmSync(file, { force: true })
+      } catch {}
+    }
+  }
+  // OpenCode writes its epilogue after the plugins' screens are gone, so the hold stays for the rest of the process.
+  holdEpilogue(process.stdout, (found) => {
+    held = true
+    put(JSON.stringify({ version: context.app.version, session: found.session, title: found.title, nonce, held: true }))
+  })
   return createRoot((dispose) => {
     createEffect(() => {
       const route = context.ui.router.current()
       const session = route.type === "session" ? context.data.session.get(route.sessionID) : null
       // The home screen is a note too ({ session: null }), written over the last one, so a session left earlier is
       // never taken for the one on screen; if it can't be written, the old note is removed instead.
-      const nonce = process.env.GHOST_EXIT_NONCE ?? null
       const text = JSON.stringify(session ? { version: context.app.version, session: session.id, title: session.title ?? "", nonce } : { version: context.app.version, session: null, nonce })
-      if (text === last) return
-      last = text
-      try {
-        // A new file of this process's own each time (never one already there, nor a link), then put in place.
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-        const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
-        fs.writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
-        fs.renameSync(temp, file)
-      } catch {
-        last = null
-        try {
-          fs.rmSync(file, { force: true })
-        } catch {}
-      }
+      if (!held) put(text)
     })
     return dispose
   })
