@@ -80,7 +80,9 @@ function HomeLine(props) {
 }
 
 // prompt.footer.status: "◆ VECTOR · ChatGPT plan", and the dollars once a key billed by the token has cost
-// some. The prompt itself already names the job and the model.
+// some. The prompt itself already names the job and the model. Always one row, cut where the status row ends: from
+// 60 to about 75 columns it no longer fits beside OpenCode's own parts, and a second row would sit where the home
+// footer is drawn (seen at 60x16: the footer's words mixed with "ChatGPT plan").
 function PromptLine(props) {
   const dims = useTerminalDimensions()
   const c = () => colours(props.context)
@@ -93,7 +95,7 @@ function PromptLine(props) {
   const cost = createMemo(() => costWords(props.sessionID ? props.context.data.session.cost(props.sessionID) : 0))
   return (
     <Show when={dims().width >= 60}>
-      <text fg={c().ink3}>
+      <text fg={c().ink3} wrapMode="none">
         <Mark context={props.context} mark={who().mark} />
         <span style={{ fg: c().ink2 }}>{` ${getJob(who().job)?.character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
