@@ -1892,6 +1892,9 @@ function StartScreen(props) {
   const lead = whoOf(null)
   const layout = createMemo(() => startLayout({ columns: dims().width, rows: dims().height, version: VERSION, company: props.company(), lead: { glyph: lead.mark.glyph, tone: lead.mark.tone, name: lead.name } }))
   const art = () => (layout().art ? ART[layout().art].unicode : { lines: [], map: [] })
+  // How many rows it takes, for the home footer to make room for (HomeFooter); none once it is gone.
+  createEffect(() => setStartRows(art().lines.length + layout().rows.length))
+  onCleanup(() => setStartRows(0))
   return (
     <box flexDirection="column" alignItems="center" flexShrink={0}>
       <For each={art().lines}>
@@ -1915,15 +1918,28 @@ function StartScreen(props) {
   )
 }
 
+// When the home footer is drawn. OpenCode 2.4.5 draws its own only from 44 columns and 14 rows ("height>=14 &&
+// width>=44" in its home footer). Its home screen's column keeps the start screen and the prompt whole and squeezes
+// only the room around them, so on a terminal too short for all of it the footer is drawn over the rows above it:
+// the prompt's bottom border (seen at 20x16) or its status line. ghost's start screen is taller than OpenCode's
+// 4-row wordmark (6 to 8 rows), so the footer also waits until there is room for the start screen and the 9 rows
+// under it: OpenCode's gap row and the prompt's top padding, the prompt's 5 rows, its status line, and the footer.
+const FOOTER_MIN = { columns: 44, rows: 14 }
+const UNDER_START = 9
+const [startRows, setStartRows] = createSignal(0)
+
 // The home screen's footer, ghost's: its mark and who answers on the left, ghost's version on the right (in place
 // of OpenCode's own line and version).
 function HomeFooter(props) {
   const c = () => colours(props.context)
+  const dims = useTerminalDimensions()
   return (
-    <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
-      <HomeLine context={props.context} />
-      <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
-    </box>
+    <Show when={dims().width >= FOOTER_MIN.columns && dims().height >= FOOTER_MIN.rows && (!startRows() || dims().height >= startRows() + UNDER_START)}>
+      <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
+        <HomeLine context={props.context} />
+        <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
+      </box>
+    </Show>
   )
 }
 
