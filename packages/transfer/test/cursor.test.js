@@ -7,6 +7,8 @@
 // { type: "tool_use", name, input } parts; a { type: "metadata" } overview as the first line and
 // { type: "turn_ended", status } lines; never a system line, an error line or a tool result. Every fixture
 // line is checked against that record below, so the stand-in is never more generous than Cursor.
+// The record itself is checked against a transcript Cursor's own code wrote (cursor-sdk-recorded.jsonl, made
+// by cursor-sdk-record.mjs from the tarball), which ghost's reader also reads.
 // The <user_query> wrapper is not the SDK's: the editor's transcripts carry it, as cursor-history 0.19.1
 // (MIT, npm) found and unwraps in dist/core/store-stack/merge.js:18-21; the SDK passes a prompt through
 // as it is, so a wrapped one is written wrapped.
@@ -220,6 +222,36 @@ test("the Cursor fixture holds to Cursor's own transcript writer, and the check 
     { type: "metadata", metadata: { overview: "late" } },
   ]
   for (const record of refused) assert.notDeepEqual(lineProblems(record, 3), [], JSON.stringify(record))
+})
+
+// A transcript Cursor's own code wrote: cursor-sdk-record.mjs runs the TranscriptStore functions of
+// @cursor/sdk 1.7.0 (sha256-checked tarball) on the chat in its CHAT, and cursor-sdk-recorded.jsonl is what
+// they wrote. Neither the record above nor the reader made it, so a wrong record or a wrong reader fails here.
+test("a transcript written by Cursor's own transcript writer holds to the record, and ghost reads the chat from it", () => {
+  const recorded = fs.readFileSync(new URL("./cursor-sdk-recorded.jsonl", import.meta.url), "utf8")
+  assert.ok(recorded.endsWith("\n"))
+  const lines = recorded.trim().split("\n").map((line) => JSON.parse(line))
+  lines.forEach((record, index) => assert.deepEqual(lineProblems(record, index), [], JSON.stringify(record)))
+  // What the writer leaves out, it left out: the system message, the context-only first message, the tool
+  // result, the summary, and Cursor's own <rules> and <think> blocks.
+  assert.deepEqual(lines.map((record) => record.type ?? record.role), ["metadata", "user", "assistant", "assistant", "user", "turn_ended"])
+  assert.ok(!recorded.includes("<rules>") && !recorded.includes("<think>") && !recorded.includes("1 failing") && !recorded.includes("Earlier in this chat"))
+
+  const home = tmp()
+  const file = path.join(home, ".cursor", "projects", "work-api", "agent-transcripts", ID, `${ID}.jsonl`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, recorded)
+  assert.equal(detectTool(file), "cursor")
+  const listed = createDiscovery({ env: {}, home }).list()
+  assert.deepEqual(listed.sessions.map((row) => row.ref), [`cursor:${ID}`])
+  const read = readSession(file)
+  assert.equal(read.source.id, ID)
+  assert.deepEqual(read.turns.map((turn) => [turn.role, turn.text, turn.tools.map((entry) => entry.name)]), [
+    ["user", "Fix the flaky login test\n[Image]", []],
+    ["assistant", "Looking at the test.\n\nThe test sleeps instead of waiting.", ["run_terminal_cmd"]],
+    ["assistant", "The login waited 100ms; it now waits for the page.", ["read_file"]],
+    ["user", "Thanks", []],
+  ])
 })
 
 test("the Cursor reader takes only what Cursor's own transcript writer holds as a message", () => {

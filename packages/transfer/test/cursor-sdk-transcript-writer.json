@@ -7,6 +7,7 @@
     "file": "dist/esm/858.js, the bundled TranscriptStore: functions bj (one message to one line), wj (a message's text, thinking and tool calls), yj (the turn_ended line), the writeJsonl branch of writeFromStateFull (the metadata line), zL and VL (the file's place); dist/esm/index.js module ../utils/dist/workspace-paths.js (the project folder's name)",
     "tarball_sha256": "b40a25c18372e3e4564797aa428b177285df61779ce28ee4938ce34aa6817bb6",
     "fetched": "2026-12-23, npm pack @cursor/sdk@1.7.0 from registry.npmjs.org",
+    "recorded": "cursor-sdk-recorded.jsonl is a transcript this writer itself wrote: cursor-sdk-record.mjs runs its functions, cut unchanged from the sha256-checked tarball, on a chat it names; cursor.test.js checks that recording against this record and reads it with ghost's reader. Rerun: npm pack @cursor/sdk@1.7.0, then node packages/transfer/test/cursor-sdk-record.mjs cursor-sdk-1.7.0.tgz --check",
     "what": "What Cursor's own agent writes to an agent transcript (.jsonl), one JSON object a line. For each kind of line: its keys, each mapped to true when always written and false when written only sometimes, and the values a key can take. Cursor never writes a line for a system message or a summary, and a message with no text, thinking or tool call gets no line."
   },
   "paths": {
