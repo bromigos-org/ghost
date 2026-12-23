@@ -295,6 +295,8 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
   const first = session(socket)
   const child = await first.start()
   await assert.rejects(session(socket).start(), /1 Claude Code (connections|programs running) already/)
+  // The relay calls makeChild for each Claude box it makes, and only then: a refused start makes none.
+  assert.equal(ended.length, 1, "the refused start made no Claude box")
   // A call, answered twice, and an answer to a call never made: the second and the third are refused.
   child.say([{ type: "text", text: `FAKE:${JSON.stringify([{ call: [{ name: "shell", input: { command: "ls" } }] }, { text: "SAW $1" }])}` }])
   const call = await first.waitFor((event) => event.type === "call")
@@ -313,14 +315,13 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
   await first.waitFor((event) => event.type === "exit")
   // The first box's session is gone: one more may start once its program has ended (the relay ended the session and
   // the session's socket closed before the program it stopped had ended: the place is kept until then, by design).
-  assert.equal(ended.length, 1, "one Claude box made")
   await ended[0]
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
   const second = await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })])
   assert.match(second, /"started".*no call is waiting with that id/s)
   // A program keeps its place until it has ended: once the second has, the minute's limit holds (the clock has not
   // moved, so both starts are in the minute).
-  assert.equal(ended.length, 2, "a second Claude box made")
+  assert.equal(ended.length, 2, "the relay made a box for the second start, and only one")
   await ended[1]
   assert.match(await raw([start]), /2 Claude Code programs in a minute already/)
   assert.equal(ended.length, 2, "no third Claude box made")
