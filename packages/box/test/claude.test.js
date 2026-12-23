@@ -278,11 +278,12 @@ test("the check that Claude Code keeps a message to text runs in the Claude box 
   assert.deepEqual([(await textOnly(silent, "2.1.350", { box: box(silent) })).ok], [false])
 })
 
-test("the relay: a few Claude boxes at a time and a minute, and answers only to calls Claude Code made, once each", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
+test("the relay: a few Claude boxes at a time and a minute, and answers only to calls Claude Code made, once each", { skip: !canBox && "no bubblewrap box here", timeout: 120_000 }, async (t) => {
   const pc = computer(t, fakeProgram())
   const notes = []
   // No wall clock (ghost#192): the minute is a clock of the test's own that does not move, and a place is known to be
-  // free when the real Claude box's own end has reached the relay (the relay frees it there), not after polling.
+  // free when the real Claude box's own end has reached the relay (the relay frees it there), not after polling. The
+  // timeout only turns a box that never ends into a failure, not a hang.
   const clock = 1_000_000
   const ended = []
   const makeChild = (options) => {
