@@ -1,0 +1,130 @@
+// Holding OpenCode's own exit lines back (packages/brand/src/epilogue.js epilogueOf, holdEpilogue), so that after a
+// session only ghost's banner and `ghost -s <session>` / `ghost -c` are on the terminal. The epilogues below are
+// OpenCode 2.4.5's own bytes: test/fixtures/opencode-2.4.5-epilogue.json says how they were rebuilt from its binary.
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { Writable } from "node:stream"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { afterExit, epilogueOf, holdEpilogue, plainTitle, readNote } from "../src/epilogue.js"
+import { tempDir } from "../../../test/temp.js"
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const FIXTURE = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "opencode-2.4.5-epilogue.json"), "utf8"))
+const SESSION = FIXTURE.session
+
+// A real Writable, gathering what reaches it.
+function sink() {
+  const seen = []
+  const stream = new Writable({ write(chunk, _encoding, done) { seen.push(String(chunk)); done() } })
+  return { stream, seen }
+}
+
+test("OpenCode 2.4.5's epilogue is recognised, with the session and the title it named, whatever the title holds", () => {
+  assert.deepEqual(epilogueOf(FIXTURE.short.written), { session: SESSION, title: "Coordinator handoff" })
+  // A title over 50 characters, cut by OpenCode with "…", and one with an em dash: the row counter refused both.
+  assert.equal(FIXTURE.long.title.endsWith("…"), true)
+  assert.deepEqual(epilogueOf(FIXTURE.long.written), { session: SESSION, title: FIXTURE.long.title })
+  assert.deepEqual(epilogueOf(FIXTURE.dash.written), { session: SESSION, title: "Exit banner — ghost only" })
+  // After an update: "Run opencode to use <version>", alone or before the session.
+  assert.deepEqual(epilogueOf(FIXTURE.update.written), { session: null, title: "" })
+  assert.deepEqual(epilogueOf(FIXTURE.both.written), { session: SESSION, title: "Coordinator handoff" })
+})
+
+test("anything else written to the terminal is not an epilogue", () => {
+  const plain = FIXTURE.short.written.replace(/\x1b\[[0-9;]*m/g, "")
+  // A frame of the renderer moves the cursor, even one that shows the same words (a message quoting them).
+  assert.equal(epilogueOf(`\x1b[1;1H${FIXTURE.short.written}`), null)
+  assert.equal(epilogueOf(FIXTURE.short.written.replace("\n\n  ", "\n\x1b[2K\n  ")), null)
+  // The words without the wordmark, or with more after them.
+  assert.equal(epilogueOf(plain.split("\n").slice(5).join("\n")), null)
+  assert.equal(epilogueOf(`  Continue  opencode -s ${SESSION}\n`), null)
+  assert.equal(epilogueOf(`${FIXTURE.short.written}more of yours\n`), null)
+  // A session id not of OpenCode's shape, a Buffer, or no newline at the end.
+  assert.equal(epilogueOf(FIXTURE.short.written.replace(SESSION, "ses_x; rm -rf ~")), null)
+  assert.equal(epilogueOf(Buffer.from(FIXTURE.short.written)), null)
+  assert.equal(epilogueOf(FIXTURE.short.written.trimEnd()), null)
+  assert.equal(epilogueOf("hello\n"), null)
+})
+
+test("the hold takes only the epilogue away; every other write reaches the stream as it was", async () => {
+  const { stream, seen } = sink()
+  const held = []
+  assert.equal(holdEpilogue(stream, (found) => held.push(found)), true)
+  assert.equal(holdEpilogue(stream, () => held.push("again")), false, "one hold per stream")
+  const frame = "\x1b[1;1Hthe screen\x1b[0m"
+  await new Promise((resolve) => stream.write(frame, resolve))
+  let called = false
+  assert.equal(stream.write(FIXTURE.long.written, () => (called = true)), true)
+  await new Promise((resolve) => stream.write("after\n", "utf8", resolve))
+  assert.deepEqual(seen, [frame, "after\n"])
+  assert.deepEqual(held, [{ session: SESSION, title: FIXTURE.long.title }])
+  assert.equal(called, true, "its callback is called as for a write that went through")
+})
+
+test("a renderer that puts its own write on the stream and its first one back as it quits leaves the hold in place", async () => {
+  // OpenCode 2.4.5's renderer does this (two writes put on process.stdout while the plugin's hold was there, seen
+  // through a probe plugin in the real binary): a plain wrapper was gone when the epilogue came.
+  const { stream, seen } = sink()
+  const own = stream.write
+  const held = []
+  holdEpilogue(stream, (found) => held.push(found.session))
+  const kept = stream.write
+  const frames = []
+  stream.write = function (chunk, ...rest) {
+    frames.push(String(chunk))
+    return true
+  }
+  stream.write("\x1b[2;1Ha frame\n")
+  stream.write = own
+  stream.write(FIXTURE.short.written)
+  await new Promise((resolve) => stream.write("bye\n", resolve))
+  assert.deepEqual(frames, ["\x1b[2;1Ha frame\n"])
+  assert.deepEqual(seen, ["bye\n"])
+  assert.deepEqual(held, [SESSION])
+  // One who kept the hold itself and puts it back gets the stream's first write, never a loop.
+  stream.write = kept
+  await new Promise((resolve) => stream.write("again\n", resolve))
+  assert.deepEqual(seen, ["bye\n", "again\n"])
+})
+
+test("a note that can't be written still keeps OpenCode's lines off the terminal", () => {
+  const { stream, seen } = sink()
+  holdEpilogue(stream, () => {
+    throw new Error("no room")
+  })
+  stream.write(FIXTURE.short.written)
+  assert.deepEqual(seen, [])
+})
+
+test("a held note becomes ghost's own lines: nothing to erase, for titles the row counter refused", () => {
+  const note = (title, code = 0) => afterExit({ note: readNote(JSON.stringify({ version: "2.4.5", session: SESSION, title, nonce: "n", held: true }), "n"), code, columns: 80 })
+  assert.deepEqual(note(FIXTURE.long.title), { erase: "", title: FIXTURE.long.title, session: SESSION })
+  assert.deepEqual(note("Exit banner — ghost only"), { erase: "", title: "Exit banner — ghost only", session: SESSION })
+  assert.deepEqual(note("ship it ✔ 👍🏽"), { erase: "", title: "ship it ✔ 👍🏽", session: SESSION })
+  assert.equal(note("evil\x1b[2J\u009btitle").title, "evil[2Jtitle", "nothing that moves the cursor is printed")
+  // Another OpenCode, any terminal width: what was held needs nothing taken away.
+  assert.deepEqual(afterExit({ note: { version: "2.6.7", session: SESSION, title: "T", held: true }, code: 0, columns: undefined }), { erase: "", title: "T", session: SESSION })
+  assert.equal(readNote(JSON.stringify({ version: "2.4.5", session: SESSION, title: "T", held: "yes" })).held, undefined)
+  assert.equal(plainTitle(undefined), "")
+})
+
+test("in a process of its own, OpenCode's write to its stdout prints nothing and leaves ghost the note", () => {
+  const dir = tempDir("ghost-hold-")
+  const note = path.join(dir, "exit.json")
+  const epilogue = path.join(here, "..", "src", "epilogue.js")
+  const script = `
+    import fs from "node:fs"
+    const { holdEpilogue } = await import(${JSON.stringify(new URL(`file://${epilogue}`).href)})
+    holdEpilogue(process.stdout, (found) => fs.writeFileSync(${JSON.stringify(note)}, JSON.stringify({ version: "2.4.5", ...found, nonce: "n", held: true })))
+    process.stdout.write("before\\n")
+    process.stdout.write(${JSON.stringify(FIXTURE.dash.written)} + "")
+  `
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout, "before\n")
+  const back = afterExit({ note: readNote(fs.readFileSync(note, "utf8"), "n"), code: run.status, columns: 80 })
+  assert.deepEqual(back, { erase: "", title: "Exit banner — ghost only", session: SESSION })
+})

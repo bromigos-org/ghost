@@ -1196,7 +1196,8 @@ async function runHost(all, { session = true } = {}) {
   process.off("SIGINT", keep)
   held?.close()
   // Back at the shell after a session: how to pick it up again, with ghost. The splash stays above it. OpenCode's own
-  // "Continue  opencode -s ..." lines, when ghost knows them, are taken away first.
+  // epilogue (its wordmark, "Continue  opencode -s ...") was held back by ghost's TUI plugin; when it wasn't, and
+  // ghost knows its lines, they are taken away first.
   let note = null
   if (exitNote) {
     try {
@@ -1210,7 +1211,7 @@ async function runHost(all, { session = true } = {}) {
     const paint = painter(terminal({ stream: process.stderr }))
     const back = process.stdout.isTTY ? afterExit({ note, code, columns: process.stdout.columns }) : null
     if (back) process.stdout.write(back.erase)
-    const lines = back ? [`  ${paint("muted", "Session ".padEnd(10))}${back.title}`, `  ${paint("muted", "Continue".padEnd(10))}${paint("accent", `ghost -s ${back.session}`)}`, ""] : []
+    const lines = back ? [...(back.title ? [`  ${paint("muted", "Session ".padEnd(10))}${back.title}`] : []), `  ${paint("muted", "Continue".padEnd(10))}${paint("accent", `ghost -s ${back.session}`)}`, ""] : []
     process.stderr.write(`${lines.join("\n")}${lines.length ? "\n" : ""}${banner({ term: terminal({ stream: process.stderr }), size: "tiny" })}  ${paint("accent", "ghost -c")} ${paint("muted", "continues your last session")}\n`)
   }
   return code
