@@ -65,32 +65,107 @@ test("the hold takes only the epilogue away; every other write reaches the strea
   assert.equal(called, true, "its callback is called as for a write that went through")
 })
 
-// Puts `puts` on stream.write as OpenCode 2.4.5's renderer does after a plugin's setup: FIXTURE.renderer.puts, seen in
-// the real binary by `node contract/epilogue.mjs` ("first" is the write the plugin found there, "other" another one).
-function replayPuts(stream, first, puts, other) {
-  for (const put of puts) stream.write = put === "first" ? first : other
+// OpenCode 2.4.5's TUI renderer is @opentui/core's CliRenderer (the same code is in the 2.4.5 binary). This stand-in
+// keeps exactly what it does with stdout.write, from the published @opentui/core@0.9.13 (MIT,
+// github.com/anomalyco/opentui packages/core; OpenCode 2.4.5 was published 2026-12-04, 0.9.13 is the last release
+// before it; read 2026-12-23), package/chunk-bun-5vmtyez6.js:
+//   20721  constructor: this.realStdoutWrite = stdout.write
+//   20895  constructor: this.stdout.write = externalOutputMode === "capture-stdout" ? this.interceptStdoutWrite : this.realStdoutWrite
+//   21238  set externalOutputMode: once destroyed, passthrough calls applyExternalOutputMode(mode) and nothing else
+//   21267  applyExternalOutputMode: this.stdout.write = mode === "capture-stdout" ? this.interceptStdoutWrite : this.realStdoutWrite
+//   23499  destroy: this._isDestroyed = true; then 23527 this.finalizeDestroy()
+//   23601  finalizeDestroy: this.cleanupBeforeDestroy(), which at 23590 sets this.externalOutputMode = "passthrough"
+//   23653  finalizeDestroy, after it: this.stdout.write = this.realStdoutWrite
+// OpenCode makes its renderer before a TUI plugin's setup (the probe in contract/epilogue.mjs finds the write it puts
+// back is the one the plugin found), so the hold goes on after the constructor, as here.
+class Renderer {
+  constructor(stdout, externalOutputMode = "passthrough") {
+    this.stdout = stdout
+    this.realStdoutWrite = stdout.write
+    this.intercepted = []
+    this.interceptStdoutWrite = (chunk) => (this.intercepted.push(String(chunk)), true)
+    this._isDestroyed = false
+    this.stdout.write = externalOutputMode === "capture-stdout" ? this.interceptStdoutWrite : this.realStdoutWrite
+  }
+  set externalOutputMode(mode) {
+    if (this._isDestroyed) {
+      if (mode === "passthrough") this.applyExternalOutputMode(mode)
+      return
+    }
+    this.applyExternalOutputMode(mode)
+  }
+  applyExternalOutputMode(mode) {
+    this.stdout.write = mode === "capture-stdout" ? this.interceptStdoutWrite : this.realStdoutWrite
+  }
+  destroy() {
+    this._isDestroyed = true
+    this.finalizeDestroy()
+  }
+  cleanupBeforeDestroy() {
+    this.externalOutputMode = "passthrough"
+  }
+  finalizeDestroy() {
+    this.cleanupBeforeDestroy()
+    this.stdout.write = this.realStdoutWrite
+  }
 }
 
-test("OpenCode 2.4.5's renderer putting the plugin's first write back, as recorded, leaves the hold in place", async () => {
-  assert.deepEqual(FIXTURE.renderer.puts, ["first", "first"], "the recording says what the real renderer put")
-  // A plain wrapper is what the real renderer's puts undo: its epilogue reaches the terminal.
+// What a renderer puts on stream.write from now on, watched through the property as contract/epilogue.mjs's probe
+// plugin watches OpenCode's: "first" for the write found there, "other" for any other.
+function watchPuts(stream) {
+  const first = stream.write
+  let current = first
+  const puts = []
+  Object.defineProperty(stream, "write", { configurable: true, enumerable: true, get: () => current, set: (fn) => (puts.push(fn === first ? "first" : "other"), (current = fn)) })
+  return puts
+}
+
+test("the stand-in renderer puts on stdout what OpenCode 2.4.5's real one was recorded putting as it quits", () => {
+  // FIXTURE.renderer.puts was recorded from the real binary by contract/epilogue.mjs's probe plugin; the stand-in,
+  // watched the same way, must put the same writes in the same order, or the tests below prove nothing.
+  const { stream } = sink()
+  const renderer = new Renderer(stream)
+  const puts = watchPuts(stream)
+  renderer.destroy()
+  assert.deepEqual(puts, FIXTURE.renderer.puts)
+})
+
+test("OpenCode 2.4.5's renderer putting back the write it found, as it quits, leaves the hold in place", async () => {
+  // A plain wrapper is undone by the renderer's destroy: the epilogue written after it reaches the terminal.
   const plain = sink()
+  const plainRenderer = new Renderer(plain.stream)
   const found = plain.stream.write
   const wrapped = []
   plain.stream.write = (chunk, ...rest) => (epilogueOf(chunk) ? (wrapped.push(chunk), true) : found.call(plain.stream, chunk, ...rest))
-  replayPuts(plain.stream, found, FIXTURE.renderer.puts)
+  plainRenderer.destroy()
   plain.stream.write(FIXTURE.short.written)
-  assert.deepEqual([wrapped.length, plain.seen.length], [0, 1], "a plain wrapper is gone after the recorded puts")
-  // The hold stays: the epilogue written after the same puts is held, and the writes around it go through.
+  assert.deepEqual([wrapped.length, plain.seen.length], [0, 1], "a plain wrapper is gone after the renderer's destroy")
+  // The hold stays: a frame before goes through, the epilogue after destroy is held, and a write after it goes through.
   const { stream, seen } = sink()
-  const first = stream.write
+  const renderer = new Renderer(stream)
   const held = []
   holdEpilogue(stream, (found) => held.push(found.session))
-  replayPuts(stream, first, FIXTURE.renderer.puts)
+  await new Promise((resolve) => stream.write("\x1b[1;1Ha frame", resolve))
+  renderer.destroy()
   stream.write(FIXTURE.short.written)
   await new Promise((resolve) => stream.write("bye\n", resolve))
-  assert.deepEqual(seen, ["bye\n"])
+  assert.deepEqual(seen, ["\x1b[1;1Ha frame", "bye\n"])
   assert.deepEqual(held, [SESSION])
+})
+
+test("a renderer made in capture-stdout mode: its intercept gets the frames, and after destroy the hold still holds", async () => {
+  // Not what OpenCode 2.4.5 runs (the probe saw only the first write put back), but the same renderer's other mode.
+  const { stream, seen } = sink()
+  const renderer = new Renderer(stream, "capture-stdout")
+  const held = []
+  holdEpilogue(stream, (found) => held.push(found.session))
+  stream.write("captured\n")
+  assert.deepEqual(renderer.intercepted, ["captured\n"])
+  renderer.destroy()
+  stream.write(FIXTURE.dash.written)
+  await new Promise((resolve) => stream.write("bye\n", resolve))
+  assert.deepEqual(seen, ["bye\n"])
+  assert.deepEqual(held, [FIXTURE.dash.session])
 })
 
 test("a write put on the stream that is not the first is what the hold passes everything else to", async () => {
