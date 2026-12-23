@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { programIdentity } from "../../claude/src/child.js"
+import { createClaudeChild, programIdentity } from "../../claude/src/child.js"
 import { CLAUDE_HOSTS, claudeClient, claudeProgram, messageOut, programChain, scrub, signInBinds, startClaudeRelay, streamScrubber } from "../src/claude.js"
 import { BOX, whyNot, writeConf } from "../src/index.js"
 import { hostAllowed, hostList } from "../src/outside.js"
@@ -281,7 +281,16 @@ test("the check that Claude Code keeps a message to text runs in the Claude box 
 test("the relay: a few Claude boxes at a time and a minute, and answers only to calls Claude Code made, once each", { skip: !canBox && "no bubblewrap box here" }, async (t) => {
   const pc = computer(t, fakeProgram())
   const notes = []
-  const socket = await relayFor(t, pc, { most: 1, perMinute: 2, note: (line) => notes.push(line) })
+  // No wall clock (ghost#192): the minute is a clock of the test's own that does not move, and a place is known to be
+  // free when the real Claude box's own end has reached the relay (the relay frees it there), not after polling.
+  const clock = 1_000_000
+  const ended = []
+  const makeChild = (options) => {
+    let said
+    ended.push(new Promise((resolve) => (said = resolve)))
+    return createClaudeChild({ ...options, on: (event) => (options.on(event), event.type === "exit" && said(event)) })
+  }
+  const socket = await relayFor(t, pc, { most: 1, perMinute: 2, now: () => clock, makeChild, note: (line) => notes.push(line) })
   const first = session(socket)
   const child = await first.start()
   await assert.rejects(session(socket).start(), /1 Claude Code (connections|programs running) already/)
@@ -302,25 +311,18 @@ test("the relay: a few Claude boxes at a time and a minute, and answers only to 
   child.answer(call.id, [{ type: "text", text: "again" }])
   await first.waitFor((event) => event.type === "exit")
   // The first box's session is gone: one more may start once its program has ended (the relay ended the session and
-  // the session's socket closed before the program it stopped had ended: the place is kept until then, by design),
-  // then the minute's limit holds.
+  // the session's socket closed before the program it stopped had ended: the place is kept until then, by design).
+  assert.equal(ended.length, 1, "one Claude box made")
+  await ended[0]
   const start = JSON.stringify({ op: "start", model: "haiku-4.5", system: "s", tools: [], account: 0 })
-  let second = ""
-  for (let i = 0; i < 300; i++) {
-    second = await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })])
-    if (!/running already/.test(second)) break
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
+  const second = await raw([start, JSON.stringify({ op: "answer", id: 99, content: [{ type: "text", text: "x" }] })])
   assert.match(second, /"started".*no call is waiting with that id/s)
-  // A program keeps its place until it has ended: wait for that (on a busy computer it can take a while), then the
-  // minute's limit holds.
-  let third = ""
-  for (let i = 0; i < 300; i++) {
-    third = await raw([start])
-    if (!/running already/.test(third)) break
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  assert.match(third, /2 Claude Code programs in a minute already/)
+  // A program keeps its place until it has ended: once the second has, the minute's limit holds (the clock has not
+  // moved, so both starts are in the minute).
+  assert.equal(ended.length, 2, "a second Claude box made")
+  await ended[1]
+  assert.match(await raw([start]), /2 Claude Code programs in a minute already/)
+  assert.equal(ended.length, 2, "no third Claude box made")
   assert.ok(first.events.some((event) => event.type === "exit"), "the box that answered twice was ended")
 })
 
