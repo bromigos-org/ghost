@@ -65,16 +65,43 @@ test("the hold takes only the epilogue away; every other write reaches the strea
   assert.equal(called, true, "its callback is called as for a write that went through")
 })
 
-test("a renderer that puts its own write on the stream and its first one back as it quits leaves the hold in place", async () => {
-  // OpenCode 2.4.5's renderer does this (two writes put on process.stdout while the plugin's hold was there, seen
-  // through a probe plugin in the real binary): a plain wrapper was gone when the epilogue came.
+// Puts `puts` on stream.write as OpenCode 2.4.5's renderer does after a plugin's setup: FIXTURE.renderer.puts, seen in
+// the real binary by `node contract/epilogue.mjs` ("first" is the write the plugin found there, "other" another one).
+function replayPuts(stream, first, puts, other) {
+  for (const put of puts) stream.write = put === "first" ? first : other
+}
+
+test("OpenCode 2.4.5's renderer putting the plugin's first write back, as recorded, leaves the hold in place", async () => {
+  assert.deepEqual(FIXTURE.renderer.puts, ["first", "first"], "the recording says what the real renderer put")
+  // A plain wrapper is what the real renderer's puts undo: its epilogue reaches the terminal.
+  const plain = sink()
+  const found = plain.stream.write
+  const wrapped = []
+  plain.stream.write = (chunk, ...rest) => (epilogueOf(chunk) ? (wrapped.push(chunk), true) : found.call(plain.stream, chunk, ...rest))
+  replayPuts(plain.stream, found, FIXTURE.renderer.puts)
+  plain.stream.write(FIXTURE.short.written)
+  assert.deepEqual([wrapped.length, plain.seen.length], [0, 1], "a plain wrapper is gone after the recorded puts")
+  // The hold stays: the epilogue written after the same puts is held, and the writes around it go through.
+  const { stream, seen } = sink()
+  const first = stream.write
+  const held = []
+  holdEpilogue(stream, (found) => held.push(found.session))
+  replayPuts(stream, first, FIXTURE.renderer.puts)
+  stream.write(FIXTURE.short.written)
+  await new Promise((resolve) => stream.write("bye\n", resolve))
+  assert.deepEqual(seen, ["bye\n"])
+  assert.deepEqual(held, [SESSION])
+})
+
+test("a write put on the stream that is not the first is what the hold passes everything else to", async () => {
+  // Not what 2.4.5 put (see above): a renderer of another version might put a write of its own, then the first back.
   const { stream, seen } = sink()
   const own = stream.write
   const held = []
   holdEpilogue(stream, (found) => held.push(found.session))
   const kept = stream.write
   const frames = []
-  stream.write = function (chunk, ...rest) {
+  stream.write = function (chunk) {
     frames.push(String(chunk))
     return true
   }

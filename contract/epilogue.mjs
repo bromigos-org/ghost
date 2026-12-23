@@ -8,7 +8,9 @@
 // once it left its screen: its epilogue. `--record` writes those bytes as the fixture the unit tests read
 // (packages/brand/test/epilogue-hold.test.js). Without it, it checks that OpenCode still writes exactly the recorded
 // bytes, and that with packages/brand epilogue.js's holdEpilogue in a TUI plugin, as adapters/opencode/tui.jsx puts it,
-// nothing of the epilogue reaches the terminal and the plugin is told the session and title it named.
+// nothing of the epilogue reaches the terminal, OpenCode's own screen still does, and the plugin is told the session
+// and title it named. It also records, and then checks, what OpenCode's renderer puts on process.stdout.write while a
+// plugin is loaded (a probe plugin watching the property): the unit test replays exactly that ("renderer" in the fixture).
 // Linux only (`script -qec`).
 import { execFileSync, spawn } from "node:child_process"
 import fs from "node:fs"
@@ -67,8 +69,29 @@ async function quit(session) {
   const code = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve("timeout"), 15_000))])
   if (code === "timeout") child.kill("SIGKILL")
   // After it leaves the alternate screen and shows the cursor again; the terminal's \r\n back to the \n written.
-  const after = output.slice(output.lastIndexOf("\x1b[?1049l"))
-  return { code, written: after.slice(after.lastIndexOf("\x1b[?25h") + "\x1b[?25h".length).replace(/\r\n/g, "\n") }
+  const left = output.lastIndexOf("\x1b[?1049l")
+  const after = output.slice(left)
+  return { code, screen: left < 0 ? output : output.slice(0, left), written: after.slice(after.lastIndexOf("\x1b[?25h") + "\x1b[?25h".length).replace(/\r\n/g, "\n") }
+}
+
+// A TUI plugin of the project's own, alone in .opencode/plugins (any other taken away first).
+const plugins = path.join(project, ".opencode", "plugins")
+function onlyPlugin(name, source) {
+  fs.rmSync(plugins, { recursive: true, force: true })
+  fs.mkdirSync(path.join(plugins, name), { recursive: true })
+  fs.writeFileSync(path.join(plugins, name, "tui.js"), source)
+}
+
+// What OpenCode's renderer puts on process.stdout.write from the moment a plugin is set up to the end: "first" for
+// the write the plugin found there, "other" for any other function. Watched through the property, as the hold is.
+async function rendererPuts(session) {
+  const log = path.join(home, "puts.jsonl")
+  onlyPlugin("probe", `import fs from "node:fs"\nexport default { id: "x.probe", setup() { const first = process.stdout.write; let current = first; Object.defineProperty(process.stdout, "write", { configurable: true, enumerable: true, get: () => current, set: (fn) => { fs.appendFileSync(${JSON.stringify(log)}, (fn === first ? "first" : "other") + "\\n"); current = fn } }) } }\n`)
+  const { written } = await quit(session)
+  fs.rmSync(plugins, { recursive: true, force: true })
+  const puts = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []
+  fs.rmSync(log, { force: true })
+  return { puts, epilogue: written.includes(`opencode -s ${session}`) }
 }
 
 const failures = []
@@ -80,6 +103,8 @@ const check = (ok, what) => {
 try {
   const recorded = {}
   for (const [name, { session, title }] of Object.entries(CASES)) recorded[name] = { session, title, written: (await quit(session)).written }
+  const probe = await rendererPuts(CASES.short.session)
+  check(probe.epilogue, "with a probe plugin watching process.stdout.write, OpenCode still writes its epilogue")
   if (record) {
     const integrity = (() => {
       try {
@@ -89,20 +114,21 @@ try {
         return null
       }
     })()
-    const source = { recorded: new Date().toISOString().slice(0, 10), by: "node contract/epilogue.mjs --record", opencode: host.reported, package: host.binary.split("node_modules/")[1].split("/bin/")[0], integrity, how: "each session imported with `opencode session import`, opened with `opencode --standalone -s <session>` on a 100x30 terminal (script -qec), quit with Ctrl-C twice; what OpenCode wrote after leaving its screen, \\r\\n as \\n" }
-    fs.writeFileSync(FIXTURE, `${JSON.stringify({ source, ...recorded }, null, 2)}\n`)
+    const source = { recorded: new Date().toISOString().slice(0, 10), by: "node contract/epilogue.mjs --record", opencode: host.reported, package: host.binary.split("node_modules/")[1].split("/bin/")[0], integrity, how: "each session imported with `opencode session import`, opened with `opencode --standalone -s <session>` on a 100x30 terminal (script -qec), quit with Ctrl-C twice; what OpenCode wrote after leaving its screen, \\r\\n as \\n. renderer.puts: each function OpenCode put on process.stdout.write after a TUI plugin's setup, in order, seen by a probe plugin watching the property: \"first\" is the write the plugin found, \"other\" any other" }
+    fs.writeFileSync(FIXTURE, `${JSON.stringify({ source, renderer: { puts: probe.puts }, ...recorded }, null, 2)}\n`)
     for (const [name, { written }] of Object.entries(recorded)) check(written.includes(`opencode -s ${CASES[name].session}`), `${name}: recorded OpenCode's epilogue`)
   } else {
     const fixture = JSON.parse(fs.readFileSync(FIXTURE, "utf8"))
     for (const name of Object.keys(CASES)) check(recorded[name].written === fixture[name].written, `${name}: OpenCode ${host.version} writes exactly the recorded epilogue`)
+    check(JSON.stringify(probe.puts) === JSON.stringify(fixture.renderer?.puts), `OpenCode ${host.version}'s renderer puts exactly the recorded writes on process.stdout.write (${probe.puts.join(", ") || "none"})`)
     // Now with the hold, as ghost's TUI plugin puts it, in a plugin of the project's own.
     const log = path.join(home, "held.jsonl")
-    const plugin = path.join(project, ".opencode", "plugins", "hold", "tui.js")
-    fs.mkdirSync(path.dirname(plugin), { recursive: true })
-    fs.writeFileSync(plugin, `import fs from "node:fs"\nimport { holdEpilogue } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "packages", "brand", "src", "epilogue.js")).href)}\nexport default { id: "x.hold", setup() { holdEpilogue(process.stdout, (found) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(found) + "\\n")) } }\n`)
+    onlyPlugin("hold", `import fs from "node:fs"\nimport { holdEpilogue } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "packages", "brand", "src", "epilogue.js")).href)}\nexport default { id: "x.hold", setup() { holdEpilogue(process.stdout, (found) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(found) + "\\n")) } }\n`)
     const { session, title } = CASES.long
-    const { written } = await quit(session)
+    const { written, screen } = await quit(session)
     check(!written.includes("opencode -s") && !written.includes("█"), "with the hold, nothing of OpenCode's epilogue reaches the terminal")
+    // Every other write went through: OpenCode's own screen, with the session's title and its key hints, was drawn.
+    check(screen.includes(title.slice(0, 20)) && screen.includes("ctrl+p"), "with the hold, OpenCode's own screen still reaches the terminal")
     const held = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []
     check(held.length === 1 && held[0].session === session && held[0].title === `${title.slice(0, 49)}…`, "the hold is told the session and the title OpenCode named")
   }
