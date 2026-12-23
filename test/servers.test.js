@@ -60,6 +60,7 @@ const closedUrl = () =>
 describe("an old single-gateway ghost.json", () => {
   // The fixtures are `ghost config` from the commit before servers existed, on these same files
   // (cases.json), with the paths and the live gateway's address replaced by placeholders.
+  // gateway-down.json lost chatgpt-previous on 23 December 2026, when it left the Lead's chain.
   let gateway
   before(async () => (gateway = await fakeServer(["local", "qwen3:8b", "chatgpt-main", "gpt-6.2-sol"])))
   after(() => gateway.close())

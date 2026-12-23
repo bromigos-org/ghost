@@ -128,6 +128,19 @@ describe("ghost serve", () => {
     assert.deepEqual(log()[0].argv.slice(0, 2), ["--standalone", "run"])
   })
 
+  it("says once how Claude takes over from the ChatGPT plan the Lead runs on", async () => {
+    const { env } = home()
+    const start = async () => {
+      const child = spawn(process.execPath, [GHOST, "run", "hi"], { env: { ...env, GHOST_GATEWAY_URL: "http://127.0.0.1:9/v1", GHOST_GATEWAY_KEY: "none" } })
+      let err = ""
+      child.stderr.on("data", (chunk) => (err += chunk))
+      await new Promise((resolve) => child.on("close", resolve))
+      return err
+    }
+    assert.match(await start(), /^ghost: the Lead runs on your ChatGPT plan.*ghost setup --claude$/m)
+    assert.doesNotMatch(await start(), /ghost setup --claude/)
+  })
+
   it("starts nothing when no model is connected, and says what to connect", async () => {
     for (const args of [[], ["run", "hi"]]) {
       const { env } = home()

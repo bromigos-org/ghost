@@ -150,7 +150,7 @@ import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/i
 import { mcpCommand } from "../packages/mcp/src/cli.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
-import { accountFolder, claudeConfig, claudeStatus, plannedFolder, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
+import { accountFolder, claudeBehindLead, claudeConfig, claudeStatus, plannedFolder, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
 import { accountsCommand } from "../packages/providers/src/cli.js"
 import { validateAccounts, withAccounts } from "../packages/providers/src/index.js"
 import { openHost } from "../adapters/opencode/lib/private.js"
@@ -1129,7 +1129,8 @@ async function runHost(all, { session = true } = {}) {
     // is an hour old; its sessions read the file. A ghost.json that can't be read meanwhile changes nothing.
     setInterval(() => void companyRulesNow(sessionFolder).catch(() => null), 15 * 60_000).unref()
   }
-  const config = prepareConfigHome({ ...lists, claude: session ? await claudeNow() : null }, project)
+  const claude = session ? await claudeNow() : null
+  const config = prepareConfigHome({ ...lists, claude }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
   // host that keeps running (`ghost serve`) stays up, and refuses each session until one can. A model you name
   // (-m) or a session you go back to (-c, -s) has its own.
@@ -1138,6 +1139,9 @@ async function runHost(all, { session = true } = {}) {
     console.error(`ghost: ${why}, so nothing was sent. Connect one:\n  ghost setup accounts          a plan (ChatGPT, Copilot) or an API key\n  ghost setup --scan            models on your own computers\n  ghost setup --gateway <url>   a gateway\n\`ghost doctor --models\` shows what each job runs on.`)
     if (argv[0] !== "serve" && !argv.some((arg) => /^(-m|--model|-c|--continue|-s|--session)(=|$)/.test(arg))) return 1
   }
+  // Said before a run, and after a session on screen, whose first frame would cover it.
+  const aside = session && !NO_MODEL_NEEDED.has(argv[0]) ? leadAside({ ...lists, claude, model: config.model }) : null
+  if (aside && NO_SPLASH.has(argv[0])) console.error(`ghost: ${aside}`)
   // Where ghost's TUI plugin notes the session on screen when OpenCode quits (packages/brand epilogue.js).
   // A nonce of this run's own goes in the note, so a note left by an earlier ghost with the same pid is never trusted.
   let exitNote = session && process.stdout.isTTY ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `exit-${process.pid}.json`) : null
@@ -1219,7 +1223,27 @@ async function runHost(all, { session = true } = {}) {
     const lines = back ? [...(back.title ? [`  ${paint("muted", "Session ".padEnd(10))}${back.title}`] : []), `  ${paint("muted", "Continue".padEnd(10))}${paint("accent", `ghost -s ${back.session}`)}`, ""] : []
     process.stderr.write(`${lines.join("\n")}${lines.length ? "\n" : ""}${banner({ term: terminal({ stream: process.stderr }), size: "tiny" })}  ${paint("accent", "ghost -c")} ${paint("muted", "continues your last session")}\n`)
   }
+  if (aside && !NO_SPLASH.has(argv[0])) console.error(`ghost: ${aside}`)
   return code
+}
+
+// Said once: how your Claude plan can take over from the ChatGPT plan the Lead runs on (packages/claude
+// claudeBehindLead). A file in ghost's state folder keeps what was said; it goes when Claude is signed in, so a later
+// sign-out is said again. Without a place to keep it, nothing is said rather than the same line at every start.
+function leadAside({ claude, model, live = null, lives = null }) {
+  if (process.env.GHOST_SANDBOX) return null
+  const file = path.join(stateHome, "ghost-shift", "said-claude-behind-lead")
+  try {
+    if (claude?.ready) return fs.rmSync(file, { force: true }), null
+    const user = withAccounts(withLead(userConfig()), { gateway: Boolean(gatewayUrl()), live: live ?? lives?.[DEFAULT_SERVER] ?? null, claude })
+    const line = claudeBehindLead({ user, model, claude, chain: resolve("lead", { models: user.models ?? {}, chains: user.fallover?.chains ?? {} }).chain })
+    if (!line || (fs.existsSync(file) && fs.readFileSync(file, "utf8") === line)) return null
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(file, line, { mode: 0o600 })
+    return line
+  } catch {
+    return null
+  }
 }
 
 // First of all: a key given in the environment does not stay readable in this process's /proc entry.

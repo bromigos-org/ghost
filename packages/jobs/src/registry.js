@@ -117,7 +117,9 @@ export const JOBS = [
   job("lead", "Lead", {
     character: "VECTOR",
     purpose: "Talks with the person, sizes the work, writes briefs, delegates one goal per job, steers and stops jobs, files tickets. Writes no code.",
-    chain: ["chatgpt-main", "chatgpt-previous", LAB_SHORT],
+    // The best model, then another company's plan (Claude, once you connected it), then your own model: a second
+    // model of the same plan runs out with the first.
+    chain: ["chatgpt-main", "CC:opus-5.5", LAB_SHORT],
     policy: "lead",
     when: "Every session; the seat the person talks to.",
     primary: true,

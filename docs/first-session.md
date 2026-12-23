@@ -61,7 +61,7 @@ gateway: not checked (set the gateway URL and key to check live routes)
 child engines: none on this host (CC: rungs are skipped)
 
 CREW                    LIVE MODEL           VIA      STRICT  CHAIN                                            CALL
-◆ Lead · VECTOR         chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local          @lead
+◆ Lead · VECTOR         chatgpt-main         gateway          chatgpt-main > CC:opus-5.5 > local               @lead
 ≡ Planner · Owen        copilot-claude-deep  gateway  yes     CC:opus-5.5 > copilot-claude-deep                @planner
 ⊙ Plan Reviewer · Lena  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep                  @plan-reviewer
   first pass: local, reject only
@@ -121,7 +121,7 @@ gateway: 1 model answers
 child engines: none on this host (CC: rungs are skipped)
 
 CREW                     LIVE MODEL         VIA      STRICT  CHAIN                                                                                                CALL
-◆ Lead · VECTOR          qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)                                          @lead
+◆ Lead · VECTOR          qwen3:4b-instruct  gateway          chatgpt-main > CC:opus-5.5 > local (qwen3:4b-instruct)                                               @lead
 ≡ Planner · Owen         unavailable        -        yes     CC:opus-5.5 > copilot-claude-deep                                                                    @planner
 ⊙ Plan Reviewer · Lena   unavailable        -        yes     chatgpt-deep > copilot-gpt-deep                                                                      @plan-reviewer
   first pass: local, reject only
@@ -228,7 +228,7 @@ chatgpt-previous      gateway  chatgpt-previous      no gateway set
 ...
 
 CREW                     LIVE MODEL            VIA   STRICT  CHAIN                                                                                                       CALL
-◆ Lead · VECTOR          desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > chatgpt-previous > local (laptop/qwen3:4b-instruct)                          @lead
+◆ Lead · VECTOR          desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > CC:opus-5.5 > local (laptop/qwen3:4b-instruct)                               @lead
 ⌖ Scout · Skye           unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small  @scout
 ∑ Researcher · Ian       desk/qwen3:8b         desk          local (laptop/qwen3:4b-instruct) > chatgpt-small > chatgpt-main (desk/qwen3:8b)                             @researcher
 ▣ Builder · Max · quick  desk/qwen3-coder:30b  desk          local-coder (desk/qwen3-coder:30b) > laptop/qwen3:4b-instruct                                               @builder:quick

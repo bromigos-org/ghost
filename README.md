@@ -223,7 +223,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | A private certificate authority | `ghost setup --ca /path/to/ca.pem` |
 | More servers of your own, no gateway needed | `ghost setup --server desk --url http://desk:11434/v1`, or `ghost setup --scan` to find Ollama, LM Studio and vLLM on your network, writes `servers`. Keys stay in your keyring |
 | Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |
-| Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, `--lead` the Lead too, `--account FOLDER` another plan of yours that takes over when one runs out. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
+| Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, the Lead's when your ChatGPT plan runs out; `--lead` puts the Lead on it first, `--account FOLDER` another plan of yours that takes over when one runs out. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
 | How many jobs run at once | `delegation.maxChildren` (3 by default). A `delegate` call past that is queued and starts in order when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
