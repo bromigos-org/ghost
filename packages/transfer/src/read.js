@@ -213,7 +213,7 @@ export function copilotCliReader({ seed = [], meta: known = {} } = {}) {
 // Cursor: <~/.cursor>/projects/<project>/agent-transcripts/<id>.jsonl (cursor.js has the shape). The
 // conversation is its user and assistant lines: text, and tool_use parts as calls. The transcript keeps no
 // results, times, ids or model, so calls have no output and are named by their place in the session
-// (`cursor-1`, `cursor-2`...); system lines and errors are left out, and so is the <user_query> wrapper.
+// (`cursor-1`, `cursor-2`...); the overview and turn-end lines are left out, and so is the <user_query> wrapper.
 export function cursorReader({ seed = [], meta: known = {} } = {}) {
   const h = history(CURSOR, seed)
   const meta = { ...known }
@@ -326,7 +326,7 @@ export function detectTool(file) {
     if ((record.type === "user" || record.type === "assistant") && record.sessionId) return "claude-code"
     if (/^(session|user|assistant|tool)\./.test(record.type ?? "") && record.data && typeof record.data === "object" && typeof record.id === "string") return "copilot-cli"
   }
-  // Cursor's lines carry a role and no type of their own (an error line is { type: "error" }).
+  // Cursor's lines carry a role and no type of their own (its metadata and turn_ended lines have one).
   if (first.slice(0, 20).some((record) => record?.type === undefined && cursorMessage(record))) return CURSOR
   return null
 }

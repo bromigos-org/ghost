@@ -1,13 +1,15 @@
 // Cursor sessions: its agent's transcripts are found, listed in sessions.list, mirrored and imported like the
 // other tools' (synthetic homes only).
 //
-// The shape is Cursor's agent transcript as cursor-history 0.19.1 (MIT, npm, read 2026-12-22) parses it:
-// dist/core/store-stack/transcript.js `mapLine` takes a line only when it is an object whose role is "user"
-// or "assistant" and whose message.content is a list; a "system" line is ignored, { type: "error" } is an
-// error, any other role is skipped; `extractContent` keeps { type: "text", text } (a string) and
-// { type: "tool_use", name } (a string name, `input` its arguments). dist/core/store-stack/discover.js:469-520
-// finds <project>/agent-transcripts/<id>.jsonl and <id>/<id>.jsonl, and merge.js:18-21 unwraps a prompt
-// wrapped whole in <user_query>. The transcript holds no times, results or model.
+// The stand-in transcript follows Cursor's own writer: cursor-sdk-transcript-writer.json records, from
+// @cursor/sdk 1.7.0 (Anysphere's own package, npm, tarball sha256 in the file), what its TranscriptStore
+// writes to a line: { role, message: { content } } with one { type: "text", text } part first and then
+// { type: "tool_use", name, input } parts; a { type: "metadata" } overview as the first line and
+// { type: "turn_ended", status } lines; never a system line, an error line or a tool result. Every fixture
+// line is checked against that record below, so the stand-in is never more generous than Cursor.
+// The <user_query> wrapper is not the SDK's: the editor's transcripts carry it, as cursor-history 0.19.1
+// (MIT, npm) found and unwraps in dist/core/store-stack/merge.js:18-21; the SDK passes a prompt through
+// as it is, so a wrapped one is written wrapped.
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -27,6 +29,7 @@ const shortTmp = () => tempDir("gs-", os.tmpdir().length < 40 ? os.tmpdir() : "/
 
 const ID = "1f2e3d4c-5b6a-4789-8abc-0123456789ab"
 const NESTED_ID = "9a8b7c6d-5e4f-4321-8fed-cba987654321"
+const SUB_ID = "5c5c5c5c-1111-4222-8333-444444444444"
 const user = (text) => ({ role: "user", message: { content: [{ type: "text", text }] } })
 const assistant = (...content) => ({ role: "assistant", message: { content } })
 const text = (value) => ({ type: "text", text: value })
@@ -34,11 +37,12 @@ const toolUse = (name, input) => ({ type: "tool_use", name, input })
 
 function transcript({ first = "Fix the flaky login test" } = {}) {
   return [
-    { role: "system", message: { content: [text("You are Cursor's agent.")] } },
+    { type: "metadata", metadata: { overview: "Fixing a flaky login test" } },
     user(`<user_query>\n${first}\n</user_query>`),
     assistant(text("Looking at the test."), toolUse("run_terminal_cmd", { command: `npm test -- login`, token: GH_TOKEN })),
-    { type: "error", message: "rate limited" },
+    { type: "turn_ended", status: "error", error: "rate limited" },
     assistant(text("The login waits 100ms; I made it wait on the page.")),
+    { type: "turn_ended", status: "success" },
     user("Thanks"),
   ]
 }
@@ -48,6 +52,8 @@ function cursorHome(home, { first } = {}) {
   const projects = path.join(home, ".cursor", "projects")
   const flat = jsonl(path.join(projects, "work-api", "agent-transcripts", `${ID}.jsonl`), transcript({ first }))
   const nested = jsonl(path.join(projects, "work-site", "agent-transcripts", NESTED_ID, `${NESTED_ID}.jsonl`), [user("Rename the header"), assistant(text("Done."))])
+  // A subagent's transcript sits in its parent's folder; it is part of that chat, not a session of its own.
+  jsonl(path.join(projects, "work-site", "agent-transcripts", NESTED_ID, "subagents", `${SUB_ID}.jsonl`), [user("Find the header"), assistant(text("In site.css."))])
   fs.utimesSync(nested, new Date("2026-12-20T10:00:00Z"), new Date("2026-12-20T10:00:00Z"))
   fs.utimesSync(flat, new Date("2026-12-21T10:00:00Z"), new Date("2026-12-21T10:00:00Z"))
   return { flat, nested }
@@ -134,7 +140,7 @@ test("discovery and the watcher never follow a link in Cursor's folders", async 
   }
 })
 
-test("the Cursor reader: the person's words without the wrapper, the answers, tool calls; no system lines or errors", () => {
+test("the Cursor reader: the person's words without the wrapper, the answers, tool calls; no overview or turn-end lines", () => {
   const home = tmp()
   const { flat, nested } = cursorHome(home)
   assert.equal(detectTool(flat), "cursor")
@@ -149,19 +155,90 @@ test("the Cursor reader: the person's words without the wrapper, the answers, to
   assert.equal(readSession(nested, "cursor").source.id, NESTED_ID)
 })
 
-test("the Cursor fixture holds to the transcript shape, and the reader refuses what Cursor's transcript does not hold as a message", () => {
-  for (const record of transcript()) {
-    if (record.type === "error" || record.role === "system") continue
-    assert.ok(cursorMessage(record), JSON.stringify(record))
-    for (const part of record.message.content) assert.ok((part.type === "text" && typeof part.text === "string") || (part.type === "tool_use" && typeof part.name === "string"), JSON.stringify(part))
+// What Cursor's own writer puts in a line (cursor-sdk-transcript-writer.json); a list of what is wrong with one.
+const WRITER = JSON.parse(fs.readFileSync(new URL("./cursor-sdk-transcript-writer.json", import.meta.url), "utf8"))
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+function lineProblems(record, index) {
+  const problems = []
+  const fields = (where, value, declared) => {
+    if (!isObject(value)) return void problems.push(`${where} is not an object`)
+    for (const [name, always] of Object.entries(declared)) if (always && !(name in value)) problems.push(`${where} lacks ${name}`)
+    for (const name of Object.keys(value)) if (!(name in declared)) problems.push(`${where} has ${name}, which Cursor does not write`)
   }
+  if (!isObject(record)) return ["a line that is not an object"]
+  if ("type" in record) {
+    const spec = WRITER.other_lines[record.type]
+    if (!spec) return [`a ${record.type} line, which Cursor does not write`]
+    fields(record.type, record, spec.keys)
+    if (spec.metadata_keys) fields("metadata", record.metadata, spec.metadata_keys)
+    if (spec.status && !spec.status.includes(record.status)) problems.push(`turn_ended status ${record.status}`)
+    if (record.type === "metadata" && index !== 0) problems.push("metadata after the first line")
+    return problems
+  }
+  fields("line", record, WRITER.message.keys)
+  if (!WRITER.message.roles.includes(record.role)) problems.push(`role ${record.role}, which Cursor does not write`)
+  fields("message", record.message, WRITER.message.message_keys)
+  const content = record.message?.content
+  if (!Array.isArray(content) || !content.length) return [...problems, "content is not a list of parts"]
+  content.forEach((part, at) => {
+    const spec = WRITER.message.parts[part?.type]
+    if (!spec) return void problems.push(`a ${part?.type} part, which Cursor does not write`)
+    fields(part.type, part, spec.keys)
+    if (spec.first && at !== 0) problems.push("text after a tool call")
+  })
+  if (content.filter((part) => part?.type === "text").length > 1) problems.push("more than one text part")
+  for (const part of content) if (part?.type === "text" && typeof part.text !== "string") problems.push("text that is not a string")
+  for (const part of content) if (part?.type === "tool_use" && typeof part.name !== "string") problems.push("a tool name that is not a string")
+  return problems
+}
+
+test("the Cursor fixture holds to Cursor's own transcript writer, and the check refuses what it never writes", () => {
+  assert.equal(WRITER._source.package, "@cursor/sdk")
+  assert.equal(WRITER._source.version, "1.7.0")
+  assert.deepEqual(WRITER.message.never_written_roles, ["system"])
+  const home = tmp()
+  const { flat, nested } = cursorHome(home)
+  for (const file of [flat, nested]) {
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    lines.forEach((record, index) => assert.deepEqual(lineProblems(record, index), [], JSON.stringify(record)))
+  }
+  // The layouts the fixture uses are the ones Cursor writes (primary and legacy).
+  assert.equal(path.relative(path.join(home, ".cursor", "projects", "work-site"), nested), WRITER.paths.primary.replaceAll("<id>", NESTED_ID))
+  assert.equal(path.relative(path.join(home, ".cursor", "projects", "work-api"), flat), WRITER.paths.legacy.replaceAll("<id>", ID))
+  // What Cursor never writes, the check refuses.
+  const refused = [
+    { role: "system", message: { content: [text("You are Cursor's agent.")] } },
+    { type: "error", message: "rate limited" },
+    { role: "user", message: { content: "a string, not a list" } },
+    { role: "user", message: { content: [] } },
+    { role: "assistant", message: { content: [toolUse("read_file", {}), text("after")] } },
+    { role: "assistant", message: { content: [text("a"), text("b")] } },
+    { role: "assistant", message: { content: [{ type: "tool_result", content: "ok" }] } },
+    { role: "assistant", message: { content: [text("x")] }, timestamp: "2026-12-20T10:00:00Z" },
+    { role: "assistant", message: { content: [{ type: "text", text: "x", id: "1" }] } },
+    { type: "turn_ended", status: "done" },
+    { type: "metadata", metadata: { overview: "late" } },
+  ]
+  for (const record of refused) assert.notDeepEqual(lineProblems(record, 3), [], JSON.stringify(record))
+})
+
+test("the Cursor reader takes only what Cursor's own transcript writer holds as a message", () => {
+  // Cursor's other lines are no messages.
+  for (const record of [{ type: "metadata", metadata: { overview: "x" } }, { type: "turn_ended", status: "success" }, { type: "turn_ended", status: "error", error: "x" }]) {
+    assert.deepEqual(lineProblems(record, 0), [])
+    assert.equal(cursorMessage(record), null)
+  }
+  // A tool message (Cursor writes one only with text) is not part of the conversation.
+  assert.equal(cursorMessage({ role: "tool", message: { content: [text("x")] } }), null)
+  // What Cursor never writes, the reader refuses as a message too.
   assert.equal(cursorMessage({ type: "error", message: "rate limited" }), null)
   assert.equal(cursorMessage({ role: "system", message: { content: [text("x")] } }), null)
-  assert.equal(cursorMessage({ role: "tool", message: { content: [text("x")] } }), null)
   assert.equal(cursorMessage({ role: "user", message: { content: "a string, not a list" } }), null)
   assert.equal(cursorMessage({ role: "user" }), null)
   assert.equal(cursorMessage([user("x")]), null)
   assert.deepEqual(cursorMessage(assistant({ type: "tool_use", input: {} }, { type: "text", text: 7 }, { type: "image" })), { role: "assistant", text: "", tools: [] })
+  // A call with no arguments: Cursor leaves input out.
+  assert.deepEqual(cursorMessage(assistant({ type: "tool_use", name: "list_dir" })).tools, [{ type: "tool_use", name: "list_dir" }])
   // A wrapper only counts when it holds the whole prompt.
   assert.equal(cursorMessage(user("see <user_query>x</user_query> here")).text, "see <user_query>x</user_query> here")
 })

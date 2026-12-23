@@ -413,12 +413,14 @@ it appears.
   Supply the project folder because Gemini CLI records a project identifier in its chat files. Use
   `ghost import <file> --company acme` for a copy kept elsewhere.
 - **Cursor too.** Cursor's agent keeps a transcript of each chat in
-  `~/.cursor/projects/<project>/agent-transcripts/<id>.jsonl` (or `<id>/<id>.jsonl`, a folder per chat).
-  ghost lists, mirrors and imports those as `cursor:<id>`: what you typed (without the `<user_query>` wrapper
-  Cursor adds), its answers, and its tool calls by name and input. The transcript keeps no tool results, times,
-  model or folder (the project folder's name is Cursor's lossy spelling of the path, so ghost never guesses the
-  path from it), so continue one with the folder named: `ghost ctl sessions.continue '{"ref":"cursor:<id>","folder":"/path/to/project"}'`.
-  Cursor's system lines and errors are left out. Only the transcripts are read: never Cursor's databases (its
+  `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl` (a folder per chat; older versions wrote
+  `agent-transcripts/<id>.jsonl`). ghost lists, mirrors and imports those as `cursor:<id>`: what you typed
+  (without the `<user_query>` wrapper Cursor's editor adds), its answers (Cursor writes its reasoning into the
+  same text), and its tool calls by name and input. The transcript keeps no tool results, times, model or
+  folder (the project folder's name is Cursor's lossy spelling of the path, so ghost never guesses the path
+  from it), so continue one with the folder named: `ghost ctl sessions.continue '{"ref":"cursor:<id>","folder":"/path/to/project"}'`.
+  Cursor's overview and turn-end lines are left out, and a subagent's transcript
+  (`<id>/subagents/<sub-id>.jsonl`) is not listed as a session of its own. Only the transcripts are read: never Cursor's databases (its
   editor's `state.vscdb`, which also holds its sign-in, or `~/.cursor/chats/*/store.db`), so a chat Cursor
   kept only there is not listed. Links are never followed there (a projects folder, project,
   `agent-transcripts` folder, chat folder or transcript that is a link is counted as `linked`). Its sessions
