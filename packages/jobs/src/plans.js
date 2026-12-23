@@ -19,7 +19,7 @@
 
 import { DEFAULT_SERVER, isLab, roleOf, splitServer } from "./routing.js"
 
-export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server_up"]
+export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server_up", "next_account"]
 export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2 }
 
 const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)|claude_code_usage_limit|resource_exhausted|crossed budget/i
