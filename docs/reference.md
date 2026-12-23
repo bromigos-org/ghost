@@ -403,12 +403,15 @@ it appears.
   (`$COPILOT_HOME/session-state` when `COPILOT_HOME` is set). Its sessions are listed, mirrored, continued
   and imported like Claude Code's and Codex's, as `copilot-cli:<id>`, with the folder from the session's
   start event. Left out: Copilot CLI's subagent events and its reasoning. Links are never followed there:
-  a `session-state` folder, session folder or `events.jsonl` that is a link is skipped (discovery counts it
+  a linked `.copilot` folder (or a `COPILOT_HOME` that is a link), a `session-state` folder, session folder or `events.jsonl` that is a link is skipped (discovery counts it
   as `linked`; a file it cannot look at, for permissions or an I/O error, is counted as `unreadable`, not
   taken for missing), and nothing else in `~/.copilot` (its settings and sign-ins) is opened. Its sessions are not sent up with your account's history (below).
 - **Gemini CLI too.** Find these sessions with `ghost ctl sessions.list`. ghost reads JSON snapshots
-  and JSONL logs from `~/.gemini/tmp/<project>/chats/session-*.json[l]` (under `$GEMINI_CLI_HOME/.gemini/tmp`
-  when set). It uses the full session ID in the file and applies Gemini CLI's edits and rewinds before
+  (older Gemini CLI versions, `session-*.json`) and JSONL logs (`session-*.jsonl`) from
+  `~/.gemini/tmp/<project>/chats/` (under `$GEMINI_CLI_HOME/.gemini/tmp` when set); both are listed and
+  imported. Links are never followed there: a linked `.gemini` folder, `tmp` folder, project, `chats`
+  folder or chat file is skipped and counted as `linked`, and nothing else in a project folder (not its
+  `.project_root`) is opened. It uses the full session ID in the file and applies Gemini CLI's edits and rewinds before
   opening the transcript. Continue a listed session with `ghost ctl sessions.continue '{"ref":"gemini-cli:<id>","folder":"/path/to/project"}'`.
   Supply the project folder because Gemini CLI records a project identifier in its chat files. Use
   `ghost import <file> --company acme` for a copy kept elsewhere.

@@ -592,11 +592,14 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
         codex = newest
       }
     }
+    // A folder that holds a tool's sessions through a link (a linked .copilot, .gemini or .cursor folder) is
+    // never watched, nor anything below it: discovery does not follow it either.
+    const holderLinked = (root) => Boolean(root && fs.lstatSync(path.dirname(root), { throwIfNoEntry: false })?.isSymbolicLink())
     // Copilot CLI's session-state folder, never when it is a link (discovery does not follow it either).
     const copilot = roots["copilot-cli"]
-    if (copilot && fs.lstatSync(copilot, { throwIfNoEntry: false })?.isDirectory()) list.push(copilot, ...sub(copilot).slice(-500))
+    if (copilot && !holderLinked(copilot) && fs.lstatSync(copilot, { throwIfNoEntry: false })?.isDirectory()) list.push(copilot, ...sub(copilot).slice(-500))
     const gemini = roots[GEMINI]
-    if (gemini && fs.lstatSync(gemini, { throwIfNoEntry: false })?.isDirectory()) {
+    if (gemini && !holderLinked(gemini) && fs.lstatSync(gemini, { throwIfNoEntry: false })?.isDirectory()) {
       list.push(gemini)
       for (const project of sub(gemini).slice(-500)) {
         list.push(project)
@@ -608,8 +611,7 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
     // .cursor folder included).
     const cursor = roots[CURSOR]
     const isDir = (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
-    const cursorLinked = Boolean(cursor && fs.lstatSync(path.dirname(cursor), { throwIfNoEntry: false })?.isSymbolicLink())
-    if (cursor && !cursorLinked && isDir(cursor)) {
+    if (cursor && !holderLinked(cursor) && isDir(cursor)) {
       list.push(cursor)
       for (const project of sub(cursor).slice(-500)) {
         const transcripts = path.join(project, "agent-transcripts")
@@ -618,7 +620,7 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
       }
     }
     // Before a folder exists, watch where it will appear.
-    for (const root of Object.values(roots).filter((root) => root && !(cursorLinked && root === cursor))) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
+    for (const root of [roots["claude-code"], roots.codex, ...[copilot, gemini, cursor].filter((root) => !holderLinked(root))].filter(Boolean)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
     return [...new Set(list)]
   }
   const rewatch = () => {
