@@ -1914,15 +1914,22 @@ function StartScreen(props) {
   )
 }
 
+// Below these, the home footer is not drawn: in a very narrow or short terminal it lands on the prompt's bottom border
+// and garbles both. They are the limits OpenCode 2.4.5 hides its own home footer under.
+const FOOTER_MIN = { columns: 44, rows: 14 }
+
 // The home screen's footer, ghost's: its mark and who answers on the left, ghost's version on the right (in place
 // of OpenCode's own line and version).
 function HomeFooter(props) {
   const c = () => colours(props.context)
+  const dims = useTerminalDimensions()
   return (
-    <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
-      <HomeLine context={props.context} />
-      <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
-    </box>
+    <Show when={dims().width >= FOOTER_MIN.columns && dims().height >= FOOTER_MIN.rows}>
+      <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
+        <HomeLine context={props.context} />
+        <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
+      </box>
+    </Show>
   )
 }
 
