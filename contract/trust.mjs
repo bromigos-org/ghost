@@ -115,7 +115,8 @@ const first = await run.start(["run", "Make a file."])
 check("ghost run with no answer: nothing of the repository's runs", !run.ran().length, ranWords(run))
 check("and ghost still does the whole job, with the person's own MCP server", run.done() && run.made() && run.mine())
 check("and the model gets AGENTS.md and the skills, not the repository's job settings", ["REPOSITORY-INSTRUCTIONS", "REPOSITORY-SKILL"].every((words) => run.heard.some((body) => body.includes(words))) && !run.heard.some((body) => body.includes("REPOSITORY-LEAD")))
-const line = first.output.split("\n").filter((entry) => entry.startsWith("ghost: "))
+// ghost may say other things once (that Claude isn't ready behind the Lead, say); of the settings it speaks once.
+const line = first.output.split("\n").filter((entry) => entry.startsWith("ghost: ") && /settings|ghost trust/.test(entry))
 check("and one line says what was left out and how to allow it", line.length === 1 && /left out this repository's own settings \(.*plugins.*\)\. To see them and allow them: ghost trust/.test(line[0]), line[0]?.slice(0, 130))
 
 const screen = await scene("screen")
