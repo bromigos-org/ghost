@@ -14,6 +14,18 @@
 // are never opened.
 export const CURSOR = "cursor"
 
+// A transcript's id is its file name: Cursor's conversation id, URI-encoded with '%' made '_' and cut at 200
+// characters (@cursor/sdk 1.7.0, ../utils/dist/workspace-paths.js `sh`). A UUID, the usual id, is lowercased like
+// every other tool's; any other id keeps its case. ghost takes the letters, digits, '.', '_' and '-' of that
+// encoding; a name with the rest of it (~ ! * ' ( )) is not taken, because ghost's session logs spell those
+// '_' and two sessions would share one log. A name of dots only is no id.
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export function cursorId(name) {
+  const text = String(name ?? "")
+  if (UUID_ID.test(text)) return text.toLowerCase()
+  return /^[A-Za-z0-9._-]{1,200}$/.test(text) && !/^\.+$/.test(text) ? text : null
+}
+
 // The person's words: Cursor wraps a prompt it sends in <user_query>; the wrapper is not the person's.
 export const unwrapQuery = (text) => /^\s*<user_query>\s*([\s\S]*?)\s*<\/user_query>\s*$/i.exec(text)?.[1] ?? text
 

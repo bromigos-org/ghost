@@ -11,7 +11,7 @@
 
 import fs from "node:fs"
 import path from "node:path"
-import { CURSOR, cursorMessage } from "./cursor.js"
+import { CURSOR, cursorId, cursorMessage } from "./cursor.js"
 import { GEMINI, geminiHeader, geminiMetadata, geminiReplay, geminiText } from "./gemini.js"
 import { readEvents } from "../../session/src/index.js"
 
@@ -254,7 +254,8 @@ export function readCopilotCli(file) {
 
 // A Cursor transcript names no session: its id is the file's name (<id>.jsonl).
 export function readCursor(file) {
-  const id = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(path.basename(file))?.[1]?.toLowerCase() ?? null
+  const name = path.basename(file)
+  const id = name.endsWith(".jsonl") ? cursorId(name.slice(0, -6)) : null
   const reader = cursorReader({ meta: { id } })
   readRecords(file, (record) => reader.push(record))
   return reader.done()

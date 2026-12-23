@@ -27,7 +27,7 @@ export const CHAT = {
   overview: "Fixing a flaky login test",
   turnEnded: { status: "success" },
   messages: [
-    { role: "system", content: "You are Cursor's coding agent." },
+    { role: "system", content: "Sample system text." },
     { role: "user", content: "<user_info>OS: linux. Shell: bash.</user_info>" },
     { role: "user", content: [{ type: "text", text: "<rules>Use two spaces.</rules>\nFix the flaky login test" }, { type: "image", image: "aGVsbG8=", mediaType: "image/png" }] },
     { role: "assistant", content: [{ type: "reasoning", text: "The test sleeps instead of waiting." }, { type: "text", text: "<think>scratch</think>Looking at the test." }, { type: "tool-call", toolCallId: "call_1", toolName: "run_terminal_cmd", args: { command: "npm test -- login" } }] },
@@ -71,7 +71,8 @@ export function record(tarball) {
   const packed = fs.readFileSync(tarball)
   const sha = createHash("sha256").update(packed).digest("hex")
   if (sha !== SDK.sha256) throw new Error(`${tarball} is not ${SDK.package}@${SDK.version} (sha256 ${sha})`)
-  const bundle = execFileSync("tar", ["-xzOf", tarball, SDK.file], { maxBuffer: 64 * 1024 * 1024, encoding: "utf8" })
+  // From the bytes just checked, never from a second read of the file.
+  const bundle = execFileSync("tar", ["-xzOf", "-", SDK.file], { input: packed, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" })
   return writer(bundle)(JSON.parse(JSON.stringify(CHAT)))
 }
 

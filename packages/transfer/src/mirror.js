@@ -604,10 +604,12 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
         if (fs.lstatSync(chats, { throwIfNoEntry: false })?.isDirectory()) list.push(chats)
       }
     }
-    // Cursor's projects folder, each project and its agent-transcripts folder, never through a link.
+    // Cursor's projects folder, each project and its agent-transcripts folder, never through a link (a linked
+    // .cursor folder included).
     const cursor = roots[CURSOR]
     const isDir = (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
-    if (cursor && isDir(cursor)) {
+    const cursorLinked = Boolean(cursor && fs.lstatSync(path.dirname(cursor), { throwIfNoEntry: false })?.isSymbolicLink())
+    if (cursor && !cursorLinked && isDir(cursor)) {
       list.push(cursor)
       for (const project of sub(cursor).slice(-500)) {
         const transcripts = path.join(project, "agent-transcripts")
@@ -616,7 +618,7 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
       }
     }
     // Before a folder exists, watch where it will appear.
-    for (const root of Object.values(roots).filter(Boolean)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
+    for (const root of Object.values(roots).filter((root) => root && !(cursorLinked && root === cursor))) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
     return [...new Set(list)]
   }
   const rewatch = () => {

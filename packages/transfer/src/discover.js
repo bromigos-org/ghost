@@ -26,7 +26,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CURSOR, cursorMessage } from "./cursor.js"
+import { CURSOR, cursorId, cursorMessage } from "./cursor.js"
 import { GEMINI, GEMINI_FILE, geminiHeader, geminiPreview, geminiText } from "./gemini.js"
 import { redact } from "../../session/src/index.js"
 
@@ -65,7 +65,9 @@ export function idOfFile(file) {
 
 export const refOf = (tool, id) => `${tool}:${id}`
 export function parseRef(text) {
-  const match = /^(claude-code|codex|copilot-cli|gemini-cli|cursor):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
+  const cursor = /^cursor:(.+)$/i.exec(String(text ?? "").trim())
+  if (cursor) return cursorId(cursor[1]) ? { tool: CURSOR, id: cursorId(cursor[1]) } : null
+  const match = /^(claude-code|codex|copilot-cli|gemini-cli):([0-9a-f-]{36})$/i.exec(String(text ?? "").trim())
   return match ? { tool: match[1].toLowerCase(), id: match[2].toLowerCase() } : null
 }
 
@@ -215,12 +217,14 @@ function geminiFiles(root, tally, probe) {
   return [...found.values()].sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
-// Cursor: <project>/agent-transcripts/<id>.jsonl, or <id>/<id>.jsonl. Links are not followed (the projects
-// folder, a project, its agent-transcripts folder, a session folder or a transcript that is one is counted as
-// `linked`). Should both layouts hold one id, the newer file is the session.
+// Cursor: <project>/agent-transcripts/<id>.jsonl, or <id>/<id>.jsonl. Links are not followed (the .cursor
+// folder, the projects folder, a project, its agent-transcripts folder, a session folder or a transcript that
+// is one is counted as `linked`). Should both layouts hold one id, the newer file is the session; ids are
+// cursor.js's cursorId.
 function cursorFiles(root, tally) {
   const found = new Map()
   const linked = () => (tally.skipped.linked = (tally.skipped.linked ?? 0) + 1)
+  if (lstatOf(path.dirname(root), tally)?.isSymbolicLink()) return (linked(), [])
   const top = lstatOf(root, tally)
   if (!top) return []
   if (!top.isDirectory()) return (top.isSymbolicLink() && linked(), [])
@@ -229,9 +233,9 @@ function cursorFiles(root, tally) {
     if (!stat) return
     if (!stat.isFile()) return void (stat.isSymbolicLink() && linked())
     tally.files++
-    if (!UUID_NAME.test(id)) return void tally.skipped.name++
+    const key = cursorId(id)
+    if (!key) return void tally.skipped.name++
     if (!stat.size) return void tally.skipped.empty++
-    const key = id.toLowerCase()
     const prior = found.get(key)
     if (!prior || stat.mtimeMs > prior.mtimeMs) found.set(key, { tool: CURSOR, file, id: key, mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino })
   }

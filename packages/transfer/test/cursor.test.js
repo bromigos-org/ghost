@@ -66,7 +66,7 @@ test("discovery lists Cursor transcripts in both layouts, newest first, with a m
   cursorHome(home, { first: `deploy with ${OPENAI_KEY}` })
   // Not sessions: a transcript whose name is no id, an empty one, Cursor's databases and settings.
   const dir = path.join(home, ".cursor", "projects", "work-api", "agent-transcripts")
-  fs.writeFileSync(path.join(dir, "notes.jsonl"), JSON.stringify(user("x")) + "\n")
+  fs.writeFileSync(path.join(dir, "notes (copy).jsonl"), JSON.stringify(user("x")) + "\n")
   fs.writeFileSync(path.join(dir, "0a0b0c0d-0000-4000-8000-000000000000.jsonl"), "")
   fs.mkdirSync(path.join(home, ".cursor", "chats", "abc", ID), { recursive: true })
   fs.writeFileSync(path.join(home, ".cursor", "chats", "abc", ID, "store.db"), "SQLite format 3\0")
@@ -160,16 +160,18 @@ test("the Cursor reader: the person's words without the wrapper, the answers, to
 // What Cursor's own writer puts in a line (cursor-sdk-transcript-writer.json); a list of what is wrong with one.
 const WRITER = JSON.parse(fs.readFileSync(new URL("./cursor-sdk-transcript-writer.json", import.meta.url), "utf8"))
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+// Only the record's own names count: an inherited one (constructor, toString) is no field Cursor writes.
+const own = (object, name) => Object.hasOwn(object, name)
 function lineProblems(record, index) {
   const problems = []
   const fields = (where, value, declared) => {
     if (!isObject(value)) return void problems.push(`${where} is not an object`)
-    for (const [name, always] of Object.entries(declared)) if (always && !(name in value)) problems.push(`${where} lacks ${name}`)
-    for (const name of Object.keys(value)) if (!(name in declared)) problems.push(`${where} has ${name}, which Cursor does not write`)
+    for (const [name, always] of Object.entries(declared)) if (always && !own(value, name)) problems.push(`${where} lacks ${name}`)
+    for (const name of Object.keys(value)) if (!own(declared, name)) problems.push(`${where} has ${name}, which Cursor does not write`)
   }
   if (!isObject(record)) return ["a line that is not an object"]
-  if ("type" in record) {
-    const spec = WRITER.other_lines[record.type]
+  if (own(record, "type")) {
+    const spec = own(WRITER.other_lines, record.type) ? WRITER.other_lines[record.type] : null
     if (!spec) return [`a ${record.type} line, which Cursor does not write`]
     fields(record.type, record, spec.keys)
     if (spec.metadata_keys) fields("metadata", record.metadata, spec.metadata_keys)
@@ -183,7 +185,7 @@ function lineProblems(record, index) {
   const content = record.message?.content
   if (!Array.isArray(content) || !content.length) return [...problems, "content is not a list of parts"]
   content.forEach((part, at) => {
-    const spec = WRITER.message.parts[part?.type]
+    const spec = isObject(part) && own(WRITER.message.parts, part.type) ? WRITER.message.parts[part.type] : null
     if (!spec) return void problems.push(`a ${part?.type} part, which Cursor does not write`)
     fields(part.type, part, spec.keys)
     if (spec.first && at !== 0) problems.push("text after a tool call")
@@ -220,6 +222,13 @@ test("the Cursor fixture holds to Cursor's own transcript writer, and the check 
     { role: "assistant", message: { content: [{ type: "text", text: "x", id: "1" }] } },
     { type: "turn_ended", status: "done" },
     { type: "metadata", metadata: { overview: "late" } },
+    // Inherited names are no fields, line kinds or part kinds of Cursor's.
+    { role: "user", message: { content: [text("x")] }, constructor: "x" },
+    { role: "user", message: { content: [text("x")], toString: "x" } },
+    { type: "constructor" },
+    { type: "toString", status: "success" },
+    { role: "assistant", message: { content: [{ type: "constructor" }] } },
+    { role: "assistant", message: { content: [{ type: "hasOwnProperty", name: "x" }] } },
   ]
   for (const record of refused) assert.notDeepEqual(lineProblems(record, 3), [], JSON.stringify(record))
 })
@@ -334,4 +343,66 @@ test("ghost import brings in a Cursor transcript, scrubbed, once", async () => {
   for (const value of [saved, sent]) assert.ok(!value.includes(OPENAI_KEY) && !value.includes(GH_TOKEN), "scrubbed")
   assert.match(sent, /The login waits 100ms/)
   assert.ok(!sent.includes("<user_query>") && !sent.includes("You are Cursor's agent"))
+})
+
+test("a linked .cursor folder is neither scanned nor watched", async () => {
+  const elsewhere = tmp()
+  cursorHome(elsewhere)
+  const home = tmp()
+  fs.symlinkSync(path.join(elsewhere, ".cursor"), path.join(home, ".cursor"))
+  const listed = createDiscovery({ env: {}, home }).list()
+  assert.deepEqual(listed.sessions, [])
+  assert.equal(listed.tallies.cursor.skipped.linked, 1)
+  assert.equal(createDiscovery({ env: {}, home }).find(`cursor:${ID}`), null)
+
+  const state = tmp()
+  const eventsDir = path.join(state, "sessions")
+  const mirror = createMirror({ root: path.join(state, "mirrors"), discovery: createDiscovery({ env: {}, home }), log: createEventLog({ sinks: [jsonlSink(eventsDir)] }), eventsDir })
+  const watch = watchMirror(mirror, { roots: toolRoots({}, home), intervalMs: 60_000, debounceMs: 50 })
+  try {
+    await watch.first
+    const linkedPaths = [path.join(home, ".cursor"), path.join(elsewhere, ".cursor")]
+    assert.ok(!watch.watching().some((dir) => linkedPaths.some((top) => dir === top || dir.startsWith(`${top}${path.sep}`))), watch.watching().join("\n"))
+  } finally {
+    await watch.stop()
+    await mirror.flush()
+  }
+})
+
+// Cursor names a transcript after its conversation id, URI-encoded with '%' made '_' (@cursor/sdk 1.7.0,
+// workspace-paths.js `sh`); the id need not be a UUID.
+test("Cursor transcripts whose ids are not UUIDs are listed, found by ref, read and imported under that id", async () => {
+  const home = tmp()
+  const dir = path.join(home, ".cursor", "projects", "work-api", "agent-transcripts")
+  const nested = jsonl(path.join(dir, "Conv.Ab_1-x", "Conv.Ab_1-x.jsonl"), [user("Rename the header"), assistant(text("Done."))])
+  const flat = jsonl(path.join(dir, "bc-2026-12-20.jsonl"), [user("Fix the footer"), assistant(text("Fixed."))])
+  // Not taken: what ghost's session logs would spell '_' (two sessions, one log), and a name of dots only.
+  jsonl(path.join(dir, "a(b).jsonl"), [user("x")])
+  jsonl(path.join(dir, "...jsonl"), [user("x")])
+  fs.utimesSync(nested, new Date("2026-12-21T10:00:00Z"), new Date("2026-12-21T10:00:00Z"))
+  fs.utimesSync(flat, new Date("2026-12-20T10:00:00Z"), new Date("2026-12-20T10:00:00Z"))
+  const discovery = createDiscovery({ env: {}, home })
+  const listed = discovery.list()
+  assert.deepEqual(listed.sessions.map((row) => row.ref), ["cursor:Conv.Ab_1-x", "cursor:bc-2026-12-20"])
+  assert.equal(listed.tallies.cursor.skipped.name, 2)
+  assert.deepEqual(parseRef("cursor:Conv.Ab_1-x"), { tool: "cursor", id: "Conv.Ab_1-x" })
+  assert.equal(parseRef("cursor:a(b)"), null)
+  assert.equal(parseRef("cursor:.."), null)
+  assert.equal(discovery.find("cursor:Conv.Ab_1-x").file, nested)
+  assert.equal(discovery.find("cursor:conv.ab_1-x"), null)
+  assert.equal(readSession(nested).source.id, "Conv.Ab_1-x")
+  assert.equal(readSession(flat, "cursor").source.id, "bc-2026-12-20")
+
+  const stateHome = tmp()
+  const lines = []
+  const errors = []
+  const started = []
+  const env = { stateHome, cwd: home, home, company: "acme", log: (line) => lines.push(line), error: (line) => errors.push(line), startSession: async (params) => (started.push(params), { session: `ses_${started.length}` }) }
+  assert.equal(await transfer("import", [nested, "--from", "cursor"], env), 0, errors.join("\n"))
+  assert.equal(await transfer("import", [nested, "--from", "cursor"], env), 0, errors.join("\n"))
+  assert.match(lines.at(-1), /already imported into ghost session ses_1/)
+  assert.equal(started.length, 1)
+  const store = path.join(stateHome, "ghost-shift", "bundles", "acme")
+  const saved = fs.readdirSync(store).map((name) => JSON.parse(fs.readFileSync(path.join(store, name), "utf8"))).filter((bundle) => bundle.source)
+  assert.deepEqual(saved.map((bundle) => [bundle.source.tool, bundle.source.id]), [["cursor", "Conv.Ab_1-x"]])
 })

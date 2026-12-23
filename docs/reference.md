@@ -422,8 +422,10 @@ it appears.
   Cursor's overview and turn-end lines are left out, and a subagent's transcript
   (`<id>/subagents/<sub-id>.jsonl`) is not listed as a session of its own. Only the transcripts are read: never Cursor's databases (its
   editor's `state.vscdb`, which also holds its sign-in, or `~/.cursor/chats/*/store.db`), so a chat Cursor
-  kept only there is not listed. Links are never followed there (a projects folder, project,
-  `agent-transcripts` folder, chat folder or transcript that is a link is counted as `linked`). Its sessions
+  kept only there is not listed. Links are never followed there (a `.cursor` folder, projects folder, project,
+  `agent-transcripts` folder, chat folder or transcript that is a link is counted as `linked`). `<id>` is the
+  file's name, Cursor's encoded chat id: a UUID is lowercased, any other id keeps its case, and a name with
+  characters other than letters, digits, `.`, `_` and `-` is not taken (counted as `name`). Its sessions
   are not sent up with your account's history (below).
 - **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
   sessions folder and its newest year, month and day; Copilot CLI's session-state folder and its session
