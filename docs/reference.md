@@ -340,9 +340,16 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 version, your company and who answers (◆ Lead · VECTOR), and where to go next (`/tickets`, `/fleet`, ctrl+p);
 the prompt asks "Ask the Lead…", and the footer is ghost's, with its version. OpenCode 2.4 gives plugins no
 slot for its own wordmark there, so ghost's TUI plugin finds that wordmark among the screen's parts by its
-drawing, hides it, and puts the start screen in its place, without changing OpenCode. Where the wordmark is
-not the one ghost knows (another OpenCode build, or a terminal too narrow for it), the wordmark and the
-prompt are left as OpenCode draws them; the footer is ghost's either way.
+drawing (in each of the three forms OpenCode draws by the terminal's width), hides it, and puts the start
+screen in its place, laid out for the width (a smaller ghost under 44 columns, the one-line mark under 18),
+without changing OpenCode. It is there from OpenCode's first frame: ghost hands OpenCode TUI settings
+(`OPENCODE_CLI_CONFIG_CONTENT`) that load ghost's TUI plugin in OpenCode's first pass and switch off OpenCode's
+own home footer, the one with OpenCode's version (`-opencode.home.footer`); the TUI plugins you list in
+OpenCode's `cli.json` and your own `OPENCODE_CLI_CONFIG_CONTENT` are kept, and your `cli.json` is not changed.
+Settings ghost can't read whole as plain JSON (comments, trailing commas) are left as they are, and OpenCode's
+home screen then shows until ghost's plugin loads, about two seconds. Where the wordmark is not the one ghost
+knows (another OpenCode build), the wordmark and the prompt are left as OpenCode draws them; the footer is
+ghost's either way. OpenCode's version is under `ghost --version`.
 
 ## Long waits: background shells and monitors
 

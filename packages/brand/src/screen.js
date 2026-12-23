@@ -1,4 +1,4 @@
-// Finding OpenCode's own home-screen wordmark among the TUI's parts, so ghost can put its start screen there
+// Finding OpenCode's own home-screen wordmark among the TUI's parts (in each of the three forms it draws by width), so ghost can put its start screen there
 // (adapters/opencode/tui.jsx). OpenCode gives plugins no slot for it; ghost recognises it by its drawing. Pure: it
 // reads any tree of { getChildren(), plainText, height, width } nodes, as OpenTUI's renderables are.
 
@@ -39,3 +39,25 @@ export function isWordmark(node) {
 }
 
 export const findWordmark = (root) => findNode(root, isWordmark)
+
+// OpenCode 2.4.5 draws two smaller forms of its wordmark on narrower terminals (OpenCode's own drawings, read from
+// its binary: packages/brand/test/wordmark.test.js). Under 44 columns: the wordmark's left half without its first
+// row, its right half under it (7 rows, 19 wide), so both halves' top rows are there. Under 22 columns: the first
+// letter alone (3 rows, 4 wide), exactly as drawn.
+export const WORDMARK_RIGHT = "█▀▀▀█▀▀██▀▀██▀▀█"
+export const TINY_WORDMARK = "█▀▀███▀▀▀▀"
+function drawing(node, height, width) {
+  if (!(node?.height === height && node.width > 0 && node.width <= width)) return null
+  if (!(node.getChildren?.() ?? []).length || control(node)) return null
+  const text = textOf(node)
+  return DRAWING.test(text) ? text.replace(/\s/g, "") : null
+}
+export function isHomeLogo(node) {
+  if (isWordmark(node)) return true
+  const stacked = drawing(node, 7, 22)
+  if (stacked && stacked.includes(WORDMARK) && stacked.includes(WORDMARK_RIGHT)) return true
+  return drawing(node, 3, 5) === TINY_WORDMARK
+}
+
+// OpenCode's home-screen wordmark in whichever of its three forms the terminal's width gives.
+export const findHomeLogo = (root) => findNode(root, isHomeLogo)
