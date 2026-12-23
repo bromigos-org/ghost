@@ -111,7 +111,9 @@ test("the models map puts your own model ids on the roles, plain Ollama ids incl
   // The Lead skips the ChatGPT roles the gateway does not serve and lands on your own model.
   const lead = resolve("lead", { available: new Set(["hive:latest"]), models })
   assert.equal(lead.model, "hive:latest")
-  assert.deepEqual(lead.skipped.map((s) => s.rung), ["chatgpt-main", "chatgpt-previous"])
+  assert.deepEqual(lead.skipped.map((s) => s.rung), ["chatgpt-main", "CC:opus-5.5"])
+  // Never a second model of the plan that just ran out.
+  assert.deepEqual(chainFor("lead"), ["chatgpt-main", "CC:opus-5.5", "local"])
   // And takes the mapped frontier id when it is served.
   assert.equal(resolve("lead", { available: new Set(["gpt-6.2-sol", "hive:latest"]), models }).model, "gpt-6.2-sol")
 })

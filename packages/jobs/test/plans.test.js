@@ -58,7 +58,9 @@ test("a job moves past the plan that ran out, keeps its order, and comes back af
   const chain = resolve("lead").chain
   const next = resolve("lead", { exclude: book.excluded(chain, NOW) })
   assert.equal(next.model, LAB_SHORT)
-  assert.deepEqual(next.skipped.map((s) => s.why), ["plan limit", "plan limit"])
+  assert.equal(next.skipped[0].why, "plan limit")
+  // With Claude Code connected, another company's plan comes before your own model.
+  assert.equal(resolve("lead", { engines: new Set(["claude-code"]), exclude: book.excluded(chain, NOW) }).rung, "CC:opus-5.5")
   assert.equal(book.nextReset(NOW).resets_at, "2026-12-06T23:00:00.000Z")
   const later = Date.parse("2026-12-06T23:00:01Z")
   assert.equal(resolve("lead", { exclude: book.excluded(chain, later) }).model, "chatgpt-main")

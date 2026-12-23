@@ -2,20 +2,20 @@
   "version": 1,
   "files": {
     "docs/media/doctor-dark-still.svg": {
-      "sha256": "57d9eaed365a582eecbb3b6a3389be1ce4cab9be05eaba782e84848428942766",
-      "bytes": 21665
+      "sha256": "035a7f37dd1db62db9d0cdeb05f0eded6ce2714108b31473ca45a6457747ee10",
+      "bytes": 21660
     },
     "docs/media/doctor-dark.svg": {
-      "sha256": "0c4a167a4dcd56fae37b5cc26b5ccb8ccf1dc204c4eb2f2a8097fd0553839080",
-      "bytes": 21634
+      "sha256": "e5d21c96a910749e669857cbf2b044c1b4be345b000d931b1d95fc2339f3133a",
+      "bytes": 21629
     },
     "docs/media/doctor-light-still.svg": {
-      "sha256": "9ec9185826a9cddf4fde82263a5ff8372ae68cef00c84402ce365df93f963457",
-      "bytes": 21665
+      "sha256": "d7486faaba143affb15554693fb92b3761a30f605c78402324e482f0d157163f",
+      "bytes": 21660
     },
     "docs/media/doctor-light.svg": {
-      "sha256": "c838af5cdb1fe36155d95c038f6235009832862458a3e7ae160c8befc4a871be",
-      "bytes": 21634
+      "sha256": "8a72efcbbc48e6cb9e91089ff56ff59913099f48404d1d17eef894df336612bc",
+      "bytes": 21629
     },
     "docs/media/fanout-dark-still.svg": {
       "sha256": "c9369565904a11a244882d830949c51e89d8081321de69cbcba8b112e3902c29",
