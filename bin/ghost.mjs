@@ -181,6 +181,7 @@ import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 import { afterExit, readNote } from "../packages/brand/src/epilogue.js"
+import { tuiSettings } from "../packages/brand/src/tui-settings.js"
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const home = os.homedir()
@@ -1179,6 +1180,10 @@ async function runHost(all, { session = true } = {}) {
   const held = session ? await offerKeys({ keys, routes, addresses: { GHOST_TICKETS_KEY: tickets?.url ?? null, BROMIGOS_TOKEN: account?.store ?? null } }) : null
   if (held) env[OFFER] = held.offer
   prepareLook(env.XDG_CONFIG_HOME)
+  // ghost's start screen from OpenCode's first frame: its TUI plugin in OpenCode's first pass, OpenCode's own footer
+  // (its version) off. Your own TUI plugins and settings stay (packages/brand/src/tui-settings.js).
+  const look = tuiSettings({ file: path.join(env.XDG_CONFIG_HOME, "opencode", "cli.json"), content: process.env.OPENCODE_CLI_CONFIG_CONTENT, adapter: path.join(HARNESS, "adapters", "opencode") })
+  if (look) env.OPENCODE_CLI_CONFIG_CONTENT = look
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())
   // `ghost run` is shown as ghost shows it (bin/run-view.mjs), unless OpenCode's own JSON was asked for.
   const viewed = argv[0] === "run" && !argv.some((arg, at) => arg === "--format=json" || (arg === "--format" && argv[at + 1] === "json"))

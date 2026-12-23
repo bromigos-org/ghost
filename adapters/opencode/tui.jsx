@@ -21,7 +21,8 @@ import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
 import fs from "node:fs"
 import path from "node:path"
-import { findNode, findWordmark } from "../../packages/brand/src/screen.js"
+import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
+import { startScreen as startLayout } from "../../packages/brand/src/start.js"
 import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
@@ -1869,10 +1870,12 @@ function registerTimeline(context, feedFor, useWork, Page, command, title) {
 }
 
 // ghost's own start screen. OpenCode's home screen draws its wordmark in no slot a plugin can claim, so on the home
-// screen ghost finds that wordmark among the screen's parts, by its own drawing (OpenCode 2.4.5's: four rows of
-// "█▀▀█ █▀▀█ ..."), hides it, and puts its start screen in the same place. Nothing is changed when the wordmark is not
-// found as expected (another OpenCode): the screen stays OpenCode's own. The prompt's sample question becomes
-// ghost's, and the footer (OpenCode's version) ghost's line.
+// screen ghost finds that wordmark among the screen's parts, by its own drawing (OpenCode 2.4.5's, in each of the three
+// forms it draws by the terminal's width), hides it, and puts its start screen in the same place, laid out for the
+// width (packages/brand start.js). Nothing is changed when the wordmark is not found as expected (another OpenCode):
+// the screen stays OpenCode's own. The prompt's sample question becomes ghost's, and the footer (OpenCode's version)
+// ghost's line. ghost loads in OpenCode's first plugin pass (bin/ghost.mjs, packages/brand tui-settings.js) and puts
+// the start screen in place as soon as the home screen is drawn, so OpenCode's wordmark is not seen first.
 const VERSION = (() => {
   try {
     return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version ?? null
@@ -1883,32 +1886,31 @@ const VERSION = (() => {
 const PLACEHOLDER = 'Ask the Lead… "What is in flight?"'
 
 function StartScreen(props) {
+  const dims = useTerminalDimensions()
   const c = () => colours(props.context)
-  const art = ART.medium.unicode
   const tone = (key) => ({ G: c().accentText, F: c().canvas, W: c().ink })[key] ?? c().ink3
   const lead = whoOf(null)
+  const layout = createMemo(() => startLayout({ columns: dims().width, rows: dims().height, version: VERSION, company: props.company(), lead: { glyph: lead.mark.glyph, tone: lead.mark.tone, name: lead.name } }))
+  const art = () => (layout().art ? ART[layout().art].unicode : { lines: [], map: [] })
   return (
     <box flexDirection="column" alignItems="center" flexShrink={0}>
-      <For each={art.lines}>
+      <For each={art().lines}>
         {(line, row) => (
           <text wrapMode="none">
             <For each={[...line]}>{(ch, col) => {
-              const key = art.map[row()][col()]
+              const key = art().map[row()]?.[col()]
               return <span style={{ fg: tone(key), bg: key === "F" ? c().accentText : undefined }}>{ch}</span>
             }}</For>
           </text>
         )}
       </For>
-      <text fg={c().ink3} wrapMode="none">
-        {`ghost ${VERSION ?? ""}`}
-        <Show when={props.company()}>{(name) => ` · ${name()}`}</Show>
-        {"  "}<Mark context={props.context} mark={lead.mark} /><span style={{ fg: c().ink2 }}>{` ${lead.name}`}</span>
-      </text>
-      <text fg={c().ink3} wrapMode="none">
-        <span style={{ fg: c().info }}>/tickets</span>{" open cards   "}
-        <span style={{ fg: c().info }}>/fleet</span>{" the fleet, live   "}
-        <span style={{ fg: c().info }}>ctrl+p</span>{" everything else"}
-      </text>
+      <For each={layout().rows}>
+        {(line) => (
+          <text fg={c().ink3} wrapMode="none">
+            <For each={line}>{(part) => <span style={{ fg: c()[part.tone] ?? c().ink3 }}>{part.text}</span>}</For>
+          </text>
+        )}
+      </For>
     </box>
   )
 }
@@ -1925,7 +1927,7 @@ function HomeFooter(props) {
   )
 }
 
-const homeOwner = { current: null }
+const homeOwner = { current: null, drawn: null }
 
 function startScreen(context, feedFor) {
   let placed = null // { parent, logo, ours, dispose }
@@ -1972,7 +1974,7 @@ function startScreen(context, feedFor) {
     // Still in place: nothing to do.
     if (placed && placed.parent.getChildren?.().includes(placed.ours) && !placed.logo.visible) return
     restore()
-    const logo = findWordmark(context.renderer.root)
+    const logo = findHomeLogo(context.renderer.root)
     const parent = logo?.parent
     if (!logo || !parent?.add || !homeOwner.current) return
     const index = parent.getChildren().indexOf(logo)
@@ -2003,7 +2005,23 @@ function startScreen(context, feedFor) {
     } catch {}
   }, 500)
   timer.unref?.()
+  // And at once when the home screen is drawn (its footer, ghost's, says so): a look each frame until the wordmark has
+  // its size and is found, for up to a second, so it is never seen before ghost's start screen.
+  let soon = null
+  homeOwner.drawn = () => {
+    clearInterval(soon)
+    let tries = 60
+    soon = setInterval(() => {
+      try {
+        place()
+      } catch {}
+      if (placed || --tries <= 0 || context.ui.router.current().type !== "home") clearInterval(soon)
+    }, 16)
+    soon.unref?.()
+  }
   return () => {
+    homeOwner.drawn = null
+    clearInterval(soon)
     clearInterval(timer)
     follow(false)
     restore()
@@ -2081,6 +2099,7 @@ export default {
       context.ui.slot({ replace: "home.footer", render: () => {
         // The home screen's own owner: the start screen is drawn with it, so it has the screen's renderer.
         homeOwner.current = getOwner()
+        homeOwner.drawn?.()
         return <HomeFooter context={context} />
       } }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
