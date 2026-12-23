@@ -462,3 +462,50 @@ test("an answer wrapper keeps its siblings; builders are asked for by their card
   await readWork({ items: [{ kind: "builder", key: "card:ACME-7", card: "ACME-7", builder: "bld_a" }], get, company: "acme" })
   assert.ok(asked.includes("/v1/t/acme/builders?open=all&card=ACME-7&limit=50"), asked.join(" "))
 })
+
+test("one item per company: two companies' tickets with the same key stay two, each its own title", () => {
+  const file = (company, title, at) => done("bromigos_act", { tool: "file_ticket", arguments: { company, title } }, JSON.stringify({ answer: { company, ref: "ACME-40", title, result: "filed", by: "vector" } }), at)
+  const two = sessionWork([[say(file("acme", "Fix the cart total", 1), file("beta", "Tidy the beta logs", 2))]])
+  assert.deepEqual(two.map((one) => [one.company, one.card, one.title]), [["acme", "ACME-40", "Fix the cart total"], ["beta", "ACME-40", "Tidy the beta logs"]])
+  assert.equal(new Set(two.map((one) => one.key)).size, 2)
+  // A builder started on one company's ticket is that ticket, and never the other company's.
+  const start = done("bromigos_act", { tool: "start_builder", arguments: { company: "beta", card: "ACME-40" } }, JSON.stringify({ answer: { company: "beta", card: "ACME-40", status: "queued", builder_id: "bld_b", by: "vector" } }), 3)
+  const three = sessionWork([[say(file("acme", "Fix the cart total", 1), file("beta", "Tidy the beta logs", 2), start)]])
+  assert.deepEqual(three.map((one) => [one.kind, one.company, one.title, one.builder ?? null]), [["ticket", "acme", "Fix the cart total", null], ["builder", "beta", "Tidy the beta logs", "bld_b"]])
+  // Filed in one company and seen again with no company named: still the one thing.
+  const plain = done("bromigos_act", { tool: "start_builder", arguments: { card: "ACME-40" } }, JSON.stringify({ answer: { card: "ACME-40", status: "queued", builder_id: "bld_c", by: "vector" } }), 4)
+  assert.deepEqual(sessionWork([[say(file("acme", "Fix the cart total", 1), plain)]]).map((one) => [one.kind, one.company, one.builder]), [["builder", "acme", "bld_c"]])
+  // ghost's own ticket tool names the company in its line: two companies, two items.
+  const ticket = (where, title, at) => done("ticket", { title }, `Filed ACME-40 in ${where} / Web: ${title}`, at)
+  const own = sessionWork([[say(ticket("Acme", "One", 1), ticket("Beta", "Two", 2), ticket("Acme", "One", 3))]])
+  assert.deepEqual(own.map((one) => [one.where, one.title]), [["Acme", "One"], ["Beta", "Two"]])
+  // A company id that is not one is not taken.
+  const odd = done("bromigos_act", { tool: "file_ticket", arguments: { title: "x" } }, JSON.stringify({ answer: { company: "../x", ref: "ACME-41", title: "x", result: "filed", by: "vector" } }), 1)
+  assert.equal(sessionWork([[say(odd)]])[0].company ?? null, null)
+})
+
+test("each item is read in its own company, and opens there", async () => {
+  const asked = []
+  const sessions = { acme: "ses_acme", beta: "ses_beta" }
+  const get = async (route) => {
+    asked.push(route)
+    const resolve = route.match(/^\/v1\/t\/([a-z]+)\/resolve\?ref=plane%3AACME-40$/)
+    if (resolve) return { session_id: sessions[resolve[1]] }
+    const session = route.match(/^\/v1\/t\/([a-z]+)\/sessions\/(ses_[a-z]+)$/)
+    if (session && sessions[session[1]] === session[2]) return { title: `${session[1]}'s session`, snapshot: { lane: "working", phrase: "Writing" }, attempts: [{}], provider_refs: [] }
+    if (route.startsWith("/v1/checks") || route.startsWith("/v1/line")) return { state: "unavailable" }
+    throw Object.assign(new Error("404"), { code: "not_found" })
+  }
+  const items = [
+    { kind: "ticket", key: "card:ACME-40", card: "ACME-40", company: "acme" },
+    { kind: "ticket", key: "card:beta/ACME-40", card: "ACME-40", company: "beta" },
+    { kind: "ticket", key: "card:Beta/ACME-41", card: "ACME-41", where: "Beta" },
+  ]
+  const [one, two, three] = await readWork({ items, get, company: "acme" })
+  assert.deepEqual([one.title, one.open.route], ["acme's session", "/c/acme/s/ses_acme"])
+  assert.deepEqual([two.title, two.open.route], ["beta's session", "/c/beta/s/ses_beta"])
+  assert.ok(asked.includes("/v1/checks?companies=beta") && asked.includes("/v1/line?companies=beta"), asked.join(" "))
+  // Named only by its company's words (ghost's ticket tool): read in this folder's company, as before.
+  assert.ok(asked.includes("/v1/t/acme/resolve?ref=plane%3AACME-41"), asked.join(" "))
+  assert.equal(three.open.route, null)
+})

@@ -595,7 +595,8 @@ request (`GET /v1/t/<company>/resolve`, then `/sessions/<id>`), the builders (`/
 checks on its pull request (`GET /v1/checks`) and its place in the merge line (`GET /v1/line`). It reads again
 when the company's change stream (`GET /v1/t/<company>/changes/stream`) says something it follows changed, and
 once a minute besides, while a session that started work is open (its notices come even with the sidebar
-folded). Nothing is sent. A store that keeps no checks or no
+folded). Each thing is one per company: a ticket filed or a builder started in another company is read and
+opened there (the company its call named), so two companies' tickets with the same key stay two. Nothing is sent. A store that keeps no checks or no
 merge line leaves those steps out; a store that can't be reached keeps the last word with its time, and
 another account sees nothing of it.
 

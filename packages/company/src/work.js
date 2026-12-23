@@ -44,6 +44,8 @@ const opensPr = (command) => {
 }
 const PR_ALONE = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,8}$/
 
+// A company's id from a tool's input or answer: the store's own shape for one (as placeOf takes it), or nothing.
+const companyOf = (...values) => values.find((value) => typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)) ?? null
 // Words from a tool's input or answer: a string, short, or nothing (a model or a script can put anything there).
 const words = (value) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 300) : null)
 const textOf = (part) => (part?.state?.content ?? []).filter((one) => one?.type === "text").map((one) => one.text).join("\n")
@@ -96,10 +98,14 @@ export function opened(part) {
   }
   if (name === "ticket") {
     // Only a ticket it filed ("Filed ACME-12 in ..."): not a preview, one already there, or one refused.
-    const ref = text.match(/^Filed ([A-Z][A-Z0-9]{0,11}-[1-9][0-9]{0,8})\b/)?.[1]
+    const filed = text.match(/^Filed ([A-Z][A-Z0-9]{0,11}-[1-9][0-9]{0,8}) in (.+?) \/ /)
+    const ref = filed?.[1] ?? text.match(/^Filed ([A-Z][A-Z0-9]{0,11}-[1-9][0-9]{0,8})\b/)?.[1]
+    // The company it went to, by the words its line names it with (its name, not its id): another company's
+    // ticket with the same key is another thing.
+    const where = filed?.[2]?.trim().slice(0, 100) || null
     // No address from its words: a title can hold one. Enter opens it through the store (its session, its PR).
     const url = null
-    return ref ? [{ kind: "ticket", key: `card:${ref}`, card: ref, title: words(input.title), url, at }] : []
+    return ref ? [{ kind: "ticket", key: `card:${ref}`, card: ref, title: words(input.title), url, where, at }] : []
   }
   const command = typeof input.command === "string" ? input.command : ""
   if (opensPr(command)) {
@@ -121,7 +127,7 @@ function fromAct(input, answers, at, used = new Set()) {
   if (input.tool === "start_builder") {
     const answer = answers.find((one) => one && !used.has(one) && typeof one.card === "string" && /^[A-Za-z0-9:#/._-]{1,120}$/.test(one.card) && typeof one.status === "string" && (!args.card || one.card === args.card))
     if (answer) used.add(answer)
-    return answer && answer.status !== "refused" ? [{ kind: "builder", key: `card:${answer.card}`, card: answer.card, builder: answer.builder_id ?? null, title: null, at }] : []
+    return answer && answer.status !== "refused" ? [{ kind: "builder", key: `card:${answer.card}`, card: answer.card, company: companyOf(answer.company, args.company), builder: answer.builder_id ?? null, title: null, at }] : []
   }
   if (input.tool === "file_ticket") {
     // The answer with this call's title; one alone is this call's whatever its title (the tracker may tidy it).
@@ -129,7 +135,7 @@ function fromAct(input, answers, at, used = new Set()) {
     const answer = filed.find((one) => args.title && one.title === args.title) ?? (filed.length === 1 ? filed[0] : null)
     if (answer) used.add(answer)
     // No address from what the code returned (any object there could carry one): Enter goes through the store.
-    return answer ? [{ kind: "ticket", key: `card:${answer.ref}`, card: answer.ref, title: words(answer.title) ?? words(args.title), url: null, at }] : []
+    return answer ? [{ kind: "ticket", key: `card:${answer.ref}`, card: answer.ref, company: companyOf(answer.company, args.company), title: words(answer.title) ?? words(args.title), url: null, at }] : []
   }
   return []
 }
@@ -152,8 +158,12 @@ function collect(value, out, depth = 0) {
   }
 }
 
+// Two things on one card are one only in one company: two companies' trackers can give the same key. A thing
+// that names no company is taken for the one that does.
+const sameCompany = (a, b) => (!a.company || !b.company || a.company === b.company) && (!a.where || !b.where || a.where === b.where)
+
 // Every message of every session in the family, oldest first: one entry per thing. A builder started on a
-// ticket this session filed is the same thing (the card), now a builder's.
+// ticket this session filed is the same thing (the card, in the same company), now a builder's.
 export function sessionWork(messageLists) {
   // Every thing started, in the order it happened across the family's sessions.
   const all = []
@@ -166,20 +176,30 @@ export function sessionWork(messageLists) {
   all.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
   const found = new Map()
   const merge = (key, before, item) => found.set(key, { ...before, ...Object.fromEntries(Object.entries(item).filter(([, value]) => value !== null)), key, kind: item.kind === "builder" ? "builder" : before.kind, at: before.at })
+  // The card's thing in this item's company, if there is one yet (never a builder that took its own key).
+  const onCard = (item) => [...found.values()].find((one) => one.card && one.card === item.card && one.key.startsWith("card:") && sameCompany(one, item))
+  // A card's key; another company's thing on the same card gets its own.
+  const cardKey = (item) => (found.has(item.key) ? `card:${item.company ?? item.where ?? "?"}/${item.card}` : item.key)
   for (const item of all) {
     if (item.kind === "builder" && item.builder) {
       // A builder is its own thing, by its id: the first one on a ticket this session filed takes that ticket's
       // place; another builder on the same card is another thing.
       const same = [...found.values()].find((one) => one.builder === item.builder)
-      const ticket = found.get(item.key)
+      const ticket = onCard(item)
       if (same) merge(same.key, same, item)
-      else if (ticket && !ticket.builder) merge(item.key, ticket, item)
-      else found.set(ticket ? `builder:${item.builder}` : item.key, { ...item, key: ticket ? `builder:${item.builder}` : item.key })
+      else if (ticket && !ticket.builder) merge(ticket.key, ticket, item)
+      else {
+        const key = ticket ? `builder:${item.builder}` : cardKey(item)
+        found.set(key, { ...item, key })
+      }
       continue
     }
-    const before = found.get(item.key)
-    if (before) merge(item.key, before, item)
-    else found.set(item.key, item)
+    const before = item.card ? onCard(item) : found.get(item.key)
+    if (before) merge(before.key, before, item)
+    else {
+      const key = item.card ? cardKey(item) : item.key
+      found.set(key, { ...item, key })
+    }
   }
   return [...found.values()].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
 }
@@ -265,28 +285,38 @@ export function changeOf(before, after) {
 const cardRef = (card) => (/^[A-Z][A-Z0-9]{0,11}-[0-9]+$/.test(card ?? "") ? `plane:${card}` : card)
 
 // Where each item stands now: [{ ...item, status, session, open }], `open` the address Enter takes: its pull
-// request, else its session in the company's app. Asks the store for the builders, the checks and the merge
-// line once, and for each item its session.
+// request, else its session in the company's app. Each item is read in its own company (the one its tool call
+// named; else `company`, the folder's), with the same sign-in. Asks the store for the builders, and for the
+// checks and the merge line once per company, and for each item its session.
 export async function readWork({ items, get, company }) {
   if (!items.length) return []
-  const c = encodeURIComponent(company)
+  const companyOf = (item) => item.company ?? company
+  const companies = [...new Set(items.map(companyOf))]
   // Something the store doesn't know is nothing to say (null); a store that is away or refuses says so.
   const quiet = (route) => get(route).catch((error) => (error.code === "not_found" ? null : Promise.reject(error)))
   // The checks and the line: a store without the route (404) or that keeps none (state unavailable) leaves those
   // steps out; one that is away fails the whole read, so the last word stays rather than a step going back.
-  const [builders, checks, line] = await Promise.all([
-    // Each card's own builders (the store narrows by card), so an older one is never out of a newest-50 window.
-    Promise.all([...new Set(items.filter((item) => item.kind === "builder" && item.card).map((item) => item.card))].map((card) =>
-      quiet(`/v1/t/${c}/builders?open=all&card=${encodeURIComponent(card)}&limit=50`))).then((lists) => ({ builders: lists.flatMap((list) => list?.builders ?? []) })),
-    quiet(`/v1/checks?companies=${c}`),
-    quiet(`/v1/line?companies=${c}`),
-  ])
-  const runs = checks?.runs ?? []
-  const repos = line?.state === "ok" ? (line.repos ?? []) : []
+  const read = Object.fromEntries(
+    await Promise.all(
+      companies.map(async (one) => {
+        const c = encodeURIComponent(one)
+        const [builders, checks, line] = await Promise.all([
+          // Each card's own builders (the store narrows by card), so an older one is never out of a newest-50 window.
+          Promise.all([...new Set(items.filter((item) => companyOf(item) === one && item.kind === "builder" && item.card).map((item) => item.card))].map((card) =>
+            quiet(`/v1/t/${c}/builders?open=all&card=${encodeURIComponent(card)}&limit=50`))).then((lists) => lists.flatMap((list) => list?.builders ?? [])),
+          quiet(`/v1/checks?companies=${c}`),
+          quiet(`/v1/line?companies=${c}`),
+        ])
+        return [one, { rows: builders, runs: checks?.runs ?? [], repos: line?.state === "ok" ? (line.repos ?? []) : [] }]
+      }),
+    ),
+  )
   return Promise.all(
     items.map(async (item) => {
+      const company = companyOf(item)
+      const c = encodeURIComponent(company)
+      const { rows, runs, repos } = read[company]
       // Its own builder by id; else the newest on its card (the store lists the newest change first).
-      const rows = builders?.builders ?? []
       // A builder whose id was recorded is that one or none (never another on the same card).
       const builder = item.builder ? rows.find((row) => row.builder_id === item.builder) ?? null : (item.card && rows.find((row) => row.card?.replace(/^(plane|linear):/, "") === item.card)) || null
       // A recorded builder is looked up only by what is its own (its session, its pull request), never by its card.
