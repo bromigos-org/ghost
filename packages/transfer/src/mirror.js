@@ -1,4 +1,4 @@
-// ghost finds your Claude Code, Codex, Copilot CLI and Gemini CLI sessions by itself and keeps them current: each one this computer has
+// ghost finds your Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions by itself and keeps them current: each one this computer has
 // is a mirror, listed with ghost's own sessions, updated as more work happens in it, and continued in ghost
 // as a fork that keeps its link to the source.
 //
@@ -36,6 +36,7 @@ import path from "node:path"
 import { sessionFileName } from "../../session/src/index.js"
 import { bundleStore, HISTORY_NOTE, leftoverSecrets, makeBrief, makeBundle, scrubTurn } from "./bundle.js"
 import { refOf, TOOL_NAMES } from "./discover.js"
+import { CURSOR } from "./cursor.js"
 import { GEMINI } from "./gemini.js"
 import { READERS, readGeminiCli, readRecords } from "./read.js"
 import { toGhostText } from "./write.js"
@@ -201,7 +202,8 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
     const kept = meta.history ? readJson(historyFile(meta), null) : null
     if (kept && kept.offset === meta.offset) return remember(meta, kept)
     if (meta.tool === GEMINI) return keepGemini(meta, readGeminiCli(meta.file))
-    const reader = READERS[meta.tool]()
+    // Cursor's transcript does not name its session; the mirror knows it from the file's name.
+    const reader = READERS[meta.tool](meta.tool === CURSOR ? { meta: { id: meta.id } } : undefined)
     const size = fs.statSync(meta.file).size
     let dropped = 0
     let count = 0
@@ -600,6 +602,17 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
         list.push(project)
         const chats = path.join(project, "chats")
         if (fs.lstatSync(chats, { throwIfNoEntry: false })?.isDirectory()) list.push(chats)
+      }
+    }
+    // Cursor's projects folder, each project and its agent-transcripts folder, never through a link.
+    const cursor = roots[CURSOR]
+    const isDir = (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
+    if (cursor && isDir(cursor)) {
+      list.push(cursor)
+      for (const project of sub(cursor).slice(-500)) {
+        const transcripts = path.join(project, "agent-transcripts")
+        if (!isDir(project) || !isDir(transcripts)) continue
+        list.push(project, transcripts, ...sub(transcripts).filter(isDir).slice(-500))
       }
     }
     // Before a folder exists, watch where it will appear.
