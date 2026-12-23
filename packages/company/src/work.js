@@ -44,9 +44,9 @@ const opensPr = (command) => {
 }
 const PR_ALONE = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,8}$/
 
-// Words from a tool's input or answer: a string, short, or nothing (a model or a script can put anything there).
 // A company's id from a tool's input or answer: the store's own shape for one (as placeOf takes it), or nothing.
 const companyOf = (...values) => values.find((value) => typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)) ?? null
+// Words from a tool's input or answer: a string, short, or nothing (a model or a script can put anything there).
 const words = (value) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 300) : null)
 const textOf = (part) => (part?.state?.content ?? []).filter((one) => one?.type === "text").map((one) => one.text).join("\n")
 const jsonOf = (text) => {
