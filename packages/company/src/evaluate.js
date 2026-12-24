@@ -131,6 +131,10 @@ export function evaluationRows({ answer, company, columns = 80, unicode = true, 
       row(ink(plain(date(day.at), 7).padEnd(8)), ...kinds.map(([key, mark, role]) => ink(mark.repeat(cells(day[key], most, room)), role)),
         ink(` ${kinds.filter(([key]) => key === "ghosts" || known(day[key])).map(([key]) => num(day[key])).join(" + ")}`), ink(day.partial ? " so far" : "", "muted"))
     }
+    // Which repositories the bars count: a ghost's work is known everywhere, everyone else's only where a merge line runs.
+    const named = part.landed?.others_split?.repos
+    const where = (Array.isArray(named) ? named : []).map((repo) => plain(repo, 40)).filter(Boolean)
+    if (others || split) for (const line of wrap(`Counted: ghosts in every repository, everyone else in ${where.length ? where.join(", ") : `some (which: ${UNKNOWN})`}.`, width)) row(ink(line, "muted"))
   }
 
   const work = part.at_work ?? {}

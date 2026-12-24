@@ -60,6 +60,10 @@ test("the page: a bar a day, an hour nobody read apart from a low one, and every
   assert.match(one, /█ ghosts {2}▓ everyone else$/m)
   assert.match(one, /^Dec 23 .* 12 \+ 28$/m, "a store that can't tell who gives one number for the rest")
   assert.doesNotMatch(one, /changes landed/)
+  assert.match(one, /^Counted: ghosts in every repository, everyone else in some \(which: not known\)\.$/m)
+  const told = answer()
+  told.by_company[0].landed.others_split = { state: "ok", repos: ["app", "site\u001b[31m"] }
+  assert.match(draw(told).join("\n"), /^Counted: ghosts in every repository, everyone else in app, site \[31m\.$/m)
   assert.match(page, /^█\?▁ {2}now 6 of 8, 4 ready$/m)
   assert.match(page, /^Started +40 +\? +10 min/m, "the day before isn't known: a question mark, not a zero")
   assert.match(page, /^big-one +█████····· 50% +·········· \? +125%, 40%$/m)
