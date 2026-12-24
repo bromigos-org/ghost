@@ -45,6 +45,9 @@ test("the reading says what the counts hold, and not known where there is none",
     "No end was ever told for 2 more.",
     'The largest hold now: 14 cards, "Your answer". What it costs in starts is not known.',
   ])
+  const guessed = part()
+  Object.assign(guessed.at_work, { usual_run_s: 1860 }).day.now.untold = 7
+  assert.equal(readingOf(guessed)[3], "That is an estimate: 7 of the runs never told their end and count for 31 min, the others' mean.")
   const bare = readingOf({ state: "ok", at_work: { state: "unavailable", reason: "No tick has told it." } })
   assert.deepEqual(bare, ["How many ghosts were at work is not known: No tick has told it."])
   assert.deepEqual(readingOf({ state: "unavailable", reason: "Nothing recorded yet." }), ["Nothing recorded yet."])
