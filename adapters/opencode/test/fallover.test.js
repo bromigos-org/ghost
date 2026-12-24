@@ -1,14 +1,18 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { test } from "node:test"
 import { createFallover, CONTINUE_TEXT } from "../lib/fallover.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
-import { LAB_SHORT } from "../../../packages/jobs/src/index.js"
+import { liveRows } from "../server.js"
+import { LAB_SHORT, noteSpent, readSpent } from "../../../packages/jobs/src/index.js"
 
 const RESETS = Date.parse("2026-12-06T23:00:00Z")
 const failed = (sessionID, error) => ({ type: "session.execution.failed", data: { sessionID, error } })
 const QUOTA = { type: "provider.quota", status: 429, message: "The usage limit has been reached", response: { body: JSON.stringify({ error: { type: "usage_limit_reached", resets_at: RESETS / 1000 } }) } }
 
-function rig({ agent = "lead", model = "chatgpt-main", start = Date.parse("2026-12-06T20:00:00Z") } = {}) {
+function rig({ agent = "lead", model = "chatgpt-main", start = Date.parse("2026-12-06T20:00:00Z"), spentFile = null, chains = null, onServers = null } = {}) {
   let clock = start
   const sink = memorySink()
   const log = createEventLog({ sinks: [sink] })
@@ -22,7 +26,7 @@ function rig({ agent = "lead", model = "chatgpt-main", start = Date.parse("2026-
       interrupt: async () => calls.push(["interrupt"]),
     },
   }
-  const fallover = createFallover({ ctx: () => ctx, provider: "lab", log, now: () => clock, options: { timeZone: "America/Los_Angeles" } })
+  const fallover = createFallover({ ctx: () => ctx, provider: "lab", log, now: () => clock, spentFile, onServers, options: { timeZone: "America/Los_Angeles", ...(chains ? { chains } : {}) } })
   return { fallover, calls, sessions, events: () => sink.events, tick: (ms) => (clock += ms) }
 }
 
@@ -103,4 +107,67 @@ test("a session started on its agent runs on the agent's live model, and that is
   assert.deepEqual(calls, [LAB_SHORT])
   assert.equal(sink.events.find((e) => e.type === "model.switched").data.from, "chatgpt-main")
   fallover.close()
+})
+
+test("a plan that ran out is remembered: the next ghost starts past it, asks it again in time, and forgets it once it works", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-spent-"))
+  const spentFile = path.join(dir, "ghost-shift", "plans.json")
+  const chains = { lead: ["chatgpt-main", "copilot-gpt-main", "local"] }
+  const first = rig({ spentFile, chains })
+  assert.equal(first.fallover.spent(), null)
+  await first.fallover.handle(failed("s1", QUOTA))
+  first.fallover.close()
+  assert.deepEqual(JSON.parse(fs.readFileSync(spentFile, "utf8")), { chatgpt: { until: "2026-12-06T23:00:00.000Z", resets_at: "2026-12-06T23:00:00.000Z", at: "2026-12-06T20:00:00.000Z" } })
+  assert.equal(fs.statSync(spentFile).mode & 0o777, 0o600)
+
+  let again = 0
+  const next = rig({ spentFile, chains, model: "copilot-gpt-main", start: Date.parse("2026-12-06T21:00:00Z"), onServers: () => again++ })
+  const live = (r) => liveRows(null, { fallover: { chains } }, null, r.fallover.spent()).get("lead")
+  assert.equal(live(next).model, "copilot-gpt-main", "past the spent plan")
+  await next.fallover.handle({ type: "session.execution.succeeded", data: { sessionID: "s1" } })
+  assert.equal(live(next).model, "copilot-gpt-main", "another plan's success says nothing of it")
+  next.sessions.s1.model.id = "chatgpt-main"
+  await next.fallover.handle({ type: "session.execution.succeeded", data: { sessionID: "s1" } })
+  assert.equal(live(next).model, "chatgpt-main", "it works again")
+  assert.equal(again, 1)
+  assert.deepEqual(JSON.parse(fs.readFileSync(spentFile, "utf8")), {})
+  next.fallover.close()
+
+  // A reset days away: asked again after six hours, for a plan can be back early.
+  noteSpent(spentFile, "chatgpt", { until: RESETS + 5 * 86400_000, resets_at: null }, RESETS)
+  assert.equal(readSpent(spentFile, RESETS + 5.9 * 3600_000).size, 1)
+  assert.equal(readSpent(spentFile, RESETS + 6.1 * 3600_000).size, 0)
+  // Every other choice out: what only an earlier ghost saw is asked before the session pauses.
+  const last = rig({ spentFile, chains: { lead: ["chatgpt-main", "copilot-gpt-main"] }, model: "copilot-gpt-main", start: RESETS + 1000 })
+  await last.fallover.handle(failed("s1", { type: "provider.quota", status: 402, message: "quota_exceeded" }))
+  assert.deepEqual(last.calls[0], ["switch", "chatgpt-main"])
+  last.fallover.close()
+  fs.writeFileSync(spentFile, "not json")
+  assert.equal(readSpent(spentFile).size, 0)
+})
+
+test("ghost run learns that a session finished after its move, and only then", async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ghost-run-")), "run.json")
+  process.env.GHOST_RUN_NOTE = file
+  try {
+    const r = rig()
+    await r.fallover.handle({ type: "session.execution.succeeded", data: { sessionID: "s1" } })
+    assert.equal(fs.existsSync(file), false, "never moved")
+    await r.fallover.handle(failed("s1", QUOTA))
+    assert.equal(fs.existsSync(file), false, "moved, not finished")
+    await r.fallover.handle({ type: "session.execution.succeeded", data: { sessionID: "s1" } })
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { finished_on: LAB_SHORT })
+    await r.fallover.handle(failed("s1", { type: "provider.auth", status: 401, message: "bad key" }))
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { finished_on: null })
+    r.fallover.close()
+    const child = rig()
+    child.sessions.s1.parentID = "ses_caller"
+    fs.rmSync(file)
+    await child.fallover.handle(failed("s1", QUOTA))
+    await child.fallover.handle({ type: "session.execution.succeeded", data: { sessionID: "s1" } })
+    assert.equal(fs.existsSync(file), false, "a job's end is not the run's")
+    child.fallover.close()
+  } finally {
+    delete process.env.GHOST_RUN_NOTE
+  }
 })

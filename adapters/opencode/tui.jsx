@@ -17,6 +17,8 @@ import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile 
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
 import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
+import { TextRenderable } from "@opentui/core"
+import { barLines } from "../../packages/company/src/index.js"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
 import fs from "node:fs"
@@ -2110,11 +2112,27 @@ function exitNote(context) {
   })
 }
 
+// A code block marked `bars` in an answer, drawn as bars once it is whole (packages/company bars.js); OpenCode's own
+// block when it holds no chart, or when OpenCode's renderer is not there or not as we know it.
+function charts(context) {
+  try {
+    return context.markdown?.registerCodeBlockRenderer("bars", (block, { defaultRender }) => {
+      if (block.closed === false) return defaultRender()
+      try {
+        const lines = barLines(block.text, { columns: Math.max(40, (context.renderer.width ?? 80) - 12), measure: (text) => Bun.stringWidth(text) })
+        if (lines) return new TextRenderable(context.renderer, { content: lines.join("\n"), fg: context.theme.text.base, width: "100%", height: lines.length, wrapMode: "none", marginTop: 1, flexShrink: 0 })
+      } catch {}
+      return defaultRender()
+    })
+  } catch {}
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
     const [panel, update] = context.storage.store("ghost.company", { initial: { collapsed: false } })
     const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
+    charts(context)
     context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
 
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.

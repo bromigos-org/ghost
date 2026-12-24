@@ -3,14 +3,17 @@
 
 import { MARKS, TONE_ROLES } from "../../brand/src/index.js"
 import { displayName, ROLES } from "./registry.js"
+import { planOf } from "./plans.js"
 import { DEFAULT_SERVER, parseRung, qualify, resolveAll, served } from "./routing.js"
+import { spentRungs } from "./spent.js"
 
 // gateway: { checked: boolean, models: string[] | null, error?: string, url? }
 // servers: the named servers (ghost.json "servers"), { <name>: { url, checked, models | null, error? } };
 //          none means the gateway is the only server, as before
 // claude: packages/claude claudeStatus(), when ghost.json connects your Claude Code
+// spent: the plans that ran out (readSpent), which jobs are not started on; plans: the config's own rung -> plan map
 // models: the config's role -> model id map; chains: the config's own chains
-export function doctorModels({ gateway = { checked: false, models: null }, servers = null, engines = new Set(), claude = null, models = {}, chains = {} } = {}) {
+export function doctorModels({ gateway = { checked: false, models: null }, servers = null, engines = new Set(), claude = null, models = {}, chains = {}, plans = {}, spent = null } = {}) {
   const names = Object.keys(servers ?? {}).filter((name) => name !== DEFAULT_SERVER)
   let available = gateway.checked && gateway.models ? new Set(gateway.models) : null
   let down = null
@@ -27,7 +30,7 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
       else down.add(name)
     }
   }
-  const rows = resolveAll({ available, engines, models, chains, servers: names, ...(down ? { down } : {}) })
+  const rows = resolveAll({ available, engines, models, chains, servers: names, ...(down ? { down } : {}), spent: spentRungs(spent, { plans, models, servers: names }) })
   const stateOf = (server) => (server === DEFAULT_SERVER ? gateway : servers?.[server])
   const upOf = (server) => {
     const state = stateOf(server)
@@ -37,7 +40,8 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
   const roles = roleNames.map((role) => {
     const { server, model } = parseRung(role, models, names)
     const state = stateOf(server)
-    return { role, server, model, up: upOf(server), served: state?.models ? served(model, new Set(state.models)) : null }
+    const out = spent?.get(planOf(role, plans, models, names))
+    return { role, server, model, up: upOf(server), served: state?.models ? served(model, new Set(state.models)) : null, ...(out ? { spent: { resets_at: out.resets_at } } : {}) }
   })
   const serverRows = [
     { name: DEFAULT_SERVER, url: gateway.url ?? null, checked: Boolean(gateway.checked), up: upOf(DEFAULT_SERVER), models: gateway.models?.length ?? null, error: gateway.error ?? null },
@@ -46,6 +50,7 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
   return { gateway, servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
 }
 
+const clock = (iso) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
 // `text` on lines no wider than `columns`, broken only between words; the lines after the first start after
@@ -116,7 +121,7 @@ export function formatDoctor(report, { unicode = true, paint = (_role, text) => 
   out.push("")
   const noGateway = named.length && !g.checked && !g.url
   const up = (role) =>
-    role.up === null ? (noGateway && role.server === DEFAULT_SERVER ? "no gateway set" : "not checked") : !role.up ? "no" : role.served === false ? "yes, but it does not list this model" : "yes"
+    role.spent ? `plan spent${role.spent.resets_at ? `, resets ${clock(role.spent.resets_at)}` : ""}` : role.up === null ? (noGateway && role.server === DEFAULT_SERVER ? "no gateway set" : "not checked") : !role.up ? "no" : role.served === false ? "yes, but it does not list this model" : "yes"
   const roles = (report.roles ?? []).filter((role) => role.server !== null)
   if (roles.length) {
     const lines = table(["ROLE", "SERVER", "MODEL", "UP NOW"], roles.map((role) => [role.role, role.server, role.model, up(role)]))
