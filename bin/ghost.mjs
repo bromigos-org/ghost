@@ -172,7 +172,7 @@ import { createImporter, transcript as importBody } from "../adapters/opencode/l
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
 import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
-import { placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
+import { keptCompany, learnCompany, placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
 import { companyHere, companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
@@ -420,29 +420,60 @@ export function contextAdds(folder, user = userConfig()) {
 }
 
 function contextHomes(user = userConfig()) {
-  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), plugins: PLUGINS, rulesFor: (folder) => rulesFile(stateHome, companyOf(user)(folder), accountConfig(user, { where: userConfigPath() })?.store) }
+  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), plugins: PLUGINS, rulesFor: (folder) => rulesFile(stateHome, rulesCompanyOf(user, folder), accountConfig(user, { where: userConfigPath() })?.store) }
 }
 
 // The company a folder belongs to: ghost.json "companyFolders", else GHOST_COMPANY, else "company", else personal.
 const companyOf = (user) => companyResolver({ company: user.company ?? null, folders: user.companyFolders ?? {} })
 
-// Your company's rules, read again from its pages when an hour old, before a session in one of its folders
-// starts (packages/account rules.js). Quiet and short: no sign-in, no store or no answer within 5 s leaves the
-// file as it was.
+// Whether ghost.json or GHOST_COMPANY names the company of `folder`: an entry of "companyFolders" holding it,
+// GHOST_COMPANY or "company" (as companyResolver reads them). "personal" named there is a choice, and stays.
+function namesCompany(user, folder) {
+  const named = (name) => typeof name === "string" && /^[a-z0-9][a-z0-9-]*$/.test(name)
+  if (named(process.env.GHOST_COMPANY) || named(user.company)) return true
+  const where = path.resolve(folder)
+  return Object.entries(user.companyFolders ?? {}).some(([prefix, name]) => {
+    const at = path.resolve(prefix === "~" || prefix.startsWith("~/") ? path.join(home, prefix.slice(1)) : prefix)
+    return named(name) && (where === at || where.startsWith(`${at}${path.sep}`))
+  })
+}
+
+// The company whose rules a session in `folder` reads: the folder's, else (a folder nothing names) the company of
+// your sign-in as ghost last learned it from the store (rules.js learnCompany), so any folder has its rules.
+function rulesCompanyOf(user, folder) {
+  const company = companyOf(user)(folder)
+  if (namesCompany(user, folder)) return company
+  const store = accountConfig(user, { where: userConfigPath() })?.store
+  return (store && keptCompany(stateHome, store)?.company) || company
+}
+
+// Your company's rules, read again from its central pages when an hour old, before a session starts and before
+// `ghost context` lists them (packages/account rules.js). A folder nothing names follows your sign-in's company.
+// Quiet and short: no sign-in, no store or no answer within 5 s leaves the file as it was. Answers what happened:
+// { file, company, state, why?, learned? } (`learned`: what the store said of your sign-in's companies), or null
+// when the rules are off or there is no session store.
 async function companyRulesNow(folder, user = userConfig()) {
   if (user.context?.instructions === false || user.context?.companyRules === false) return null
   const account = accountConfig(user, { where: userConfigPath() })
-  const company = companyOf(user)(folder)
-  const file = account ? rulesFile(stateHome, company, account.store) : null
-  if (!file) return null
+  if (!account) return null
   const deadline = Date.now() + 5000
-  const timeout = new Promise((resolve) => setTimeout(() => resolve({ file, state: "stale", why: "no answer within 5 s" }), 5000).unref())
+  const late = (value) => new Promise((resolve) => setTimeout(() => resolve(value), Math.max(0, deadline - Date.now())).unref())
   const token = () => accessToken({ configFile: userConfigPath() }).catch(() => null)
+  let company = companyOf(user)(folder)
+  let learned = null
+  if (!namesCompany(user, folder)) {
+    const kept = keptCompany(stateHome, account.store)
+    const asking = learnCompany({ stateHome, store: account.store, token }).catch((error) => ({ company: kept?.company ?? null, companies: kept?.companies ?? [], state: "stale", why: error.message }))
+    learned = await Promise.race([asking, late({ company: kept?.company ?? null, companies: kept?.companies ?? [], state: "stale", why: "no answer within 5 s" })])
+    company = learned.company ?? company
+  }
+  const file = rulesFile(stateHome, company, account.store)
+  if (!file) return { file: null, company, state: "off", why: learned?.why ?? "no company", learned }
   const work = refreshRules({ store: account.store, token, company, file, deadline }).catch((error) => ({ file, state: "stale", why: error.message }))
-  const done = await Promise.race([work, timeout])
+  const done = await Promise.race([work, late({ file, state: "stale", why: "no answer within 5 s" })])
   // A company folder always has the file, so a later read fills it for sessions already running.
   if (!fs.existsSync(file)) placeholderRules(file, company)
-  return done
+  return { ...done, company, learned }
 }
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
@@ -778,7 +809,12 @@ async function main(argv) {
   if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "context" || command === "skills") {
-    const env = { cwd: process.cwd(), user: userConfig(), homes: contextHomes(), log: (line) => console.log(line), error: (line) => console.error(line) }
+    const user = userConfig()
+    // `ghost context` reads your company's rules from its central pages first, so a computer or folder that never
+    // ran a session here shows them too, with where they came from.
+    const folder = command === "context" ? path.resolve(rest.find((arg) => !arg.startsWith("--")) ?? ".") : null
+    const rules = folder ? await companyRulesNow(folder, user).catch((error) => ({ file: null, state: "stale", why: error.message })) : null
+    const env = { cwd: process.cwd(), user, homes: contextHomes(user), rules, log: (line) => console.log(line), error: (line) => console.error(line) }
     return (command === "context" ? contextCommand : skillsCommand)(rest, env)
   }
   if (command === "install") {
