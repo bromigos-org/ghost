@@ -49,18 +49,30 @@ project you worked on in Claude Code starts in ghost with the same rules. ghost 
 
 Nothing is sent anywhere. The files are read on your computer, as the tool they came from reads them.
 
-**Your company's rules.** A company that keeps its rules on its pages (its Dossiers in BRODEC: the pages named
-`company-rules-<topic>`, or the index `company-rules` alone) has them in every ghost session in its folders. With
-your sign-in (`ghost login`) and your session store in ghost.json (`"account"`), ghost reads those pages before a
-session starts, when the copy it has is an hour old, and keeps their words in
-`$XDG_STATE_HOME/ghost-shift/rules/<company>.md` (readable by you only), which OpenCode reads like your own
-instructions. The company is the folder's (`"companyFolders"`, else `GHOST_COMPANY`, else `"company"`); a folder of
-your own has none. A ghost that serves sessions in several folders (`ghost serve`) gives them the rules of the folder
-it started in, as it does your project's memory. No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts
-anyway. Only pages a person of the company made and last changed count: while one a ghost or another agent made or
-last edited is among them, ghost keeps the copy it has rather than read part of the rules, so an agent's own text
-never becomes its rules. The rules are information: they never
-widen what a job may do.
+**Your company's rules.** A company keeps its standing rules in one central place: its pages (its Dossiers in
+BRODEC: the pages named `company-rules-<topic>`, or the index `company-rules` alone). With your sign-in
+(`ghost login`) and your session store in ghost.json (`"account"`), every ghost session has them, in any folder and
+on any computer you sign in on: ghost reads those pages before a session starts, and before `ghost context` lists
+them, when the copy it has is an hour old, and keeps their words in
+`$XDG_STATE_HOME/ghost-shift/rules/<store>/<company>.md` (readable by you only), which OpenCode reads like your own
+instructions. They come from the central pages, not from a tool's memory index on this computer: a folder that
+never ran a session, on a computer that never saw the company, has them as soon as you are signed in.
+
+Whose rules: the folder's company when ghost.json names one (`"companyFolders"`, else `GHOST_COMPANY`, else
+`"company"`; `"personal"` named there means none). A folder nothing names follows the company of your sign-in, as
+the store says (its `/v1/me`): one company, that one; several, none, and `ghost context` says to name the folder's
+company in `"companyFolders"` or `"company"`. ghost keeps what the store said beside the rules for an hour, and
+keeps it when the store does not answer. A ghost that serves sessions in several folders (`ghost serve`) gives them
+the rules of the folder it started in, as it does your project's memory.
+
+`ghost context` shows the rules file and where its words came from: the company's central rules pages, read with
+your sign-in, how long ago, and why a read just now did not happen (not signed in, no answer, a company that keeps
+no rules pages yet). `ghost context --json` has the same under `"rules"`.
+
+No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts anyway. Only pages
+a person of the company made and last changed count: while one a ghost or another agent made or last edited is
+among them, ghost keeps the copy it has rather than read part of the rules, so an agent's own text never becomes
+its rules. The rules are information: they never widen what a job may do.
 
 ## Turn parts off, or add more
 

@@ -28,17 +28,83 @@ export const MAX_HTML = 200_000
 const COMPANY_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 const HOST_RE = /^[a-z0-9.-]{1,253}(:\d{1,5})?$/
 
-// Where one company's rules, from one store, are kept on this computer; null for none. The folder is the store's
+// The folder one store's rules are kept in on this computer; null for an address ghost can't use. It is the store's
 // host and a digest of its whole address, so two stores on one host never share it.
-export function rulesFile(stateHome, company, store) {
+export function rulesDir(stateHome, store) {
   let url = null
   try {
     url = new URL(store)
   } catch {}
   const host = url?.host.toLowerCase() ?? ""
-  if (!COMPANY_RE.test(company ?? "") || company === "personal" || !HOST_RE.test(host)) return null
+  if (!HOST_RE.test(host)) return null
   const digest = crypto.createHash("sha256").update(url.href.replace(/\/+$/, "")).digest("hex").slice(0, 10)
-  return path.join(stateHome, "ghost-shift", "rules", `${host.replace(":", "_")}-${digest}`, `${company}.md`)
+  return path.join(stateHome, "ghost-shift", "rules", `${host.replace(":", "_")}-${digest}`)
+}
+
+// Where one company's rules, from one store, are kept on this computer; null for none.
+export function rulesFile(stateHome, company, store) {
+  const dir = rulesDir(stateHome, store)
+  if (!COMPANY_RE.test(company ?? "") || company === "personal" || !dir) return null
+  return path.join(dir, `${company}.md`)
+}
+
+// The company of your sign-in, for a folder that names none (no "companyFolders" entry, no GHOST_COMPANY, no
+// "company"): the store's /v1/me lists the companies your account belongs to ({ tenants: [{ slug, role }] }, as
+// ownerproof.js reads it). One company: that one, so every folder you work in has its rules. None or several:
+// none, since ghost can't tell which company's rules a folder of yours follows; "company" or "companyFolders" in
+// ghost.json says. Answers { company, companies }; throws (a DossierError) when the store doesn't answer.
+export async function signedInCompany({ store, token, fetchImpl = fetch }) {
+  const me = await storeCall({ store, token, path: "/v1/me", fetchImpl })
+  if (!Array.isArray(me?.tenants)) throw new Error("the store did not say which companies your sign-in belongs to")
+  const companies = [...new Set(me.tenants.map((tenant) => tenant?.slug).filter((slug) => typeof slug === "string" && COMPANY_RE.test(slug) && slug !== "personal"))].sort()
+  return { company: companies.length === 1 ? companies[0] : null, companies }
+}
+
+// What ghost last learned of your sign-in's company from one store, kept beside its rules (`company.json`, readable
+// by you only), so a session's settings name the same rules without asking the store again.
+export const companyFile = (stateHome, store) => {
+  const dir = rulesDir(stateHome, store)
+  return dir ? path.join(dir, "company.json") : null
+}
+
+// { company, companies, at } as kept, or null when nothing is kept or the file can't be read.
+export function keptCompany(stateHome, store) {
+  const file = companyFile(stateHome, store)
+  if (!file) return null
+  try {
+    const kept = JSON.parse(fs.readFileSync(file, "utf8"))
+    const companies = Array.isArray(kept?.companies) ? kept.companies.filter((slug) => typeof slug === "string" && COMPANY_RE.test(slug)) : []
+    const company = typeof kept?.company === "string" && COMPANY_RE.test(kept.company) && companies.includes(kept.company) ? kept.company : null
+    return { company, companies, at: Number.isFinite(kept?.at) ? kept.at : 0 }
+  } catch {
+    return null
+  }
+}
+
+export function keepCompany(stateHome, store, { company, companies }, now = Date.now()) {
+  const file = companyFile(stateHome, store)
+  if (!file) return
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const temp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(temp, `${JSON.stringify({ company, companies, at: now })}\n`, { mode: 0o600 })
+  fs.renameSync(temp, file)
+}
+
+// The company a folder that names none follows, as last learned from the store, asked again when that is missing or
+// an hour old. { company, companies, state: "asked" | "kept" | "stale" | "off", why? }. A store that doesn't answer
+// keeps what was learned before (`stale`); signed out, nothing is asked (`off`).
+export async function learnCompany({ stateHome, store, token, maxAgeMs = RULES_MAX_AGE_MS, now = () => Date.now(), fetchImpl = fetch }) {
+  const kept = keptCompany(stateHome, store)
+  if (kept && now() - kept.at < maxAgeMs) return { ...kept, state: "kept" }
+  const bearer = typeof token === "function" ? await token() : token
+  if (!bearer) return { company: kept?.company ?? null, companies: kept?.companies ?? [], state: "off", why: "not signed in" }
+  try {
+    const found = await signedInCompany({ store, token: bearer, fetchImpl })
+    keepCompany(stateHome, store, found, now())
+    return { ...found, state: "asked" }
+  } catch (error) {
+    return { company: kept?.company ?? null, companies: kept?.companies ?? [], state: "stale", why: String(error?.message ?? error) }
+  }
 }
 
 // The file before any read: a company folder always has one, so a read later fills it for running sessions.
