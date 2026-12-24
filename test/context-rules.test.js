@@ -18,14 +18,20 @@ const ACCESS_OLD = "tok-cy"
 const id = (n) => `pg_${String(n).padStart(26, "0")}`
 
 // A stand-in for the session store's people's port, mirroring the store's own code as published in the public
-// Ghost Shift repository (github.com/bromigos-org/ghost-shift at d8328f0c1d96, read 2026-12-24):
-//   GET /v1/me                          { schema: 1, sub, tenants: [{ slug, role }] }, and 400 for any query string
-//                                       (sessions/sessions.py:12383-12388; tenants_of, sessions.py:3169-3173)
+// Ghost Shift repository (github.com/bromigos-org/ghost-shift at d8328f0c1d96, sessions/sessions.py, read
+// 2026-12-24), in the store's order (People.handle, sessions.py:12159-12169):
+//   1. 404 for a path it does not serve, before any sign-in (sessions.py:12162-12166, _route_method 10511-10626)
+//   2. 405 for a verb the route does not take: /v1/me GET (10512), /v1/t/<company>/pages GET or POST (10545-10546),
+//      /v1/t/<company>/pages/<id> GET (the default, 10625)
+//   3. 401 for a token it does not take (UNAUTHORIZED, 8640)
+//   4. GET /v1/me: 400 for any query string, else { schema: 1, sub, tenants: [{ slug, role }] } (12383-12388;
+//      tenants_of, 3169-3173)
+//   5. 404 for a company the account is not a member of (the not_a_member_or_unknown refusal, 12467-12469)
 //   GET /v1/t/<company>/pages           { pages: [{ page_id, name, title }] } (rules.js fetchRules)
 //   GET /v1/t/<company>/pages/<id>      { page, version, versions, declaration } (rules.js fetchRules, byPeople)
-// Like the store: 401 for a token it does not take (sessions.py:8640), 404 for a company the account is not a member
-// of or a path it does not serve (sessions.py:8642, the not_a_member_or_unknown refusal), 405 for any verb but GET
-// (sessions.py:8643; stricter than the store, which also takes POST on the pages list ghost never sends).
+//   POST /v1/t/<company>/pages          the store saves a page from a valid body and answers 400 for one it can't
+//                                       read (12559-12566). ghost never writes a page: this stand-in saves none and
+//                                       answers every POST 400, and the last test asserts no verb but GET was asked.
 // Unverified: the live store was not called from this sandbox.
 let server
 let store
@@ -39,20 +45,25 @@ const pages = {
   gamma: [{ page_id: id(4), name: "roadmap", declaration: { title: "Roadmap", widgets: [] } }],
 }
 const asked = []
+const everAsked = []
 before(async () => {
   server = http.createServer((req, res) => {
     const reply = (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value))
-    const { pathname } = new URL(req.url, "http://x")
+    const { pathname, search } = new URL(req.url, "http://x")
     asked.push(`${req.method} ${pathname}`)
-    if (req.method !== "GET") return reply(405, { error: { code: "method_not_allowed", message: "method not allowed" } })
+    everAsked.push(req.method)
+    const listed = /^\/v1\/t\/([a-z0-9-]+)\/pages(?:\/([^/]+))?$/.exec(pathname)
+    if (pathname !== "/v1/me" && !listed) return reply(404, { error: { code: "not_found", message: "not found" } })
+    const verbs = pathname === "/v1/me" || listed[2] ? ["GET"] : ["GET", "POST"]
+    if (!verbs.includes(req.method)) return reply(405, { error: { code: "method_not_allowed", message: "method not allowed" } })
     const sub = { [`Bearer ${ACCESS}`]: "acct-ana", [`Bearer ${ACCESS_TWO}`]: "acct-bo", [`Bearer ${ACCESS_OLD}`]: "acct-cy" }[req.headers.authorization] ?? null
     if (!sub) return reply(401, { error: { code: "unauthorized", message: "unauthorized" } })
+    if (pathname === "/v1/me" && search) return reply(400, { error: { code: "bad_request", message: "bad request" } })
     // acct-cy's store answers without the companies list: ghost must not guess one from it.
-    if (pathname === "/v1/me" && new URL(req.url, "http://x").search) return reply(400, { error: { code: "bad_request", message: "bad request" } })
     if (pathname === "/v1/me") return reply(200, sub === "acct-cy" ? { schema: 1, sub } : { schema: 1, sub, tenants: tenants[sub] ?? [] })
-    const listed = /^\/v1\/t\/([a-z0-9-]+)\/pages(?:\/([^/]+))?$/.exec(pathname)
-    const member = listed && (tenants[sub] ?? []).some((tenant) => tenant.slug === listed[1])
+    const member = (tenants[sub] ?? []).some((tenant) => tenant.slug === listed[1])
     if (!member) return reply(404, { error: { code: "not_found", message: "not found" } })
+    if (req.method === "POST") return reply(400, { error: { code: "bad_request", message: "bad request" } })
     const shelf = pages[listed[1]] ?? []
     if (!listed[2]) return reply(200, { pages: shelf.map(({ page_id, name, declaration }) => ({ page_id, name, title: declaration.title })) })
     const page = shelf.find((one) => one.page_id === listed[2])
@@ -177,5 +188,18 @@ describe("ghost context shows the company's rules from its central pages", () =>
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it("the stand-in refuses as the store does, and ghost only ever read", async () => {
+    const ask = async (method, where, token) => (await fetch(`${store}${where}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {} })).status
+    const sofar = everAsked.length
+    assert.equal(await ask("GET", "/v1/you"), 404) // an unserved path, before any sign-in
+    assert.equal(await ask("DELETE", "/v1/t/acme/pages"), 405)
+    assert.equal(await ask("POST", `/v1/t/acme/pages/${id(1)}`), 405)
+    assert.equal(await ask("GET", "/v1/me", "tok-nobody"), 401)
+    assert.equal(await ask("GET", "/v1/me?x=1", ACCESS), 400)
+    assert.equal(await ask("GET", "/v1/t/gamma/pages", ACCESS), 404) // not a member
+    assert.equal(await ask("POST", "/v1/t/acme/pages", ACCESS), 400) // no page it can save
+    assert.deepEqual(everAsked.slice(0, sofar).filter((method) => method !== "GET"), [])
   })
 })

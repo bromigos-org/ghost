@@ -11,17 +11,19 @@ import { tempDir } from "../../../test/temp.js"
 const STORE = "https://sessions.example.org"
 
 // The store's /v1/me as the store's own code answers it, as published in the public Ghost Shift repository
-// (github.com/bromigos-org/ghost-shift at d8328f0c1d96, sessions/sessions.py:12383-12388, read 2026-12-24):
-// { schema: 1, sub, tenants: [{ slug, role }] }, and 400 for any query string. Like the store: 401 for a token it
-// does not take (sessions.py:8640), 404 for any other path here, 405 for anything but GET. Unverified: the live store
-// was not called from this sandbox.
+// (github.com/bromigos-org/ghost-shift at d8328f0c1d96, sessions/sessions.py, read 2026-12-24), in its order
+// (People.handle, sessions.py:12159-12169): 404 for a path it does not serve, before any sign-in; 405 for a verb
+// /v1/me does not take (only GET, _route_method 10512); 401 for a token it does not take (8640); 400 for any query
+// string; else { schema: 1, sub, tenants: [{ slug, role }] } (12383-12388; tenants_of, 3169-3173). Unverified: the
+// live store was not called from this sandbox.
 function fakeMe(tenants, { asked = [] } = {}) {
   const fetchImpl = async (url, init = {}) => {
-    asked.push(new URL(url).pathname)
+    const { pathname, search } = new URL(url)
+    asked.push(pathname)
+    if (pathname !== "/v1/me") return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404 })
     if ((init.method ?? "GET") !== "GET") return new Response(JSON.stringify({ error: { message: "method not allowed" } }), { status: 405 })
     if (init.headers?.authorization !== "Bearer tok") return new Response(JSON.stringify({ error: { message: "unauthorized" } }), { status: 401 })
-    if (new URL(url).search) return new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 })
-    if (new URL(url).pathname !== "/v1/me") return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404 })
+    if (search) return new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 })
     return new Response(JSON.stringify({ schema: 1, sub: "acct-ana", tenants }))
   }
   return { fetchImpl, asked }
@@ -31,12 +33,16 @@ test("one company on the sign-in is the company; several or none is none", async
   assert.deepEqual(await signedInCompany({ store: STORE, token: "tok", fetchImpl: fakeMe([{ slug: "acme", role: "member" }]).fetchImpl }), { company: "acme", companies: ["acme"] })
   assert.deepEqual(await signedInCompany({ store: STORE, token: "tok", fetchImpl: fakeMe([{ slug: "beta", role: "owner" }, { slug: "acme", role: "member" }]).fetchImpl }), { company: null, companies: ["acme", "beta"] })
   assert.deepEqual(await signedInCompany({ store: STORE, token: "tok", fetchImpl: fakeMe([]).fetchImpl }), { company: null, companies: [] })
+  // One company listed twice (two roles) is still one company, so it is the folder's.
+  assert.deepEqual(await signedInCompany({ store: STORE, token: "tok", fetchImpl: fakeMe([{ slug: "acme", role: "member" }, { slug: "acme", role: "owner" }]).fetchImpl }), { company: "acme", companies: ["acme"] })
+  // An entry that is not a company (null, no slug, a slug that is not text) is skipped, not counted.
+  assert.deepEqual(await signedInCompany({ store: STORE, token: "tok", fetchImpl: fakeMe([null, { role: "member" }, { slug: 7 }, { slug: "acme", role: "member" }]).fetchImpl }), { company: "acme", companies: ["acme"] })
   // A slug ghost can't use, or "personal", is not a company.
   assert.deepEqual(await signedInCompany({ store: STORE, token: "tok", fetchImpl: fakeMe([{ slug: "Acme Inc" }, { slug: "personal" }, { slug: "acme" }]).fetchImpl }), { company: "acme", companies: ["acme"] })
   await assert.rejects(signedInCompany({ store: STORE, token: "wrong", fetchImpl: fakeMe([{ slug: "acme" }]).fetchImpl }), /run ghost login/)
   // The stand-in refuses what the store refuses: a query on /v1/me, another path, another verb.
   await assert.rejects(storeCall({ store: STORE, token: "tok", path: "/v1/me?x=1", fetchImpl: fakeMe([]).fetchImpl }), /answered 400/)
-  await assert.rejects(storeCall({ store: STORE, token: "tok", path: "/v1/you", fetchImpl: fakeMe([]).fetchImpl }), /no such Dossier/)
+  await assert.rejects(storeCall({ store: STORE, token: "wrong", path: "/v1/you", fetchImpl: fakeMe([]).fetchImpl }), /no such Dossier/)
   await assert.rejects(storeCall({ store: STORE, token: "tok", method: "POST", path: "/v1/me", fetchImpl: fakeMe([]).fetchImpl }), /answered 405/)
   const noList = async () => new Response(JSON.stringify({ sub: "acct-ana" }))
   await assert.rejects(signedInCompany({ store: STORE, token: "tok", fetchImpl: noList }), /did not say which companies/)
