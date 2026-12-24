@@ -11,7 +11,7 @@ const hour = (n, at_work, limit = 8) => ({ at: `2026-12-24T${String(n).padStart(
 
 const part = (over = {}) => ({
   company: "acme", state: "ok", timezone: "UTC",
-  landed: { days: [{ at: "2026-12-23", ghosts: 12, line: 40, others: 28, partial: false }, { at: "2026-12-24", ghosts: 3, line: null, others: null, partial: true }] },
+  landed: { days: [{ at: "2026-12-23", ghosts: 12, builders: 24, updates: 4, others: 28, partial: false }, { at: "2026-12-24", ghosts: 3, builders: null, updates: null, others: null, partial: true }] },
   at_work: { state: "ok", now: 6, limit: 8, ready: 4, hours: [hour(10, 8), hour(11, null, null), hour(12, 0.2)], day: { now: { at_work: 5.5, limit: 8, known_h: 20, free_while_ready_h: 31.2 }, before: null } },
   funnel: { steps: STEPS, day: { now: steps(["ready", 50, null, null], ["started", 40, 600, 38], ["landed", 12, 7200, 12], ["live", 0, null, 0]), before: null }, week: { now: steps(["ready", 300, null, null]), before: null } },
   runs: {
@@ -37,6 +37,7 @@ const draw = (from, more = {}) => evaluationLines({ answer: from, company: "acme
 test("the reading says what the counts hold, and not known where there is none", () => {
   assert.deepEqual(readingOf(part()), [
     "In the last 24 hours ghosts started 40 tickets (31 the day before), 12 landed (the same the day before) and 0 went live.",
+    "On 2026-12-23, 40 changes landed: 12 by ghosts, 24 by people and their builders and 4 version updates.",
     "On average 5.5 ghosts were at work of 8 allowed, read for 20 of the 24 hours.",
     "Places stood free for 31 h in all while a ready ticket had not started. Why each had not is not known.",
     'The slowest step was the way to "Landed": a median of 2 h, over 12 timed.',
@@ -52,8 +53,13 @@ test("the reading says what the counts hold, and not known where there is none",
 test("the page: a bar a day, an hour nobody read apart from a low one, and every plan but the lab's own", () => {
   const page = draw(answer()).join("\n")
   assert.match(page, /^How Acme is doing {2}read Thu 4:00 PM$/m)
-  assert.match(page, /^Dec 23 {2}█{20}▒{48} 12 \+ 28$/m)
+  assert.match(page, /^Dec 23 {2}█{20}▓{40}░{7} 12 \+ 24 \+ 4$/m)
+  assert.match(page, /On Dec 23, 40 changes landed/)
   assert.match(page, /^Dec 24 {2}█{5} 3 so far$/m, "a day the line's count isn't known for shows the ghosts' alone, with no zero")
+  const one = draw(answer({ landed: { days: [{ at: "2026-12-23", ghosts: 12, builders: null, updates: null, others: 28 }] } })).join("\n")
+  assert.match(one, /█ ghosts {2}▓ everyone else$/m)
+  assert.match(one, /^Dec 23 .* 12 \+ 28$/m, "a store that can't tell who gives one number for the rest")
+  assert.doesNotMatch(one, /changes landed/)
   assert.match(page, /^█\?▁ {2}now 6 of 8, 4 ready$/m)
   assert.match(page, /^Started +40 +\? +10 min/m, "the day before isn't known: a question mark, not a zero")
   assert.match(page, /^big-one +█████····· 50% +·········· \? +125%, 40%$/m)
@@ -71,15 +77,24 @@ test("plain ASCII without UTF-8, lines no wider than a narrow terminal, colour o
   assert.match(narrow.join("\n"), /^[\x20-\x7e\n]*$/)
   const painted = draw(answer(), { paint: (role, text) => `<${role}>${text}</>` }).join("\n")
   assert.match(painted, /<brand>How Acme is doing<\/><muted> {2}read/)
+  assert.match(painted, /<ok> {2}█<\/><muted> ghosts<\/><accent> {2}▓<\/>/, "the legend's marks in the bars' own colours")
   const nasty = draw(answer({ held: { now: [{ section: "waiting", waits_for: "a\u001b[2Jb\nc", count: 1 }], largest: null } })).join("\n")
   assert.match(nasty, /1 {2}a \[2Jb c$/m)
   assert.doesNotMatch(nasty, /\u001b/)
 })
 
+test("a wide terminal gets two halves side by side, each part whole", () => {
+  const wide = draw(answer(), { columns: 194 })
+  assert.ok(wide.every((line) => line.length <= 194), wide.find((line) => line.length > 194))
+  assert.ok(wide.length < draw(answer()).length * 0.75, "it is that much shorter")
+  assert.match(wide.join("\n"), /^- In the last 24 hours.* {4,}Runs that ended without their work pushed, 7 days$/m)
+  for (const part of [/Landed a day {2}█ ghosts/, /^Live +0 /m, /ChatGPT plan +week 63% used/, /2\. Work waiting to be published/]) assert.match(wide.join("\n"), part)
+})
+
 test("an answer with parts missing still draws", () => {
   const lines = draw({ by_company: [{ company: "acme", state: "ok" }] })
   assert.match(lines.join("\n"), /How acme is doing {2}read at an unknown time/)
-  assert.match(lines.join("\n"), /Machines, 24 hours\nnot known/)
+  assert.match(lines.join("\n"), /Machines, 24 hours {2}booked: processor, memory\nnot known/)
   assert.equal(draw({}).at(-1), "- The store has nothing to read for this company yet.")
 })
 

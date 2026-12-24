@@ -280,7 +280,7 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   nothing with work ready, or failed, marked ✕. `s`, `m`, `l` hide or show a line; `b` switches the lines from box
   glyphs (the default) to Braille. It reads the statistics every five minutes.
 - **Evaluate the system.** `/evaluate`, or "Evaluate the system" in the command list, and `ghost evaluate` in a
-  terminal: what landed each day (ghosts, and everyone else where the store reads the merge line), ghosts at work by
+  terminal: what landed each day (ghosts, people and their builders, and version updates, where the store knows the merge line), ghosts at work by
   hour against the limit, how many tickets reached each step from ready to live and the median time between steps,
   runs that ended without their work pushed and why, what holds the open cards, the machines, every plan's use and
   reset, and the next three unlocks by hours lost, each with its ticket. The page starts with a plain reading.
@@ -728,6 +728,11 @@ ghost evaluate                    # charts and a plain reading of the last day a
 ghost evaluate --company acme     # another company of yours
 ghost evaluate --json             # the numbers behind it, as the store sent them
 ```
+
+<img src="media/evaluate-200.png" width="100%" alt="ghost's evaluation page in a wide terminal, on made-up numbers: a plain reading, what landed each day by ghosts, people and updates, ghosts at work by hour, the steps from ready to live, runs that ended without their work pushed, what holds the cards, machines, plans and the next unlocks">
+
+From 150 columns the page is two halves side by side; [at 80](media/evaluate-80.png) it is one. People's changes and
+their builders' are one number: a builder working with your sign-in lands its changes under your name.
 
 One answer of your company's session store (`GET /v1/evaluation`, the agents repository's docs/sessions.md), read
 with your own sign-in; no model is asked. Code writes the reading, from counts alone: a cause is named only as the

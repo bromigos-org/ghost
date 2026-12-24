@@ -1796,9 +1796,10 @@ function evaluationPage(reading, width) {
   const frame = instrumentFrame(width, "EVALUATION  /  THE SYSTEM", { ...reading, data: answer, notice: reading.data?.unavailable ?? reading.notice })
   if (answer) {
     const wrap = (text, room) => wrapLines(text, room, Bun.stringWidth)
-    for (const row of evaluationRows({ answer, company: reading.slug, columns: frame.size, wrap, ...evaluationTimes() })) {
+    for (const row of evaluationRows({ answer, company: reading.slug, columns: frame.size, wrap, measure: Bun.stringWidth, ...evaluationTimes() })) {
       frame.line(...row.map(({ text, role }) => partOf(text, role ? evaluationTones[role] : "ink")))
     }
+    frame.line()
   }
   return frame.finish("PgUp/PgDn scroll  ·  Esc back")
 }
