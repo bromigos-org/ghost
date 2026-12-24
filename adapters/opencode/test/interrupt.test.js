@@ -140,8 +140,20 @@ const movedOn = (r) => {
 }
 
 test("the interruption tests' wait fails, naming what it waited for, when its marker never arrives", async () => {
-  await assert.rejects(settle(() => false, 20, "a marker that never comes"), { message: "timed out after 20 ms waiting for: a marker that never comes" })
-  await settle(() => true, 20, "a marker already there")
+  // Through the hub: a move whose next run's start OpenCode never publishes. No job.returned is recorded either way,
+  // so only the wait tells "the hub read it and the job goes on" from "the hub never got that far".
+  const r = await rig()
+  r.opencode.publish(longRetry("ses_job"))
+  await settle(() => r.opencode.prompts.some((p) => p.sessionID === "ses_job"), 2000, "fallover's carry-on prompt")
+  await settle(() => r.runs().includes("ended:interrupted"), 2000, "the hub to record the interruption fallover made")
+  await assert.rejects(settle(() => movedOn(r), 200, "the hub to record the job's interruption and its next run"), {
+    message: "timed out after 200 ms waiting for: the hub to record the job's interruption and its next run",
+  })
+  assert.equal(r.returned().length, 0, "an absent return here proves nothing: the marker never came")
+  // Once OpenCode publishes the start, the same wait sees it.
+  r.opencode.publish({ type: "session.execution.started", data: { sessionID: "ses_job" } })
+  await settle(() => movedOn(r), 2000, "the hub to record the job's interruption and its next run")
+  await r.detach()
 })
 
 test("an interruption ghost requested to move a job to another model is not the job's end; its real end is returned once", async () => {
