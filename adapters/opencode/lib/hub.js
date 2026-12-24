@@ -15,6 +15,7 @@ import { createRelay } from "./relay.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
+import { createCutOff } from "./cutoff.js"
 import { permissionRules } from "./permissions.js"
 import { fromAgentId, policyOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
@@ -160,6 +161,15 @@ function createHub(options, { applySteer, tool, forget }) {
       })
       .catch((error) => console.error(`ghost: monitors could not be started again: ${error.message}`))
 
+  // Sessions a ghost that is gone left in the middle of a turn say so (lib/cutoff.js), at the same moments.
+  const cutOff = options.events ? createCutOff({ events: options.events, own: hub.engineSocket, may: () => primary() && monitorResume !== null, onCut: () => accountWatch?.nudge() }) : null
+  const sayCutOff = () =>
+    void (primary() && cutOff ? cutOff.look() : Promise.resolve([]))
+      .then((cut) => {
+        if (cut.length) console.error(`ghost: ${cut.length} session${cut.length === 1 ? " was" : "s were"} cut off when ghost ended; send ${cut.length === 1 ? "it" : "them"} on with a message`)
+      })
+      .catch((error) => console.error(`ghost: sessions cut off could not be marked: ${error.message}`))
+
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
   const offReviews = log.subscribe((event) => hub.reviews.seen(event))
@@ -256,9 +266,13 @@ function createHub(options, { applySteer, tool, forget }) {
       controlStarted ??= startControl()
       await controlStarted
       if (!monitorResume && options.events) {
-        monitorResume = setInterval(resumeMonitors, 60_000)
+        monitorResume = setInterval(() => {
+          resumeMonitors()
+          sayCutOff()
+        }, 60_000)
         monitorResume.unref?.()
         resumeMonitors()
+        sayCutOff()
       }
       // Watched once the control socket is settled: only the process holding it keeps the mirror.
       if (hub.mirror && !mirrorWatch) {
