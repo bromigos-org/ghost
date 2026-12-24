@@ -55,6 +55,13 @@ jobs:
         env:
           CHANNEL: ${{ matrix.channel }}
         run: node contract/environment.mjs "$CHANNEL" && node contract/connected.mjs "$CHANNEL" && node contract/trust.mjs "$CHANNEL"
+      - name: OpenCode's exit lines, as recorded, and held back by ghost
+        id: epilogue
+        continue-on-error: ${{ matrix.channel == 'dev' }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        # A version with no recording of its own (the nightly) is held to the pin's: a changed epilogue fails.
+        run: node contract/epilogue.mjs "$CHANNEL"
       - name: Your own Claude Code program gets ghost's text as text
         if: ${{ matrix.channel == 'pin' }}
         # Anthropic's published program, against a stand-in model service on the runner with a made-up key.
@@ -82,9 +89,10 @@ jobs:
           box
           node contract/sandbox.mjs "$CHANNEL"
       - name: Say what OpenCode's nightly broke
-        if: ${{ matrix.channel == 'dev' && (steps.serve.outcome == 'failure' || steps.keys.outcome == 'failure' || steps.sandbox.outcome == 'failure') }}
+        if: ${{ matrix.channel == 'dev' && (steps.serve.outcome == 'failure' || steps.keys.outcome == 'failure' || steps.epilogue.outcome == 'failure' || steps.sandbox.outcome == 'failure') }}
         env:
           SERVE: ${{ steps.serve.outcome }}
           KEYS: ${{ steps.keys.outcome }}
+          EPILOGUE: ${{ steps.epilogue.outcome }}
           SANDBOX: ${{ steps.sandbox.outcome }}
-        run: echo "::warning title=OpenCode nightly::a contract check fails on OpenCode's nightly build (serve $SERVE, keys $KEYS, sandbox $SANDBOX); the pinned OpenCode is what ghost ships, and this is the early warning before a release of OpenCode"
+        run: echo "::warning title=OpenCode nightly::a contract check fails on OpenCode's nightly build (serve $SERVE, keys $KEYS, epilogue $EPILOGUE, sandbox $SANDBOX); the pinned OpenCode is what ghost ships, and this is the early warning before a release of OpenCode"
