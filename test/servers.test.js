@@ -78,6 +78,8 @@ describe("an old single-gateway ghost.json", () => {
       // Where your ghost's builder signature reads its key (packages/account/src/ownerproof.js) came later too, the
       // same for every sample but the paths.
       for (const plugin of rest.plugins ?? []) {
+        // Added on 24 December 2026: where plans that ran out are remembered (packages/jobs/src/spent.js).
+        if (plugin.options?.spentFile) assert.match(plugin.options.spentFile, /ghost-shift[/]plans[.]json$/), delete plugin.options.spentFile
         if (!plugin.options?.ownerProof) continue
         assert.deepEqual(Object.keys(plugin.options.ownerProof), ["stateDir", "configFile", "servers"])
         delete plugin.options.ownerProof
