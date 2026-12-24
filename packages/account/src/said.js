@@ -58,8 +58,11 @@ const headOf = (order) => letters(new RegExp(`^${POLITE}(?:${VERBS[order.act]})\
 
 // The keys pressed in the prompt since it was last sent or emptied: what was typed there, never what was pasted, taken
 // from the history or completed. pressed(key) for each key of the terminal's; typed(message): the message's order was.
+// A terminal that doesn't mark a paste sends it as keys, all at once. So up to the key behind the order's word no three
+// may come at once; keys that waited for a busy screen do too, and then the order isn't taken as yours.
 const STAYS = new Set(["left", "right", "home", "end", "delete", "shift", "leftshift", "rightshift", "capslock"])
-export function createKeys() {
+const AT_ONCE_MS = 8
+export function createKeys({ now = () => performance.now() } = {}) {
   let keys = []
   return {
     pressed(key) {
@@ -67,13 +70,21 @@ export function createKeys() {
       if (STAYS.has(name) && !key.ctrl && !key.meta && !key.option) return
       if (key?.ctrl || key?.meta || key?.option || key?.super) keys = []
       else if (name === "backspace") keys.pop()
-      else if ([...name].length === 1) keys.push(name)
+      else if ([...name].length === 1) keys.push({ name, at: now() })
       else keys = []
     },
     typed(message) {
       const order = orderIn(message)
       const head = order && headOf(order)
-      return Boolean(head) && letters(keys.join("")).startsWith(head)
+      if (!head) return false
+      let last = 0
+      for (let seen = ""; last < keys.length && seen.length < head.length; last++) {
+        seen += letters(keys[last].name)
+        if (!head.startsWith(seen) || (last === keys.length - 1 && seen !== head)) return false
+      }
+      if (!last) return false
+      const atOnce = keys.slice(1, last + 1).map((key, n) => key.at - keys[n].at < AT_ONCE_MS)
+      return !atOnce.some((quick, n) => quick && atOnce[n - 1])
     },
     sent: () => (keys = []),
   }

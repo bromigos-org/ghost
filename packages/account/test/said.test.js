@@ -43,10 +43,13 @@ test("anything else is none", () => {
 })
 
 test("the order itself is typed key by key, never pasted or taken from the history", () => {
-  const press = (keys, name, more = {}) => keys.pressed({ name, ...more })
+  let time = 0
+  const press = (keys, name, more = {}, gap = 30) => ((time += gap), keys.pressed({ name, ...more }))
+  // A terminal that doesn't mark a paste sends its text as keys, all at once.
+  const unmarked = (text) => (keys) => { for (const one of text) press(keys, one === " " ? "space" : one.toLowerCase(), {}, 0) }
   const type = (keys, text) => { for (const one of text) one === " " ? press(keys, "space") : press(keys, one.toLowerCase(), { shift: one !== one.toLowerCase() }) }
   const after = (message, ...steps) => {
-    const keys = createKeys()
+    const keys = createKeys({ now: () => time })
     for (const step of steps) typeof step === "string" ? type(keys, step) : step(keys)
     return keys.typed(message)
   }
@@ -59,6 +62,10 @@ test("the order itself is typed key by key, never pasted or taken from the histo
   assert.equal(after("tell the lead to stop GS-12"), false)
   assert.equal(after("please stop GS-12", "please "), false, "the order pasted behind a polite word")
   assert.equal(after("stop GS-12", "GS-12"), false)
+  for (const order of ["stop GS-12", "please stop GS-12", "do PROJ-5", "tell the lead that PROJ-5 can wait"]) assert.equal(after(order, unmarked(order)), false, "a paste the terminal doesn't mark")
+  for (const [own, pasted] of [["please ", "stop GS-12"], ["please ", "do PROJ-5"], ["s", "top GS-12"], ["tell the ", "lead that PROJ-5 can wait"]]) assert.equal(after(own + pasted, own, unmarked(pasted)), false, own)
+  assert.equal(after("stop GS-12", "stop ", unmarked("GS-12")), true, "the number alone, behind your own word")
+  assert.equal(after("stop GS-12", "sto", (k) => press(k, "p", {}, 1), " GS-12"), true, "two keys at once happen")
   assert.equal(after("stop GS-12", "x", (k) => press(k, "backspace")), false)
   assert.equal(after("stop GS-12", "stop", (k) => press(k, "u", { ctrl: true })), false, "emptied, then pasted")
   assert.equal(after("stop GS-12", "stop", (k) => press(k, "up")), false, "the history")

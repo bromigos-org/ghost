@@ -607,8 +607,8 @@ secrets, sign-ins, roles and approvals are never taken this way, and each act is
 A text the Lead reads (a page, a mail, a ticket, a file, a job's answer) can't start one of these, whatever it says:
 ghost signs only when its own screen saw you type the order and press Enter on exactly that message, in that session,
 and then only that one act, once. What you paste behind your own order (a number, the words for the lead) goes along; a
-message pasted whole or taken from the prompt's history doesn't count, nor does an order of an earlier start of ghost in
-a session you continue. So a repository's command, an MCP prompt, `ghost run`, `ghost serve`, your phone and a ghost started inside
+message pasted whole (also in a terminal that sends a paste as keys) or taken from the prompt's history doesn't
+count, nor does an order of an earlier start of ghost in a session you continue. So a repository's command, an MCP prompt, `ghost run`, `ghost serve`, your phone and a ghost started inside
 another ghost never get one either. Everything else goes as it did: the call is VECTOR's, or it is refused and says what to
 type. Your company has to turn this on in its store (`ghost_owner_acts`, off by default); needs bromigOS's tools with
 `put_first`. The same limit as above holds: a program that runs as you on this computer could type, or read the key.
