@@ -62,6 +62,8 @@
 //                                       ~/.agents/skills, pack one as a zip for Claude or ChatGPT (docs/context.md)
 //   ghost skills [lock|sync] ...        public skills pinned by commit and digest, licence-checked and scanned,
 //                                       then installed from a lock file (docs/context.md)
+//   ghost install <folder> [--force]    install an Agent Plugin (plugin.json, skills/, mcp.json) for every session:
+//                                       its skills read, its MCP servers in ghost.json (docs/context.md)
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
 //                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
 //                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`
@@ -171,6 +173,7 @@ import { placeholderRules, refreshRules, rulesFile } from "../packages/account/s
 import { companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
+import { installCommand } from "../packages/plugins/src/install.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { automaticMounts, runSandboxed, sandboxFlags, signInExposed } from "../packages/box/src/index.js"
@@ -189,6 +192,9 @@ const dataHome = process.env.XDG_DATA_HOME || path.join(home, ".local", "share")
 const configHome = process.env.XDG_CONFIG_HOME || path.join(home, ".config")
 const stateHome = process.env.XDG_STATE_HOME || path.join(home, ".local", "state")
 const ROOT = path.join(dataHome, "ghost-shift")
+// Agent Plugins `ghost install` installed, and the folder each may keep its own data in (${PLUGIN_DATA}).
+const PLUGINS = path.join(ROOT, "plugins")
+const PLUGIN_DATA = path.join(ROOT, "plugin-data")
 
 export const SYSTEM_OPENCODE = "/usr/lib/ghost-shift/opencode/bin/opencode"
 
@@ -403,7 +409,7 @@ export function contextAdds(folder, user = userConfig()) {
 }
 
 function contextHomes(user = userConfig()) {
-  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), rulesFor: (folder) => rulesFile(stateHome, companyOf(user)(folder), accountConfig(user, { where: userConfigPath() })?.store) }
+  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), plugins: PLUGINS, rulesFor: (folder) => rulesFile(stateHome, companyOf(user)(folder), accountConfig(user, { where: userConfigPath() })?.store) }
 }
 
 // The company a folder belongs to: ghost.json "companyFolders", else GHOST_COMPANY, else "company", else personal.
@@ -756,6 +762,18 @@ async function main(argv) {
   if (command === "context" || command === "skills") {
     const env = { cwd: process.cwd(), user: userConfig(), homes: contextHomes(), log: (line) => console.log(line), error: (line) => console.error(line) }
     return (command === "context" ? contextCommand : skillsCommand)(rest, env)
+  }
+  if (command === "install") {
+    return installCommand(rest, {
+      cwd: process.cwd(),
+      pluginsDir: PLUGINS,
+      dataDir: PLUGIN_DATA,
+      readConfig: () => userConfig(),
+      writeConfig: writeUserConfig,
+      configFile: userConfigPath(),
+      log: (line) => console.log(line),
+      error: (line) => console.error(line),
+    })
   }
   if (command === "mcp") {
     return mcpCommand(rest, {
