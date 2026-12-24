@@ -22,7 +22,7 @@ import path from "node:path"
 
 // The variable that says where ghost's screen notes an order; empty in every other ghost, and in one started inside another.
 export const TYPED = "GHOST_TYPED"
-export const NOTED_MS = 15_000
+export const NOTED_MS = 60_000
 export const SAID_MS = 10 * 60_000
 const ORDER_MAX = 300
 const WORDS_MAX = 1000
