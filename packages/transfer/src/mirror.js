@@ -73,6 +73,12 @@ export function companyResolver({ company = null, folders = {}, env = process.en
   }
 }
 
+// The company a command typed in `folder` is about, as a session there belongs to it: null when it is no company's.
+export function companyHere(config = {}, { env = process.env, folder = process.cwd() } = {}) {
+  const name = companyResolver({ company: config.company ?? null, folders: config.companyFolders ?? {}, env })(folder)
+  return name === PERSONAL ? null : name
+}
+
 const writeJson = (file, value) => {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(value)}\n`, { mode: 0o600 })
