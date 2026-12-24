@@ -54,6 +54,8 @@ function stringMap(value, where) {
 // The plugin's own program: a relative command with a "/" is in the plugin's folder and stays there.
 function program(command, roots, where) {
   const filled = fill(command, roots, where)
+  // Which program runs is the plugin's to say, not the environment's.
+  if (filled.includes("{env:")) throw new Error(`${where}: "${command}" names its program by an environment variable; give the program itself`)
   if (!filled.includes("/") || path.isAbsolute(filled)) {
     if (path.isAbsolute(filled) && filled !== path.resolve(filled)) throw new Error(`${where}: "${command}" is not a plain path`)
     return filled

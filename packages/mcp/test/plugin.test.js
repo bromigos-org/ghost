@@ -57,6 +57,7 @@ test("refuses what it cannot use as written, naming the server and why", () => {
     [{ mcpServers: { s: { type: "stdio", command: "x", cwd: "${PLUGIN_ROOT}/../.." } } }, /must stay inside the plugin's folder/],
     [{ mcpServers: { s: { type: "stdio", command: "x", cwd: "${PLUGIN_DATA}/../x" } } }, /must stay inside \$\{PLUGIN_DATA\}/],
     [{ mcpServers: { s: { type: "stdio", command: "x", args: ["${A:-b}"] } } }, /"\$\{A:-b\}" is not a variable ghost can fill/],
+    [{ mcpServers: { s: { type: "stdio", command: "${TOOLS}/x" } } }, /names its program by an environment variable/],
     [{ mcpServers: { s: { type: "http" } } }, /"url" is the server's address/],
     [{ mcpServers: { s: { type: "http", url: "ftp://x.example.com" } } }, /"url" is the server's http\(s\) address/],
     [{ mcpServers: { s: { type: "http", url: "https://x.example.com", headers: ["a"] } } }, /headers maps a name to text/],

@@ -98,7 +98,10 @@ export function installPlugin(source, { pluginsDir, dataDir, readConfig, writeCo
   let had = null
   try {
     had = readPlugin(target)
-  } catch {}
+  } catch {
+    // Nothing installed there, or a copy whose manifest no longer reads: --force replaces either, and the
+    // message below says only what it can.
+  }
   if (fs.existsSync(target) && !force) throw new Error(`${plugin.name}${had ? ` ${had.version}` : ""} is installed already in ${target}; --force replaces it`)
 
   const mcp = readMcp(plugin.root)
