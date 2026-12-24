@@ -489,7 +489,8 @@ it appears.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
   `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
   `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
-  `personal` bucket of its own; ghost never guesses a company. Each company's mirrors, histories and
+  `personal` bucket of its own; ghost never guesses a company. `ghost dossiers`, `ghost evaluate`, `ghost history` and
+  `ghost continue` follow the same rule for the folder you type them in, unless you give `--company`. Each company's mirrors, histories and
   bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
   `.../bundles/<company>/`). The session list itself (the event log) holds each mirror's folder, time,
   masked first line and company, as it does for ghost's own sessions.

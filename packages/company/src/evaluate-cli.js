@@ -11,6 +11,7 @@ import { painter, terminal } from "../../brand/src/index.js"
 import { saveEvaluation } from "./evaluate-page.js"
 import { evaluationLines, evaluationOf, evaluationTimes, readEvaluation } from "./evaluate.js"
 import { wrapLines } from "./wrap.js"
+import { companyHere } from "../../transfer/src/mirror.js"
 
 export const EVALUATE_USAGE = "usage: ghost evaluate [--company C] [--json] [--save]"
 const COMPANY_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -32,12 +33,12 @@ const NO_STORE = [
   "(ghost doctor --models --check) and what your own sessions used (ghost stats).",
 ].join("\n")
 
-export async function evaluateCommand(args, { config, configFile, env = process.env, fetchImpl = fetch, token, term = terminal(), zone, log = console.log, error = console.error }) {
+export async function evaluateCommand(args, { config, configFile, env = process.env, folder = process.cwd(), fetchImpl = fetch, token, term = terminal(), zone, log = console.log, error = console.error }) {
   const got = parse(args)
   if (!got) return error(EVALUATE_USAGE), 2
   const account = accountConfig(config, { env, where: configFile })
   if (!account?.store) return error(`${NO_STORE}\n\nWith a company: ghost login, then in ${configFile}  "account": { "store": "https://sessions.example.org" }`), 2
-  const company = got.company ?? env.GHOST_COMPANY ?? config.company ?? null
+  const company = got.company ?? companyHere(config, { env, folder })
   if (!COMPANY_RE.test(company ?? "")) return error('ghost: name the company: --company <name>, or ghost.json "company"'), 2
   const bearer = await (token ? token() : accessToken({ env, configFile, fetchImpl }))
   if (!bearer) return error("ghost: not signed in to your Bromigos account: run ghost login"), 3

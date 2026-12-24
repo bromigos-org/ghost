@@ -173,7 +173,7 @@ import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.
 import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
-import { companyResolver } from "../packages/transfer/src/mirror.js"
+import { companyHere, companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { installCommand } from "../packages/plugins/src/install.js"
@@ -755,7 +755,7 @@ async function main(argv) {
       if (!account) throw new Error('no session store set: ghost.json "account": { "store": "https://…" }')
       return historyClient({ store: account.store, company, token })
     }
-    return historyCommand(rest, { company: process.env.GHOST_COMPANY || user.company || null, stateDir: path.join(stateHome, "ghost-shift"), client }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
+    return historyCommand(rest, { company: companyHere(user), stateDir: path.join(stateHome, "ghost-shift"), client }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
   if (command === "continue") {
     gateway()
@@ -870,7 +870,7 @@ async function continueSession(args) {
   const token = () => accessToken({ configFile: userConfigPath() })
   return continueCommand(args, {
     store: account?.store ?? null,
-    company: process.env.GHOST_COMPANY || user.company || null,
+    company: companyHere(user),
     token,
     folder: process.cwd(),
     history: (company) => historyClient({ store: account.store, company, token }),
