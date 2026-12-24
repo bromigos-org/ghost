@@ -26,6 +26,9 @@ export function evaluationWidgets(answer, company) {
   const text = [`Read ${time(answer.generated_at)}.`, ...readingOf(part, { date }).map((line) => `- ${line}`)].join("\n")
   return [
     { id: "reading", kind: "note", title: "How it is going", size: "wide", options: { text: text.length > MAX_NOTE ? `${text.slice(0, MAX_NOTE - 1)}…` : text } },
+    ...table("places", "Where the places' hours went", "", ["Window", "Ghost at work", "Its run's other steps", "Waiting for a machine", "Empty, work ready", "Empty, none ready", "All"],
+      [["24 h", part.places?.day?.now], ["24 h before", part.places?.day?.before], ["7 days", part.places?.week?.now], ["7 days before", part.places?.week?.before]].filter(([, one]) => one)
+        .map(([label, one]) => [label, ...[one.ghost_h, one.other_steps_h, one.waiting_machine_h, one.empty_ready_h, one.empty_h, one.places_h].map(figure)])),
     ...table("landed", "Landed a day", where.length ? plain(`Ghosts in every repository, everyone else in ${where.join(", ")}`, 160) : "",
       ["Day", "Ghosts", "People and builders", "Version updates", "Everyone else"],
       days.map((day) => [`${date(day.at)}${day.partial ? " (so far)" : ""}`, ...[day.ghosts, day.builders, day.updates, day.others].map(figure)])),

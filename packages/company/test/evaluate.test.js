@@ -94,8 +94,8 @@ test("a wide terminal gets two halves side by side, each part whole", () => {
   const wide = draw(answer(), { columns: 194 })
   assert.ok(wide.every((line) => line.length <= 194), wide.find((line) => line.length > 194))
   assert.ok(wide.length < draw(answer()).length * 0.75, "it is that much shorter")
-  assert.match(wide.join("\n"), /^- In the last 24 hours.* {4,}Runs that ended without their work pushed, 7 days$/m)
-  for (const part of [/Landed a day {2}█ ghosts/, /^Live +0 /m, /ChatGPT plan +week 63% used/, /2\. Work waiting to be published/]) assert.match(wide.join("\n"), part)
+  assert.match(wide.join("\n"), /^- In the last 24 hours.* {4,}From ready to live/m)
+  for (const part of [/Landed a day {2}█ ghosts/, / {4,}Live +0 /m, /ChatGPT plan +week 63% used/, /2\. Work waiting to be published/]) assert.match(wide.join("\n"), part)
 })
 
 test("an answer with parts missing still draws", () => {
@@ -170,4 +170,18 @@ test("--save keeps the evaluation as one page of the company, every figure writt
   assert.deepEqual(JSON.parse(both.out), answer(), "the numbers stay alone on the output")
   assert.match(both.err, /Saved as/)
   assert.equal((await run([])).sent.length, 0, "nothing is saved unasked")
+})
+
+test("the three losses come first: at work, waiting for a machine, empty with work ready", async () => {
+  const split = { places_h: 192, held_h: 130, ghost_h: 48, other_steps_h: 40, waiting_machine_h: 42, empty_ready_h: 60, empty_h: 2 }
+  const told = part({ places: { day: { now: split, before: null }, week: { now: null, before: null } } })
+  assert.equal(readingOf(told)[0], "Of 192 h of ghosts' places in the last 24 hours, ghosts worked 48 h, the other steps of their runs took 40 h, runs waited 42 h for a machine and 60 h stood empty while a ticket was ready.")
+  assert.ok(!readingOf(told).some((line) => line.startsWith("Places stood free")), "said once")
+  const page = draw({ ...answer(), by_company: [told] }).join("\n")
+  assert.match(page, /^Places, 24 hours {2}█ at work {2}▓ other steps {2}░ waiting {2}· empty, work ready\n█+▓+░+·+\n48 h \+ 40 h \+ 42 h \+ 60 h of 192 h$/m)
+  const blind = part({ places: { day: { now: { ...split, ghost_h: null, other_steps_h: null, waiting_machine_h: null } } } })
+  assert.match(readingOf(blind)[0], /runs held 130 h and 60 h stood empty while a ticket was ready\. How long runs only waited for a machine is not known\.$/)
+  assert.match(draw({ ...answer(), by_company: [blind] }).join("\n"), /^▓+·+\n130 h \+ 60 h of 192 h$/m)
+  const kept = await run(["--save"], { body: { ...answer(), by_company: [told] } })
+  assert.deepEqual(kept.sent[0].widgets.find((widget) => widget.id === "places").options.rows, [["24 h", 48, 40, 42, 60, 2, 192]])
 })

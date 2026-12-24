@@ -45,9 +45,20 @@ const than = (pair) => {
   return pair.now === pair.before ? " (the same the day before)" : ` (${num(pair.before)} the day before)`
 }
 
+// The last 24 hours of the ghosts' places, or null from a store that doesn't say.
+const placesOf = (part) => (known(part?.places?.day?.now?.places_h) && part.places.day.now.places_h > 0 ? part.places.day.now : null)
+
 export function readingOf(part, { date = String } = {}) {
   if (part?.state !== "ok") return [plain(part?.reason) || "The store has nothing to read for this company yet."]
   const out = []
+  // Where the places' hours went comes first: a ghost at work, a run waiting for a machine and an empty place are three
+  // different losses, each with its own remedy.
+  const places = placesOf(part)
+  if (places && known(places.ghost_h)) {
+    out.push(`Of ${hours(places.places_h)} of ghosts' places in the last 24 hours, ghosts worked ${hours(places.ghost_h)}, the other steps of their runs took ${hours(places.other_steps_h)}, runs waited ${hours(places.waiting_machine_h)} for a machine and ${hours(places.empty_ready_h)} stood empty while a ticket was ready.`)
+  } else if (places) {
+    out.push(`Of ${hours(places.places_h)} of ghosts' places in the last 24 hours, runs held ${hours(places.held_h)} and ${hours(places.empty_ready_h)} stood empty while a ticket was ready. How long runs only waited for a machine is ${UNKNOWN}.`)
+  }
   const day = part.changes?.day ?? {}
   if (known(day.started?.now)) {
     out.push(`In the last 24 hours ghosts started ${num(day.started.now)} tickets${than(day.started)}, ${num(day.landed?.now)} landed${than(day.landed)} and ${num(day.live?.now)} went live${than(day.live)}.`)
@@ -63,7 +74,7 @@ export function readingOf(part, { date = String } = {}) {
     out.push(`On average ${num(slots.at_work, 1)} ghosts were at work of ${num(slots.limit, 1)} allowed, read for ${num(slots.known_h, 1)} of the 24 hours.`)
     // The store counts a run whose end it never heard as long as the others were: that part is an estimate.
     if (slots.untold > 0) out.push(`That is an estimate: ${num(slots.untold)} of the runs never told their end${known(part.at_work.usual_run_s) ? ` and count for ${took(part.at_work.usual_run_s)}, the others' mean` : ""}.`)
-    if (slots.free_while_ready_h > 0) out.push(`Places stood free for ${hours(slots.free_while_ready_h)} in all while a ready ticket had not started. Why each had not is ${UNKNOWN}.`)
+    if (!places && slots.free_while_ready_h > 0) out.push(`Places stood free for ${hours(slots.free_while_ready_h)} in all while a ready ticket had not started. Why each had not is ${UNKNOWN}.`)
   } else out.push(`How many ghosts were at work is ${UNKNOWN}: ${plain(part.at_work?.reason) || "no tick told it."}`)
   const slowest = list(part.funnel?.day?.now).filter((row) => known(row.p50_s) && row.timed > 0).sort((a, b) => b.p50_s - a.p50_s)[0]
   if (slowest) {
@@ -118,6 +129,16 @@ export function evaluationRows({ answer, company, columns = 80, unicode = true, 
   for (const line of readingOf(part, { date })) say(line, "- ")
   if (part?.state !== "ok") return left
 
+  const places = placesOf(part)
+  if (places) {
+    const kinds = (known(places.ghost_h)
+      ? [["ghost_h", glyph.full, "ok", "at work"], ["other_steps_h", glyph.mid, "accent", "other steps"], ["waiting_machine_h", glyph.low, "warn", "waiting"]]
+      : [["held_h", glyph.mid, "accent", "held by a run"]]).concat([["empty_ready_h", glyph.free, "muted", "empty, work ready"]])
+    head("Places, 24 hours", kinds.flatMap(([, mark, role, words]) => [ink(`  ${mark}`, role), ink(` ${words}`, "muted")]))
+    row(...kinds.map(([key, mark, role]) => ink(mark.repeat(cells(places[key], places.places_h, width - 2)), role)))
+    row(ink(kinds.map(([key]) => hours(places[key])).join(" + ")), ink(` of ${hours(places.places_h)}`, "muted"))
+  }
+
   const days = list(part.landed?.days)
   if (days.length) {
     // Builders and version updates apart where the store knows who; else one number for everyone else; else not known.
@@ -149,6 +170,7 @@ export function evaluationRows({ answer, company, columns = 80, unicode = true, 
     row(ink(`${time(by[0].at)} to now${by.some((hour) => !known(hour.at_work)) ? `; ${glyph.unknown} is an hour nobody read` : ""}`, "muted"))
   }
 
+  if (two) rows = right
   const funnel = part.funnel ?? {}
   if (list(funnel.steps).length) {
     head("From ready to live", "how many reached each step; median time from the one before")
@@ -161,7 +183,6 @@ export function evaluationRows({ answer, company, columns = 80, unicode = true, 
     for (const { step, label } of list(funnel.steps)) row(ink(table(plain(label, 14), of(funnel.day, step), of(funnel.week, step)).trimEnd()))
   }
 
-  if (two) rows = right
   const lost = lostOf(part.runs?.week?.now)
   if (lost.length) {
     head("Runs that ended without their work pushed, 7 days")
