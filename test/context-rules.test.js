@@ -17,16 +17,16 @@ const ACCESS_TWO = "tok-bo"
 const ACCESS_OLD = "tok-cy"
 const id = (n) => `pg_${String(n).padStart(26, "0")}`
 
-// A stand-in for the session store's people's port, as ghost's own clients read it:
-//   GET /v1/me                          { schema: 1, sub, tenants: [{ slug, role }] } (packages/account
-//                                       ownerproof.js:207-209 and computer.js:185 read `tenants`; the other /v1/me
-//                                       stand-ins here answer the same: test/cli.test.js:444, computer.test.js:56)
+// A stand-in for the session store's people's port, mirroring the store's own code as published in the public
+// Ghost Shift repository (github.com/bromigos-org/ghost-shift at d8328f0c1d96, read 2026-12-24):
+//   GET /v1/me                          { schema: 1, sub, tenants: [{ slug, role }] }, and 400 for any query string
+//                                       (sessions/sessions.py:12383-12388; tenants_of, sessions.py:3169-3173)
 //   GET /v1/t/<company>/pages           { pages: [{ page_id, name, title }] } (rules.js fetchRules)
 //   GET /v1/t/<company>/pages/<id>      { page, version, versions, declaration } (rules.js fetchRules, byPeople)
-// Like the store (dossiers.js call): 401 for a token it does not take, 404 for a company the account is not a
-// member of or a path it does not serve, 405 for any verb but GET. Unverified: the live store was not called.
-// Its code is in the private control repository, which this repository's tests cannot reach. A response recorded
-// from it, kept next to this test, would check this shape.
+// Like the store: 401 for a token it does not take (sessions.py:8640), 404 for a company the account is not a member
+// of or a path it does not serve (sessions.py:8642, the not_a_member_or_unknown refusal), 405 for any verb but GET
+// (sessions.py:8643; stricter than the store, which also takes POST on the pages list ghost never sends).
+// Unverified: the live store was not called from this sandbox.
 let server
 let store
 const tenants = { "acct-ana": [{ slug: "acme", role: "member" }], "acct-bo": [{ slug: "acme", role: "member" }, { slug: "gamma", role: "member" }] }
@@ -48,6 +48,7 @@ before(async () => {
     const sub = { [`Bearer ${ACCESS}`]: "acct-ana", [`Bearer ${ACCESS_TWO}`]: "acct-bo", [`Bearer ${ACCESS_OLD}`]: "acct-cy" }[req.headers.authorization] ?? null
     if (!sub) return reply(401, { error: { code: "unauthorized", message: "unauthorized" } })
     // acct-cy's store answers without the companies list: ghost must not guess one from it.
+    if (pathname === "/v1/me" && new URL(req.url, "http://x").search) return reply(400, { error: { code: "bad_request", message: "bad request" } })
     if (pathname === "/v1/me") return reply(200, sub === "acct-cy" ? { schema: 1, sub } : { schema: 1, sub, tenants: tenants[sub] ?? [] })
     const listed = /^\/v1\/t\/([a-z0-9-]+)\/pages(?:\/([^/]+))?$/.exec(pathname)
     const member = listed && (tenants[sub] ?? []).some((tenant) => tenant.slug === listed[1])
