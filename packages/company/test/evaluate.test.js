@@ -1,0 +1,125 @@
+// Evaluate the system: the page drawn from the store's answer, its plain reading, and `ghost evaluate`.
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { evaluationLines, evaluationTimes, readEvaluation, readingOf, took, wrapLines } from "../src/index.js"
+import { evaluateCommand } from "../src/evaluate-cli.js"
+
+const STEPS = [["ready", "Ready"], ["started", "Started"], ["landed", "Landed"], ["live", "Live"]].map(([step, label]) => ({ step, label }))
+const steps = (...rows) => rows.map(([step, count, p50_s, timed]) => ({ step, count, p50_s, timed }))
+const pair = (now, before) => ({ now, before, good: "up", moved: null })
+const hour = (n, at_work, limit = 8) => ({ at: `2026-12-24T${String(n).padStart(2, "0")}:00:00Z`, at_work, limit, started: 1, partial: false })
+
+const part = (over = {}) => ({
+  company: "acme", state: "ok", timezone: "UTC",
+  landed: { days: [{ at: "2026-12-23", ghosts: 12, line: 40, others: 28, partial: false }, { at: "2026-12-24", ghosts: 3, line: null, others: null, partial: true }] },
+  at_work: { state: "ok", now: 6, limit: 8, ready: 4, hours: [hour(10, 8), hour(11, null, null), hour(12, 0.2)], day: { now: { at_work: 5.5, limit: 8, known_h: 20, free_while_ready_h: 31.2 }, before: null } },
+  funnel: { steps: STEPS, day: { now: steps(["ready", 50, null, null], ["started", 40, 600, 38], ["landed", 12, 7200, 12], ["live", 0, null, 0]), before: null }, week: { now: steps(["ready", 300, null, null]), before: null } },
+  runs: {
+    day: { now: [{ how: "published", words: "pushed its work", gave: true, runs: 30, hours: 20 }, { how: "quota", words: "its plan ran out of room", gave: false, runs: 9, hours: 4.5 }, { how: "ci", words: "its checks stayed red", gave: false, runs: 1, hours: null }, { how: "no_end", words: "no end was ever told", gave: false, runs: 2, hours: null }] },
+    week: { now: [{ how: "quota", words: "its plan ran out of room", gave: false, runs: 60, hours: 41 }] },
+  },
+  held: { now: [{ section: "now", mover: "ghost", waits_for: "Working", count: 9 }, { section: "waiting", mover: "founder", waits_for: "Your answer", count: 14 }], largest: { mover: "founder", waits_for: "Your answer.", count: 14 } },
+  machines: { state: "ok", machines: [{ name: "big-one", cpu: 0.5, memory: null, cpu_booked: 1.25, memory_booked: 0.4 }] },
+  changes: { day: { started: pair(40, 31), landed: pair(12, 12), live: pair(0, null) } },
+  unlocks: { next: [{ key: "runs.quota", label: "Runs whose plan ran out", loss: "slot", hours: 41, ticket: null }, { key: "hours.publish", label: "Work waiting to be published", loss: "wait", hours: 120, ticket: { title: "Publish twice an hour" } }] },
+  ...over,
+})
+const answer = (over) => ({
+  schema: 1, generated_at: "2026-12-24T16:00:00Z", companies: [{ slug: "acme", name: "Acme" }], by_company: [part(over)],
+  plans: [
+    { id: "gpt", family: "gpt", name: "ChatGPT plan", state: "available", windows: [{ kind: "week", used_pct: 63, resets_at: "2026-12-27T09:00:00Z" }] },
+    { id: "copilot", family: "copilot", name: "Copilot plan", state: "unknown", windows: [] },
+    { id: "lab", family: "lab", name: "The lab's models", state: "available", windows: [] },
+  ],
+})
+const draw = (from, more = {}) => evaluationLines({ answer: from, company: "acme", columns: 100, wrap: wrapLines, ...evaluationTimes("UTC"), ...more })
+
+test("the reading says what the counts hold, and not known where there is none", () => {
+  assert.deepEqual(readingOf(part()), [
+    "In the last 24 hours ghosts started 40 tickets (31 the day before), 12 landed (the same the day before) and 0 went live.",
+    "On average 5.5 ghosts were at work of 8 allowed, read for 20 of the 24 hours.",
+    "Places stood free for 31 h in all while a ready ticket had not started. Why each had not is not known.",
+    'The slowest step was the way to "Landed": a median of 2 h, over 12 timed.',
+    "10 of 42 runs ended without their work pushed. The most common end: its plan ran out of room (9, 4.5 h).",
+    "No end was ever told for 2 more.",
+    'The largest hold now: 14 cards, "Your answer". What it costs in starts is not known.',
+  ])
+  const bare = readingOf({ state: "ok", at_work: { state: "unavailable", reason: "No tick has told it." } })
+  assert.deepEqual(bare, ["How many ghosts were at work is not known: No tick has told it."])
+  assert.deepEqual(readingOf({ state: "unavailable", reason: "Nothing recorded yet." }), ["Nothing recorded yet."])
+})
+
+test("the page: a bar a day, an hour nobody read apart from a low one, and every plan but the lab's own", () => {
+  const page = draw(answer()).join("\n")
+  assert.match(page, /^How Acme is doing {2}read Thu 4:00 PM$/m)
+  assert.match(page, /^Dec 23 {2}█{20}▒{48} 12 \+ 28$/m)
+  assert.match(page, /^Dec 24 {2}█{5} 3 so far$/m, "a day the line's count isn't known for shows the ghosts' alone, with no zero")
+  assert.match(page, /^█\?▁ {2}now 6 of 8, 4 ready$/m)
+  assert.match(page, /^Started +40 +\? +10 min/m, "the day before isn't known: a question mark, not a zero")
+  assert.match(page, /^big-one +█████····· 50% +·········· \? +125%, 40%$/m)
+  assert.match(page, /^ChatGPT plan +week 63% used, resets Sun 9:00 AM$/m)
+  assert.match(page, /^Copilot plan +use not known$/m)
+  assert.doesNotMatch(page, /lab's models|Working/)
+  assert.match(page, /^ +14 {2}Your answer \(next: you\)$/m)
+  assert.match(page, /^1\. Runs whose plan ran out: 41 h of ghosts' places\. No ticket yet\.$/m)
+  assert.match(page, /^2\. Work waiting to be published: 120 h of finished work waiting\. Ticket: Publish twice an hour$/m)
+})
+
+test("plain ASCII without UTF-8, lines no wider than a narrow terminal, colour only through the painter", () => {
+  const narrow = draw(answer(), { columns: 60, unicode: false })
+  assert.ok(narrow.every((line) => line.length <= 60), narrow.find((line) => line.length > 60))
+  assert.match(narrow.join("\n"), /^[\x20-\x7e\n]*$/)
+  const painted = draw(answer(), { paint: (role, text) => `<${role}>${text}</>` }).join("\n")
+  assert.match(painted, /<brand>How Acme is doing<\/><muted> {2}read/)
+  const nasty = draw(answer({ held: { now: [{ section: "waiting", waits_for: "a\u001b[2Jb\nc", count: 1 }], largest: null } })).join("\n")
+  assert.match(nasty, /1 {2}a \[2Jb c$/m)
+  assert.doesNotMatch(nasty, /\u001b/)
+})
+
+test("an answer with parts missing still draws", () => {
+  const lines = draw({ by_company: [{ company: "acme", state: "ok" }] })
+  assert.match(lines.join("\n"), /How acme is doing {2}read at an unknown time/)
+  assert.match(lines.join("\n"), /Machines, 24 hours\nnot known/)
+  assert.equal(draw({}).at(-1), "- The store has nothing to read for this company yet.")
+})
+
+test("times read in the unit a person would say", () => {
+  assert.deepEqual([took(45), took(600), took(7200), took(3 * 86400), took(null)], ["45 s", "10 min", "2 h", "3 days", "?"])
+})
+
+test("an older store says it needs a newer version; any other failure stays one", async () => {
+  const failing = (code) => async () => { throw Object.assign(new Error(code), { code }) }
+  assert.match((await readEvaluation({ company: "acme", get: failing("not_found") })).unavailable, /needs a newer version/)
+  await assert.rejects(readEvaluation({ company: "acme", get: failing("refused") }), /refused/)
+})
+
+const CONFIG = { company: "acme", account: { store: "https://sessions.example.org" } }
+async function run(args, { status = 200, body = answer(), config = CONFIG, bearer = "t0ken" } = {}) {
+  const out = [], err = [], asked = []
+  const fetchImpl = async (url, options) => {
+    asked.push([url, options.method, options.headers.authorization])
+    return { ok: status < 300, status, json: async () => body }
+  }
+  const code = await evaluateCommand(args, { config, configFile: "/home/me/ghost.json", env: {}, fetchImpl, token: async () => bearer, zone: "UTC",
+    term: { depth: "none", mode: "dark", unicode: true, columns: 100 }, log: (line) => out.push(line), error: (line) => err.push(line) })
+  return { code, out: out.join("\n"), err: err.join("\n"), asked }
+}
+
+test("ghost evaluate reads the company's evaluation with your sign-in and draws it, or prints its numbers", async () => {
+  const drawn = await run([])
+  assert.equal(drawn.code, 0)
+  assert.match(drawn.out, /How Acme is doing/)
+  assert.deepEqual(drawn.asked, [["https://sessions.example.org/v1/evaluation?companies=acme", "GET", "Bearer t0ken"]])
+  assert.deepEqual(JSON.parse((await run(["--json"])).out), answer())
+  assert.equal((await run(["--company", "other-co"])).code, 3, "a company the answer doesn't hold")
+})
+
+test("ghost evaluate without a store, a company, a sign-in or a newer store says what is missing", async () => {
+  const none = await run([], { config: {} })
+  assert.deepEqual([none.code, none.asked.length], [2, 0])
+  assert.match(none.err, /None is set on this\ncomputer[^]*ghost doctor --models --check/)
+  assert.match((await run([], { config: { account: CONFIG.account } })).err, /name the company/)
+  assert.deepEqual([(await run([], { bearer: null })).code, (await run(["--what"])).code], [3, 2])
+  const old = await run([], { status: 404, body: {} })
+  assert.deepEqual([old.code, old.err], [3, "ghost: This session store can't evaluate yet: it needs a newer version."])
+})

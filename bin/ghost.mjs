@@ -25,6 +25,8 @@
 //                                      one before runs out (CLAUDE_CONFIG_DIR=FOLDER claude, then /login there)
 //   ghost doctor --models [--check] [--json]   every role's server and model, every job and lane with the
 //                                       model it runs on; --check asks your servers and Claude Code what is up now
+//   ghost evaluate [--company C] [--json]      how your company's ghosts and machines did over the last day and
+//                                       week, from its session store: charts and a plain reading, no model asked
 //   ghost config [--check]              print the OpenCode settings ghost runs with (--check: with what your
 //                                       servers serve now). Without --check these read no key and ask nothing
 //   ghost trust [folder] [--yes|--no|--forget|--list]   a repository's own settings (opencode.json, .opencode/) can
@@ -182,6 +184,7 @@ import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
+import { evaluateCommand } from "../packages/company/src/evaluate-cli.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 import { afterExit, readNote } from "../packages/brand/src/epilogue.js"
 import { tuiSettings } from "../packages/brand/src/tui-settings.js"
@@ -750,6 +753,10 @@ async function main(argv) {
   if (command === "dossiers" || command === "dossier") {
     gateway()
     return dossierCommand(command, rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
+  }
+  if (command === "evaluate") {
+    gateway()
+    return evaluateCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   }
   if (command === "login") {
     // Signing in trusts what the system trusts. Only then, for registering this computer with your session store (a lab's,
