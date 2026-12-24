@@ -111,7 +111,7 @@ export function backgroundShell(data) {
 
 // sessionInfo(id) -> OpenCode's Session.Info, used when a session's first event is not session.created
 // (plugins load per location, so the first session of a folder can be created before ghost listens).
-export function createTranslator({ log, sessionInfo = async () => null, engine = () => ({}) }) {
+export function createTranslator({ log, sessionInfo = async () => null, engine = () => ({}), onMessage = () => {} }) {
   const known = new Map() // session -> { job, ... }
   const states = new Map()
   const backgrounded = new Map() // shell id -> { session, command }: shell commands running in the background
@@ -182,6 +182,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       const waiting = expected.get(data.sessionID) ?? []
       const index = waiting.findIndex((entry) => text.startsWith(entry.text))
       const actor = index >= 0 ? waiting.splice(index, 1)[0].actor : "person"
+      onMessage({ session: data.sessionID, text, actor })
       await emit(data.sessionID, "message.user", { text: redact(text) }, actor)
     },
     "session.execution.started": async (data) => {

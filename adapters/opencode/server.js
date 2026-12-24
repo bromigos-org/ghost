@@ -48,6 +48,7 @@ import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
+import { companyResolver, PERSONAL } from "../../packages/transfer/src/mirror.js"
 import { liveSigner, ownerProofHook } from "./lib/ownerproof.js"
 
 export const id = "ghost-shift.harness"
@@ -315,6 +316,14 @@ export async function setup(ctx) {
           agentOf: async (sessionID) => {
             const info = await ctx.session.get({ sessionID })
             return (info?.data ?? info)?.agent ?? null
+          },
+          // What the person typed in this session themselves, and the company its folder belongs to.
+          said: hub.said,
+          companyOf: async (sessionID) => {
+            const info = await ctx.session.get({ sessionID })
+            const folder = (info?.data ?? info)?.location?.directory
+            const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
+            return folder && own !== PERSONAL ? own : null
           },
         }),
       ),

@@ -1,0 +1,96 @@
+// What you typed yourself in ghost's screen, when it is an order ghost may carry to your company as yours: stop, pause or
+// resume a ghost's run, put a ticket first, tell the lead something (docs/reference.md, "Your own word, by your ghost").
+//
+// A text the model read (a page, a mail, a ticket, a file, a command of a repository, a job's answer) can never be the
+// start of one, whatever it talks the model into:
+//   1. ghost's screen notes an order as you press Enter on it in OpenCode's prompt (adapters/opencode/tui.jsx), and only
+//      a message that is an order as a whole (orderIn). A command's text, an MCP prompt, `ghost run`, `ghost serve`, the
+//      phone and other programs' messages are never pressed there, so there is no note for them.
+//   2. The session's own message has to arrive with exactly those words, within NOTED_MS, by nobody ghost knows as
+//      another sender (createSaid.heard). The note is used up then.
+//   3. The Lead's call has to ask for exactly that: the same act, the same GS or ticket number, your company
+//      (createSaid.take). Each message carries one act once. The words sent along are yours, letter for letter, never
+//      the model's (adapters/opencode/lib/ownerproof.js).
+//
+// What this is not: a wall against a program that runs as you on this computer (it could type, too, or read the key).
+
+import fs from "node:fs"
+import path from "node:path"
+
+// The variable that says where ghost's screen notes an order; empty in every other ghost, and in one started inside another.
+export const TYPED = "GHOST_TYPED"
+export const NOTED_MS = 15_000
+export const SAID_MS = 10 * 60_000
+const ORDER_MAX = 300
+const WORDS_MAX = 1000
+
+const COMPANY = "[a-z0-9][a-z0-9-]{0,62}"
+const POLITE = "(?:(?:ok|okay|hey|hi|yes|yeah|please|now|ghost|vector)[,!.]?\\s+)*(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?)?"
+const TAIL = "(?:\\s+(?:please|now|for\\s+now|right\\s+now))*\\s*[.!?]*"
+const WHERE = `(?:\\s+(?:at|in|for)\\s+(?!now\\b)(${COMPANY}))?`
+const WHY = "(?:[\\s,.;:–—-]+(?:because|since|reason:)\\s+\\S.*)?"
+const RUN = new RegExp(`^${POLITE}(stop|pause|resume)\\s+(?:(?:the\\s+)?(?:run|session)\\s+)?GS-0*([1-9][0-9]{0,8})${WHERE}${TAIL}${WHY}$`, "i")
+const FIRST = new RegExp(`^${POLITE}(?:start|do|take|put|run)\\s+(?!GS-)([A-Z][A-Z0-9]{0,11}-[1-9][0-9]{0,8})(?:\\s+(?:first|next))?${WHERE}${TAIL}${WHY}$`, "i")
+const SAY = new RegExp(`^${POLITE}(?:tell|ask|message)\\s+(?:the\\s+)?(?:(${COMPANY})(?:'s)?\\s+)?lead(?:\\s*[:,]\\s*|\\s+(?:(?:that|to)\\s+)?)(\\S.*)$`, "i")
+
+// The one order a message is, as a whole: { act, target, word, company (when it names one), text, words }, or null. A
+// message of several lines is none, nor one with anything before, between or after that is not of the order itself.
+export function orderIn(message) {
+  const text = String(message ?? "").trim()
+  if (!text || text.length > WORDS_MAX || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) return null
+  if (text.length <= ORDER_MAX) {
+    const run = RUN.exec(text)
+    if (run) return { act: "order", target: `GS-${Number(run[2])}`, word: run[1].toLowerCase(), company: run[3]?.toLowerCase() ?? null, text }
+    const first = FIRST.exec(text)
+    if (first) return { act: "first", target: first[1].toUpperCase(), word: "this-first", company: first[2]?.toLowerCase() ?? null, text }
+  }
+  const say = SAY.exec(text)
+  return say ? { act: "say", target: "lead", word: "say", company: say[1]?.toLowerCase() ?? null, text, words: say[2] } : null
+}
+
+// ghost's screen: the note of an order you pressed Enter on, the newest only. Anything else you type is never written.
+export function noteTyped(file, { text, session = null, now = Date.now }) {
+  if (!file || !orderIn(text)) return false
+  const temp = `${file}.${process.pid}.tmp`
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  fs.rmSync(temp, { force: true })
+  fs.writeFileSync(temp, JSON.stringify({ v: 1, text: String(text).trim(), session, at: now() }), { mode: 0o600, flag: "wx" })
+  fs.renameSync(temp, file)
+  return true
+}
+
+// Whether the Lead passes on what the person said and nothing of its own: the same letters and digits.
+const letters = (text) => String(text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+const sameWords = (words, order) => [order.words, order.text, /\blead\W+(.*)$/is.exec(order.text)?.[1]].some((own) => own && letters(own) === letters(words))
+
+// ghost's side in the session: `file()` is where the screen notes (null: nothing was typed here, so nothing is yours).
+export function createSaid({ file, now = Date.now }) {
+  const said = new Map() // session -> { order, at }
+  return {
+    // Each message a session gets, whoever sent it. The one before it is over: one message, one act.
+    heard({ session, text, actor }) {
+      said.delete(session)
+      const order = actor === "person" ? orderIn(text) : null
+      const where = order ? file() : null
+      if (!where) return
+      try {
+        const note = JSON.parse(fs.readFileSync(where, "utf8"))
+        const fresh = now() - note.at >= 0 && now() - note.at <= NOTED_MS
+        if (!fresh || note.text !== order.text || (note.session !== null && note.session !== session)) return
+        fs.rmSync(where)
+        said.set(session, { order, at: now() })
+      } catch {}
+    },
+    // The order the person gave in this session, if it is this one and `use` does it (returns something): then it is used up.
+    take({ session, act, word, target, company, own, words }, use) {
+      const kept = said.get(session)
+      if (!kept || now() - kept.at > SAID_MS) return null
+      const { order } = kept
+      if (order.words !== undefined && !sameWords(words, order)) return null
+      if (order.act !== act || order.word !== word || order.target !== target || !company || company !== (order.company ?? own)) return null
+      const done = use(order)
+      if (done) said.delete(session)
+      return done
+    },
+  }
+}

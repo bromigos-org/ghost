@@ -19,6 +19,7 @@ import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThrough
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
+import { noteTyped, TYPED } from "../../packages/account/src/said.js"
 import fs from "node:fs"
 import path from "node:path"
 import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
@@ -2110,11 +2111,27 @@ function exitNote(context) {
   })
 }
 
+// An order you type to your ghost yourself ("stop GS-12") may go to your company as yours: ghost's screen notes it as
+// you press Enter on it in the prompt, before OpenCode sends it (packages/account said.js says why only there).
+function typedNote(context) {
+  const file = process.env[TYPED]
+  if (!file) return
+  const pressed = () => {
+    try {
+      const route = context.ui.router.current()
+      noteTyped(file, { text: context.renderer.currentFocusedEditor?.plainText, session: route.type === "session" ? route.sessionID : null })
+    } catch {}
+    return false // the key goes on to OpenCode, whose prompt sends the message
+  }
+  context.keymap.layer(() => ({ mode: "global", priority: 1000, commands: [{ bind: "return", run: pressed }] }))
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
     const [panel, update] = context.storage.store("ghost.company", { initial: { collapsed: false } })
     const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
+    typedNote(context)
     context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
 
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
