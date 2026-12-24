@@ -100,7 +100,7 @@ async function run(args, { status = 200, body = answer(), config = CONFIG, beare
     asked.push([url, options.method, options.headers.authorization])
     return { ok: status < 300, status, json: async () => body }
   }
-  const code = await evaluateCommand(args, { config, configFile: "/home/me/ghost.json", env: {}, fetchImpl, token: async () => bearer, zone: "UTC",
+  const code = await evaluateCommand(args, { config, configFile: "~/.config/ghost-shift/ghost.json", env: {}, fetchImpl, token: async () => bearer, zone: "UTC",
     term: { depth: "none", mode: "dark", unicode: true, columns: 100 }, log: (line) => out.push(line), error: (line) => err.push(line) })
   return { code, out: out.join("\n"), err: err.join("\n"), asked }
 }
