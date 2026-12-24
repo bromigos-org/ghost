@@ -33,6 +33,7 @@ export * from "./nextturn.js"
 export * from "./stagelines.js"
 export * from "./holds.js"
 export * from "./throughput.js"
+export * from "./evaluate.js"
 export * from "./wrap.js"
 
 export const REFRESH_MS = 60_000

@@ -15,7 +15,7 @@ import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCl
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
-import { readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
+import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
@@ -1789,6 +1789,26 @@ function Throughput(props) {
     draw={(width, height) => flowPage(view(), width, height, span(), hidden(), blocks())} />
 }
 
+const evaluationTones = { brand: "accentText", accent: "info", muted: "ink2", ok: "done", warn: "amberText" }
+
+function evaluationPage(reading, width) {
+  const answer = reading.data?.unavailable ? null : reading.data
+  const frame = instrumentFrame(width, "EVALUATION  /  THE SYSTEM", { ...reading, data: answer, notice: reading.data?.unavailable ?? reading.notice })
+  if (answer) {
+    const wrap = (text, room) => wrapLines(text, room, Bun.stringWidth)
+    for (const row of evaluationRows({ answer, company: reading.slug, columns: frame.size, wrap, measure: Bun.stringWidth, ...evaluationTimes() })) {
+      frame.line(...row.map(({ text, role }) => partOf(text, role ? evaluationTones[role] : "ink")))
+    }
+    frame.line()
+  }
+  return frame.finish("PgUp/PgDn scroll  ·  Esc back")
+}
+
+function Evaluation(props) {
+  const reading = useInstrument(props, readEvaluation, 600000)
+  return <Instrument {...props} keys={{}} draw={(width) => evaluationPage(reading(), width)} />
+}
+
 const day = (at) => new Date(at).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })
 
 // VECTOR's record: every line it wrote for this company, newest first. Enter opens the ticket a line is about.
@@ -2110,6 +2130,7 @@ export default {
       registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
       registerTimeline(context, feedFor, useWork, HoldBoard, "holds", "Why it waits"),
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
+      registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
       registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
       startScreen(context, feedFor), exitNote(context),
     ]

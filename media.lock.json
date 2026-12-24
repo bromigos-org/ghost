@@ -17,6 +17,14 @@
       "sha256": "8a72efcbbc48e6cb9e91089ff56ff59913099f48404d1d17eef894df336612bc",
       "bytes": 21629
     },
+    "docs/media/evaluate-200.png": {
+      "sha256": "f65b52dfa92460b8554f9e1de0a8b2001448f06cd9d0ba19df9d17359ca95d61",
+      "bytes": 72174
+    },
+    "docs/media/evaluate-80.png": {
+      "sha256": "ebdacd3e85252c8c59802c0f26996910154b5c06cafbb6064a7f46566573e028",
+      "bytes": 69763
+    },
     "docs/media/fanout-dark-still.svg": {
       "sha256": "c9369565904a11a244882d830949c51e89d8081321de69cbcba8b112e3902c29",
       "bytes": 531856
