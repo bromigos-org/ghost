@@ -14,15 +14,19 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const GHOST = path.join(ROOT, "bin", "ghost.mjs")
 const ACCESS = "tok-ana"
 const ACCESS_TWO = "tok-bo"
+const ACCESS_OLD = "tok-cy"
 const id = (n) => `pg_${String(n).padStart(26, "0")}`
 
 // A stand-in for the session store's people's port, as ghost's own clients read it:
-//   GET /v1/me                          { sub, tenants: [{ slug, role }] } (packages/account ownerproof.js:207-209,
-//                                       computer.js:185)
+//   GET /v1/me                          { schema: 1, sub, tenants: [{ slug, role }] } (packages/account
+//                                       ownerproof.js:207-209 and computer.js:185 read `tenants`; the other /v1/me
+//                                       stand-ins here answer the same: test/cli.test.js:444, computer.test.js:56)
 //   GET /v1/t/<company>/pages           { pages: [{ page_id, name, title }] } (rules.js fetchRules)
 //   GET /v1/t/<company>/pages/<id>      { page, version, versions, declaration } (rules.js fetchRules, byPeople)
 // Like the store (dossiers.js call): 401 for a token it does not take, 404 for a company the account is not a
-// member of or a path it does not serve, 405 for any verb but GET.
+// member of or a path it does not serve, 405 for any verb but GET. Unverified: the live store was not called.
+// Its code is in the private control repository, which this repository's tests cannot reach. A response recorded
+// from it, kept next to this test, would check this shape.
 let server
 let store
 const tenants = { "acct-ana": [{ slug: "acme", role: "member" }], "acct-bo": [{ slug: "acme", role: "member" }, { slug: "gamma", role: "member" }] }
@@ -41,9 +45,10 @@ before(async () => {
     const { pathname } = new URL(req.url, "http://x")
     asked.push(`${req.method} ${pathname}`)
     if (req.method !== "GET") return reply(405, { error: { code: "method_not_allowed", message: "method not allowed" } })
-    const sub = { [`Bearer ${ACCESS}`]: "acct-ana", [`Bearer ${ACCESS_TWO}`]: "acct-bo" }[req.headers.authorization] ?? null
+    const sub = { [`Bearer ${ACCESS}`]: "acct-ana", [`Bearer ${ACCESS_TWO}`]: "acct-bo", [`Bearer ${ACCESS_OLD}`]: "acct-cy" }[req.headers.authorization] ?? null
     if (!sub) return reply(401, { error: { code: "unauthorized", message: "unauthorized" } })
-    if (pathname === "/v1/me") return reply(200, { sub, tenants: tenants[sub] ?? [] })
+    // acct-cy's store answers without the companies list: ghost must not guess one from it.
+    if (pathname === "/v1/me") return reply(200, sub === "acct-cy" ? { schema: 1, sub } : { schema: 1, sub, tenants: tenants[sub] ?? [] })
     const listed = /^\/v1\/t\/([a-z0-9-]+)\/pages(?:\/([^/]+))?$/.exec(pathname)
     const member = listed && (tenants[sub] ?? []).some((tenant) => tenant.slug === listed[1])
     if (!member) return reply(404, { error: { code: "not_found", message: "not found" } })
@@ -154,6 +159,20 @@ describe("ghost context shows the company's rules from its central pages", () =>
       const loose = await run(["context"], env, elsewhere)
       assert.equal(loose.status, 0, loose.stderr)
       assert.match(loose.stdout, /Your company's rules: none for this folder\. Your sign-in belongs to acme, gamma: name this folder's company in ghost\.json "companyFolders" or "company" to have its rules here\./)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("a store answer that does not list the sign-in's companies is refused: no company, no pages asked, and it says why", async () => {
+    const { dir, env, folder } = home({ access: ACCESS_OLD })
+    try {
+      asked.length = 0
+      const result = await run(["context"], env, folder)
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(asked, ["GET /v1/me"])
+      assert.match(result.stdout, /Your company's rules: none for this folder \(the store did not say which companies your sign-in belongs to\)\./)
+      assert.doesNotMatch(result.stdout, /acme/)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

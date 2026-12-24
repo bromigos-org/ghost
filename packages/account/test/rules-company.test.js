@@ -9,15 +9,17 @@ import { tempDir } from "../../../test/temp.js"
 
 const STORE = "https://sessions.example.org"
 
-// The store's /v1/me as ownerproof.js and computer.js read it ({ sub, tenants: [{ slug, role }] }): 401 for a token
-// it does not take, 404 for any other path, 405 for anything but GET.
+// The store's /v1/me as ownerproof.js:207-209 and computer.js:185 read it, and as the other /v1/me stand-ins answer
+// (test/cli.test.js:444): { schema: 1, sub, tenants: [{ slug, role }] }. Like the store (dossiers.js call): 401
+// for a token it does not take, 404 for any other path, 405 for anything but GET. Unverified: the live store was
+// not called (its code is in the private control repository).
 function fakeMe(tenants, { asked = [] } = {}) {
   const fetchImpl = async (url, init = {}) => {
     asked.push(new URL(url).pathname)
     if ((init.method ?? "GET") !== "GET") return new Response(JSON.stringify({ error: { message: "method not allowed" } }), { status: 405 })
     if (init.headers?.authorization !== "Bearer tok") return new Response(JSON.stringify({ error: { message: "unauthorized" } }), { status: 401 })
     if (new URL(url).pathname !== "/v1/me") return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404 })
-    return new Response(JSON.stringify({ sub: "acct-ana", tenants }))
+    return new Response(JSON.stringify({ schema: 1, sub: "acct-ana", tenants }))
   }
   return { fetchImpl, asked }
 }
