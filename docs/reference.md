@@ -754,7 +754,14 @@ empty lost-case list. We use it to compare setups
 ([head-to-head-opencode-pi.md](head-to-head-opencode-pi.md)); run it only in a sandbox, as the model works in AUTO mode.
 
 The [loop guard benchmark protocol](loop-guard-benchmark.md) describes the three-arm comparison on
-the frozen b1 cases.
+the frozen b1 cases. `node bench/b1.mjs --cases <cases.json> --model <gateway route> --out <rows.jsonl>`
+runs it: each case (`{ id, repo, base, task, check }`) through `baseline`, `guard` and `stop_first`, in
+an order that rotates from case to case, each run in a fresh checkout at the case's base commit with 60
+steps and 30 minutes (`--steps`, `--minutes`). The case's `check` runs in the checkout afterwards and sets
+`pass` (none leaves it unset). Each row goes to `--out` as soon as it is scored, a second run with the same
+file runs only the missing pairs, and a failed run stops the batch. At the end it prints the same report as
+`bench/report.mjs`, where each arm also says how many rows had no token count (`tokens_missing`), and
+`tokens_vs` compares `stop_first`'s tokens with each other arm's on the cases both ran.
 
 `node bench/adherence.mjs [--until <rev>] [--author <regex>] [--brief]` scores a repository's ghost-written commits
 against the ghosts' process rules, one rule at a time (`bench/adherence.js`): the rules a commit can show
