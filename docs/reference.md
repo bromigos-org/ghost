@@ -727,6 +727,7 @@ history"); to one that does not, ghost sends the words of its own sessions alone
 ghost evaluate                    # charts and a plain reading of the last day and week
 ghost evaluate --company acme     # another company of yours
 ghost evaluate --json             # the numbers behind it, as the store sent them
+ghost evaluate --save             # also keeps it as your company's page "How the system is doing", one version a save
 ```
 
 <img src="media/evaluate-200.png" width="100%" alt="ghost's evaluation page in a wide terminal, on made-up numbers: a plain reading, what landed each day by ghosts, people and updates, ghosts at work by hour, the steps from ready to live, runs that ended without their work pushed, what holds the cards, machines, plans and the next unlocks">

@@ -94,8 +94,8 @@ test("a wide terminal gets two halves side by side, each part whole", () => {
   const wide = draw(answer(), { columns: 194 })
   assert.ok(wide.every((line) => line.length <= 194), wide.find((line) => line.length > 194))
   assert.ok(wide.length < draw(answer()).length * 0.75, "it is that much shorter")
-  assert.match(wide.join("\n"), /^- In the last 24 hours.* {4,}Runs that ended without their work pushed, 7 days$/m)
-  for (const part of [/Landed a day {2}█ ghosts/, /^Live +0 /m, /ChatGPT plan +week 63% used/, /2\. Work waiting to be published/]) assert.match(wide.join("\n"), part)
+  assert.match(wide.join("\n"), /^- In the last 24 hours.* {4,}From ready to live/m)
+  for (const part of [/Landed a day {2}█ ghosts/, / {4,}Live +0 /m, /ChatGPT plan +week 63% used/, /2\. Work waiting to be published/]) assert.match(wide.join("\n"), part)
 })
 
 test("an answer with parts missing still draws", () => {
@@ -117,14 +117,15 @@ test("an older store says it needs a newer version; any other failure stays one"
 
 const CONFIG = { company: "acme", account: { store: "https://sessions.example.org" } }
 async function run(args, { status = 200, body = answer(), config = CONFIG, bearer = "t0ken" } = {}) {
-  const out = [], err = [], asked = []
+  const out = [], err = [], asked = [], sent = []
   const fetchImpl = async (url, options) => {
     asked.push([url, options.method, options.headers.authorization])
+    if (options.method === "POST") return sent.push(JSON.parse(options.body)), { ok: true, status: 201, json: async () => ({ status: "saved", page_id: "pg_x", version: 3 }) }
     return { ok: status < 300, status, json: async () => body }
   }
   const code = await evaluateCommand(args, { config, configFile: "~/.config/ghost-shift/ghost.json", env: {}, fetchImpl, token: async () => bearer, zone: "UTC",
     term: { depth: "none", mode: "dark", unicode: true, columns: 100 }, log: (line) => out.push(line), error: (line) => err.push(line) })
-  return { code, out: out.join("\n"), err: err.join("\n"), asked }
+  return { code, out: out.join("\n"), err: err.join("\n"), asked, sent }
 }
 
 test("ghost evaluate reads the company's evaluation with your sign-in and draws it, or prints its numbers", async () => {
@@ -144,4 +145,43 @@ test("ghost evaluate without a store, a company, a sign-in or a newer store says
   assert.deepEqual([(await run([], { bearer: null })).code, (await run(["--what"])).code], [3, 2])
   const old = await run([], { status: 404, body: {} })
   assert.deepEqual([old.code, old.err], [3, "ghost: This session store can't evaluate yet: it needs a newer version."])
+})
+
+test("--save keeps the evaluation as one page of the company, every figure written in and none a guess", async () => {
+  const kept = await run(["--save"])
+  assert.equal(kept.code, 0)
+  assert.match(kept.out, /version 3\.$/)
+  assert.deepEqual(kept.asked[1], ["https://sessions.example.org/v1/t/acme/pages", "POST", "Bearer t0ken"])
+  const [body] = kept.sent
+  assert.deepEqual([body.name, body.home, body.audience, body.time_zone], ["system-evaluation", { kind: "company" }, "members", "UTC"])
+  const by = Object.fromEntries(body.widgets.map((widget) => [widget.id, widget]))
+  assert.match(by.reading.options.text, /^Read Thu 4:00 PM\.\n- In the last 24 hours ghosts started 40 tickets/)
+  assert.deepEqual(by.landed.options.rows, [["Dec 23", 12, 24, 4, 28], ["Dec 24 (so far)", 3, "not known", "not known", "not known"]])
+  assert.deepEqual(by.steps.options.rows[1].slice(0, 4), ["Started", 40, "not known", "10 min"])
+  assert.deepEqual(by.machines.options.rows, [["big-one", "50%", "not known", "125%", "40%"]])
+  // The store's limits: 24 widgets, 8 columns and 200 rows a table, 300 characters a cell, 4,000 a note.
+  assert.ok(body.widgets.length <= 24)
+  for (const { kind, title, hint = "", options } of body.widgets) {
+    assert.ok(title.length <= 80 && hint.length <= 160)
+    if (kind === "note") assert.ok(options.text.length <= 4000)
+    else for (const row of options.rows) assert.ok(options.columns.length <= 8 && options.rows.length <= 200 && row.length === options.columns.length && row.every((cell) => cell === null || typeof cell === "number" || cell.length <= 300))
+  }
+  const both = await run(["--json", "--save"])
+  assert.deepEqual(JSON.parse(both.out), answer(), "the numbers stay alone on the output")
+  assert.match(both.err, /Saved as/)
+  assert.equal((await run([])).sent.length, 0, "nothing is saved unasked")
+})
+
+test("the three losses come first: at work, waiting for a machine, empty with work ready", async () => {
+  const split = { places_h: 192, held_h: 130, ghost_h: 48, other_steps_h: 40, waiting_machine_h: 42, empty_ready_h: 60, empty_h: 2 }
+  const told = part({ places: { day: { now: split, before: null }, week: { now: null, before: null } } })
+  assert.equal(readingOf(told)[0], "Of 192 h of ghosts' places in the last 24 hours, ghosts worked 48 h, the other steps of their runs took 40 h, runs waited 42 h for a machine and 60 h stood empty while a ticket was ready.")
+  assert.ok(!readingOf(told).some((line) => line.startsWith("Places stood free")), "said once")
+  const page = draw({ ...answer(), by_company: [told] }).join("\n")
+  assert.match(page, /^Places, 24 hours {2}█ at work {2}▓ other steps {2}░ waiting {2}· empty, work ready\n█+▓+░+·+\n48 h \+ 40 h \+ 42 h \+ 60 h of 192 h$/m)
+  const blind = part({ places: { day: { now: { ...split, ghost_h: null, other_steps_h: null, waiting_machine_h: null } } } })
+  assert.match(readingOf(blind)[0], /runs held 130 h and 60 h stood empty while a ticket was ready\. How long runs only waited for a machine is not known\.$/)
+  assert.match(draw({ ...answer(), by_company: [blind] }).join("\n"), /^▓+·+\n130 h \+ 60 h of 192 h$/m)
+  const kept = await run(["--save"], { body: { ...answer(), by_company: [told] } })
+  assert.deepEqual(kept.sent[0].widgets.find((widget) => widget.id === "places").options.rows, [["24 h", 48, 40, 42, 60, 2, 192]])
 })
