@@ -25,7 +25,7 @@
 //                                      one before runs out (CLAUDE_CONFIG_DIR=FOLDER claude, then /login there)
 //   ghost doctor --models [--check] [--json]   every role's server and model, every job and lane with the
 //                                       model it runs on; --check asks your servers and Claude Code what is up now
-//   ghost evaluate [--company C] [--json]      how your company's ghosts and machines did over the last day and
+//   ghost evaluate [--company C] [--json] [--save]  how your company's ghosts and machines did over the last day and
 //                                       week, from its session store: charts and a plain reading, no model asked
 //   ghost config [--check]              print the OpenCode settings ghost runs with (--check: with what your
 //                                       servers serve now). Without --check these read no key and ask nothing
