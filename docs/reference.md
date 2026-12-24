@@ -142,7 +142,10 @@ until the reset time the answer gives, moves the session to the next rung of its
 another plan, and asks it to carry on: same session, same history, no human step. A short rate limit is
 left to OpenCode's own retry. The switch is a `model.switched` event on the session's stream ("moved from
 gpt-6.2-sol to qwen3:8b: plan limit, resets 3:00 PM"), new work skips the plan too, and when the reset passes
-the session moves back. A strict job with no rung left is paused with a note saying when the first plan
+the session moves back. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
+next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
+plan can be back early), and after any `ghost setup`. `ghost doctor --models` says "plan spent" beside its models.
+`ghost run` ends with 0 when the session finished on the model it moved to. A strict job with no rung left is paused with a note saying when the first plan
 resets. The rules are in [`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js); the plugin's
 `fallover` option sets your own chains (`{ "builder:quick": [...] }`), which rung spends which plan, and
 how long to hold a plan whose answer gave no reset time; `fallover: false` turns it off. Your own
@@ -279,6 +282,9 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   the last two hours tick by tick: how many tickets were ready and how many the engine started, a tick that started
   nothing with work ready, or failed, marked ✕. `s`, `m`, `l` hide or show a line; `b` switches the lines from box
   glyphs (the default) to Braille. It reads the statistics every five minutes.
+- **Charts in answers.** The Lead shows numbers that compare or change as a code block marked `bars`, one
+  "label  number" on a line; ghost's screen draws a bar beside each. In `ghost run`, or copied out, it is the plain
+  lines. Ask for it: "update with charts".
 - **Evaluate the system.** `/evaluate`, or "Evaluate the system" in the command list, and `ghost evaluate` in a
   terminal: what landed each day (ghosts, people and their builders, and version updates, where the store knows the merge line), ghosts at work by
   hour against the limit, how many tickets reached each step from ready to live and the median time between steps,

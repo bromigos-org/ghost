@@ -144,7 +144,7 @@ import { fileURLToPath } from "node:url"
 import { connect, controlPaths } from "../packages/control/src/index.js"
 import { handoffCommand, transfer } from "../packages/transfer/src/cli.js"
 import { createDiscovery, foundLine } from "../packages/transfer/src/discover.js"
-import { DEFAULT_SERVER, doctorModels, fit, formatDoctor, modelCost, modelLabel, NOT_CHAT, parseRung, qualify, resolve, resolveAll, served, validateJobOverrides } from "../packages/jobs/src/index.js"
+import { DEFAULT_SERVER, doctorModels, fit, formatDoctor, modelCost, modelLabel, NOT_CHAT, parseRung, qualify, readSpent, resolve, resolveAll, served, spentRungs, validateJobOverrides } from "../packages/jobs/src/index.js"
 import { installHost } from "../contract/host.mjs"
 import { hostArgs, serveHost } from "./serve.mjs"
 import { defaultStore, listModels, modelInfo, promptHidden, readAll, resolveGateway, setup, trustCa } from "../packages/gateway/src/index.js"
@@ -341,6 +341,13 @@ export function userConfig(file = userConfigPath()) {
   return config
 }
 
+// The plans that ran out, as earlier ghosts found them (packages/jobs/src/spent.js): sessions start past them.
+const SPENT = path.join(stateHome, "ghost-shift", "plans.json")
+function spentNow(user) {
+  const own = typeof user.fallover === "object" ? user.fallover : {}
+  return user.fallover === false || own?.enabled === false ? null : spentRungs(readSpent(SPENT), { plans: own?.plans ?? {}, models: user.models ?? {}, servers: serverNames(user) })
+}
+
 // The OpenCode settings. `live`: the model ids the gateway serves, when it was checked; then the provider
 // lists only those, so no job is handed a model the gateway does not have. With named servers, `lives` is
 // each server's list by name (null: it did not answer; missing: not asked).
@@ -356,7 +363,7 @@ export function settings({ gateway = gatewayUrl(), live = null, user = userConfi
   const routes = wanted.filter((id) => served(id, available))
   const config = baseSettings(user, { models, ...(live ? { available: routes } : !gateway && claude?.ready ? { available: [] } : {}), ...claudeOptions(claude) })
   if (gateway || claude?.ready) {
-    const lead = resolve("lead", { available: new Set(gateway ? routes : []), models, chains, engines: enginesOf(claude) })
+    const lead = resolve("lead", { available: new Set(gateway ? routes : []), models, chains, engines: enginesOf(claude), spent: spentNow(user) })
     if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `lab/${lead.model}`
     config.providers = { ...(gateway ? { lab: openCodeProvider(DEFAULT_SERVER, gateway, [...routes, ...byName(live, routes)], (id) => modelLabel(id, models, info), (id) => modelCost(id, models, info)) } : {}), ...claudeProvider(claude, chains) }
   }
@@ -445,7 +452,7 @@ function baseSettings(user, extra) {
   const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)
   const { models, available, ...more } = extra
-  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), models, ...own, ownerProof: { stateDir: path.join(stateHome, "ghost-shift"), configFile: userConfigPath(), servers: Object.keys(user.mcp?.servers ?? {}) }, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
+  const options = { provider: "lab", events: path.join(stateHome, "ghost-shift", "sessions"), spentFile: SPENT, models, ...own, ownerProof: { stateDir: path.join(stateHome, "ghost-shift"), configFile: userConfigPath(), servers: Object.keys(user.mcp?.servers ?? {}) }, ...(Object.keys(mcpReadOnly).length ? { mcpReadOnly } : {}), ...(tickets ? { tickets: { url: tickets.url, companies: tickets.companies } } : {}), ...(account ? { account } : {}), ...(available ? { available } : {}), ...more }
   const config = {
     update: "disable",
     share: "disabled",
@@ -508,7 +515,7 @@ function serverSettings({ gateway, user, lives, claude = null, info = null }) {
     ...(down.length ? { serversDown: down } : {}),
     ...claudeOptions(claude),
   })
-  const lead = resolve("lead", { available: new Set(available), models, chains, servers: names, down: new Set(down), engines: enginesOf(claude) })
+  const lead = resolve("lead", { available: new Set(available), models, chains, servers: names, down: new Set(down), engines: enginesOf(claude), spent: spentNow(user) })
   if (!lead.unavailable) config.model = lead.engine === "claude-code" ? `claude-code/${lead.model}` : `${providerId(lead.server, user.servers[lead.server])}/${lead.model}`
   if (Object.keys(providers).length) config.providers = providers
   return config
@@ -686,7 +693,7 @@ async function main(argv) {
     const own = Object.entries(user.servers ?? {}).filter(([, entry]) => entry.account).map(([name, entry]) => [name, { account: true, checked: true, models: entry.models }])
     const servers = named || own.length ? { ...(found ?? {}), ...Object.fromEntries(own) } : null
     if (!check && !rest.includes("--json")) console.log(`${fit("Not checked: what each server serves and whether Claude Code is signed in. ghost doctor --models --check asks them.", process.stdout.isTTY ? process.stdout.columns : null)}\n`)
-    const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {} })
+    const report = doctorModels({ gateway: gatewayState ?? { checked: false, models: null }, servers, claude, engines: enginesOf(claude), models: user.models ?? {}, chains: (typeof user.fallover === "object" && user.fallover?.chains) || {}, plans: (typeof user.fallover === "object" && user.fallover?.plans) || {}, spent: user.fallover === false ? null : readSpent(SPENT) })
     console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : formatDoctor(report, { unicode: terminal().unicode, paint: painter(terminal()), columns: process.stdout.isTTY ? process.stdout.columns : null }))
     return 0
   }
@@ -713,8 +720,11 @@ async function main(argv) {
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
   if (command === "setup" && rest[0] === "bromigos") return bromigosCommand(rest.slice(1))
-  if (command === "setup" && rest[0] === "accounts") return accountsSetup(rest.slice(1))
-  if (command === "setup") return setupCommand(rest)
+  if (command === "setup") {
+    // Another account or plan may be behind the same model now: each is asked again.
+    fs.rmSync(SPENT, { force: true })
+    return rest[0] === "accounts" ? accountsSetup(rest.slice(1)) : setupCommand(rest)
+  }
   // The ticket service is the lab's, like the gateway: trust the CA `ghost setup` kept for it (Node reads
   // its own bundle, not the system's store), so `ghost ticket` and `ghost tickets setup` reach it.
   if (command === "ticket" || command === "tickets") gateway()
@@ -1183,7 +1193,11 @@ async function runHost(all, { session = true } = {}) {
   // one started inside another ghost.
   const typed = session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) && !(TYPED in process.env) ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `typed-${process.pid}.json`) : ""
   if (typed) fs.rmSync(typed, { force: true })
-  const env = { ...withoutKeys(), [TYPED]: typed, ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
+  // OpenCode's run ends with an error once any turn failed, also when ghost moved the session past a spent plan and it
+  // finished there; the plugin notes that it did (adapters/opencode/lib/fallover.js).
+  const runNote = argv[0] === "run" ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `run-${process.pid}.json`) : null
+  if (runNote) fs.rmSync(runNote, { force: true })
+  const env = { ...withoutKeys(), [TYPED]: typed, ...(runNote ? { GHOST_RUN_NOTE: runNote } : {}), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
@@ -1231,10 +1245,21 @@ async function runHost(all, { session = true } = {}) {
   // Ctrl-C belongs to OpenCode while it runs (it asks before it quits); the terminal sends it to ghost too.
   const keep = () => {}
   process.on("SIGINT", keep)
-  const code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
+  let code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
   process.off("SIGINT", keep)
   held?.close()
   if (typed) fs.rmSync(typed, { force: true })
+  if (runNote) {
+    let ran = null
+    try {
+      ran = JSON.parse(fs.readFileSync(runNote, "utf8"))
+      fs.rmSync(runNote, { force: true })
+    } catch {}
+    if (code === 1 && ran?.finished_on) {
+      code = 0
+      console.error(`ghost: a plan ran out on the way; the session finished on ${ran.finished_on}.`)
+    }
+  }
   // Back at the shell after a session: how to pick it up again, with ghost. The splash stays above it. OpenCode's own
   // epilogue (its wordmark, "Continue  opencode -s ...") was held back by ghost's TUI plugin; when it wasn't, and
   // ghost knows its lines, they are taken away first.

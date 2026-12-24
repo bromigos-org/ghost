@@ -8,7 +8,7 @@
 //   evaluationRows({ answer, company, ... })  the whole page as rows of coloured parts (ghost's screen)
 //   evaluationLines({ ..., paint })           the same as lines (the terminal)
 
-const BLOCKS = {
+export const BLOCKS = {
   unicode: { full: "█", mid: "▓", low: "░", free: "·", ladder: "▁▂▃▄▅▆▇█", unknown: "?" },
   ascii: { full: "#", mid: "=", low: "-", free: ".", ladder: ".:-=+*%#", unknown: "?" },
 }
@@ -96,7 +96,7 @@ export function readingOf(part, { date = String } = {}) {
 }
 
 // How many of `size` cells `value` of `most` fills: at least one for anything above nothing.
-const cells = (value, most, size) => (!known(value) || value <= 0 || !(most > 0) || !size ? 0 : Math.max(1, Math.min(size, Math.round((value / most) * size))))
+export const cells = (value, most, size) => (!known(value) || value <= 0 || !(most > 0) || !size ? 0 : Math.max(1, Math.min(size, Math.round((value / most) * size))))
 
 // The page as rows, each a list of { text, role } (role: a painter's, packages/brand; null is plain ink). `wrap(text,
 // width)` breaks words onto lines and `measure(text)` says how wide they are; `time` and `date` write a moment and a

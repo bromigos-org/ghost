@@ -56,7 +56,7 @@ function createHub(options, { applySteer, tool, forget }) {
     servers,
     tool,
     jobs: options.jobs ?? {},
-    // Called when a named server goes down or answers again, so each instance can re-pick its agents' models.
+    // Called when a named server goes down or answers again, or a remembered plan is no longer held, so each instance can re-pick its agents' models.
     onServers(listener) {
       serverListeners.add(listener)
       return () => serverListeners.delete(listener)
@@ -194,6 +194,7 @@ function createHub(options, { applySteer, tool, forget }) {
         servers,
         down: Array.isArray(options.serversDown) ? options.serversDown : [],
         modelError: (session) => hub.claude?.errorOf(session),
+        spentFile: options.spentFile ?? null,
         onServers: (change) => {
           for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})
         },
