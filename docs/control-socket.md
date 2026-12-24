@@ -139,7 +139,7 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | Type | Data |
 |---|---|
 | `session.started` | `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `hard_denies` (only when `ask`), `engine` (`name`, `version`, `pid`, `socket`) |
-| `run.started`, `run.ended` | `outcome` (`succeeded`, `failed`, `interrupted`), `error`, `reason` |
+| `run.started`, `run.ended` | `outcome` (`succeeded`, `failed`, `interrupted`), `error`, `reason` (`cut_off`: the ghost that ran it ended in the middle of the turn, below) |
 | `state.changed` | `state`: `working`, `blocked` (waiting on a permission or question), `idle` (finished its turn), `done` (reserved for a session finished for good, such as handed off); `why` |
 | `message.user`, `message.assistant` | `text` (`message`: OpenCode's message id) |
 | `tool.started`, `tool.finished` | `call`, `tool`, `summary`; `key` on a `tool.started`: a hash of the call's whole input, what the loop guard compares (two reads of one file with different lines have one `summary` and two keys); `destructive: true` on a `tool.started` whose tool can change or remove something (an edit, a shell command that is not a plain search; [tool labels](tools.md)); `ok`, `error` |
@@ -167,6 +167,11 @@ saying when the first plan resets, instead of a `model.switched`.
 Text is cut (messages 4,000 characters, summaries 300) and secrets are masked (key and token shapes,
 private keys, credentials in URLs, `password=`-style values) before an event is written. Model thinking
 is never read, so it is never in the stream.
+
+**A session cut off by a restart.** When ghost ends in the middle of a turn (a crash, a power cut, an update), nothing
+is left to say so. The next ghost that holds the control socket does, when it starts and once a minute: `run.ended`
+with `interrupted` and `cut_off`, then `state.changed` to `idle` with why. A permission or question it was waiting on
+is gone with it. ghost doesn't start the session again by itself: a `steer` sends it on, with everything it had.
 
 The durable log is `$XDG_STATE_HOME/ghost-shift/sessions/<session>.jsonl`. A reader that reconnects asks
 for `after=<last seq it has>` and gets exactly what it missed. `toAtif(events)` in `packages/session` folds a

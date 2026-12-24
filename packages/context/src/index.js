@@ -22,6 +22,9 @@
 //                 .devin/skills, by name, so each session reads its own project's). Codex keeps its skills
 //                 in .agents/skills, which OpenCode reads already.
 //
+//   plugins       the skills/ folder of every Agent Plugin you installed with `ghost install` (in ghost's own
+//                 plugins folder, packages/plugins install.js), by absolute path; "skills": false leaves them out.
+//
 //   company rules your company's rules (its pages named company-rules-<topic>), as ghost last read them with your
 //                 sign-in, for a session in one of its folders (packages/account rules.js).
 //
@@ -34,7 +37,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { check, frontmatter } from "./skill.js"
 
-export const TOOLS = { company: "your company's rules", opencode: "OpenCode", codex: "Codex", "claude-code": "Claude Code", copilot: "GitHub Copilot", cursor: "Cursor", gemini: "Gemini CLI", devin: "Windsurf (Devin Local)", agents: "shared .agents folder", "agents-md": "AGENTS.md", ghost: "ghost.json" }
+export const TOOLS = { company: "your company's rules", opencode: "OpenCode", codex: "Codex", "claude-code": "Claude Code", copilot: "GitHub Copilot", cursor: "Cursor", gemini: "Gemini CLI", devin: "Windsurf (Devin Local)", plugin: "Agent Plugin", agents: "shared .agents folder", "agents-md": "AGENTS.md", ghost: "ghost.json" }
 
 const isFile = (file) => {
   try {
@@ -60,6 +63,24 @@ export function homes(env = {}) {
     codexHome: env.codexHome ?? path.join(home, ".codex"),
     claudeHome: env.claudeHome ?? path.join(home, ".claude"),
   }
+}
+
+// The skills/ folders of the plugins installed in `pluginsDir`: one per plugin folder that has a plugin.json
+// and a skills/ folder, by the plugin's folder name.
+export function pluginSkillFolders(pluginsDir) {
+  if (!pluginsDir) return []
+  let entries
+  try {
+    entries = fs.readdirSync(pluginsDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => path.join(pluginsDir, entry.name))
+    .filter((dir) => isFile(path.join(dir, "plugin.json")) && isDir(path.join(dir, "skills")))
+    .sort()
+    .map((dir) => path.join(dir, "skills"))
 }
 
 // The project a folder is in: the nearest folder up with .git (a folder or a worktree's file), else itself.
@@ -121,6 +142,7 @@ export const PROJECT_SKILLS = [
   ["devin", ".devin/skills"],
 ]
 
+// `env` may also name `plugins`, the folder `ghost install` keeps Agent Plugins in.
 // What a session in `folder` gets: { root, instructions: [{ path, from, by, scope, twice? }], skillFolders:
 // [{ path, from, by, scope }], add: { instructions: [entry], skills: [entry] } }. `by` is "opencode" for
 // what OpenCode reads by itself and "ghost" for what ghost adds; `add` is what goes in OpenCode's settings.
@@ -199,6 +221,7 @@ export function contextFor({ folder, user = {}, env = {} }) {
   added(path.join(home, ".cursor", "skills"), "cursor", "user")
   added(path.join(home, ".gemini", "skills"), "gemini", "user")
   added(path.join(configHome, "devin", "skills"), "devin", "user")
+  for (const dir of pluginSkillFolders(env.plugins)) added(dir, "plugin", "user")
   for (const dir of folders) {
     native(path.join(dir, ".agents", "skills"), "agents", "project")
     native(path.join(dir, ".claude", "skills"), "claude-code", "project")

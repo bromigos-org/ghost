@@ -76,8 +76,16 @@ export const isLab = (rung, models = {}) => {
 //   chains:    config's own chains, by "job" or "job:lane", read before the registry's
 //   exclude:   Map of rung -> why to skip it now (a plan that ran out: plans.js)
 //   models:    the config's map of role -> your own model id
+//   spent:     { has(rung), get(rung) }: the rungs of a plan known to have run out (spent.js), skipped too unless
+//              nothing else in the chain can run
 // Returns { model, server, rung, engine, family, skipped: [{rung, why}], unavailable }.
-export function resolve(jobId, { lane, writerFamily, available = null, engines = new Set(), chains = {}, exclude = null, models = {}, servers = [], down = null } = {}) {
+export function resolve(jobId, { spent = null, ...options } = {}) {
+  if (!spent) return pick(jobId, options)
+  const found = pick(jobId, { ...options, exclude: { has: (rung) => Boolean(options.exclude?.has(rung)) || spent.has(rung), get: (rung) => options.exclude?.get(rung) ?? spent.get(rung) } })
+  return found.unavailable ? pick(jobId, options) : found
+}
+
+function pick(jobId, { lane, writerFamily, available = null, engines = new Set(), chains = {}, exclude = null, models = {}, servers = [], down = null }) {
   const entry = getJob(jobId)
   if (!entry) throw new Error(`unknown job: ${jobId}`)
   const chain = chainOf(jobId, { lane, writerFamily, chains })

@@ -13,7 +13,9 @@
 // "servers"), reason server_down when its server did not answer, and server_up when a health probe of that
 // server (every `probeMs`) sees it answer again and the session moves back.
 
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, pausedNote, pickId, resolve } from "../../../packages/jobs/src/index.js"
+import fs from "node:fs"
+import path from "node:path"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, pausedNote, pickId, readSpent, resolve, spentRungs } from "../../../packages/jobs/src/index.js"
 import { probeServer, serverMap } from "./servers.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
@@ -46,7 +48,8 @@ export function clockTime(iso, timeZone, now = Date.now()) {
 // options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone, probeMs,
 // downAfterRetries }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
 // (server) => Promise<boolean>, by default its /models; `modelError`: (session) => the last error of a model
-// ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up.
+// ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up,
+// or a remembered plan is no longer held; `spentFile`: where plans that ran out are remembered for the next ghost.
 export function createFallover({
   ctx,
   provider,
@@ -63,6 +66,7 @@ export function createFallover({
   probe = null,
   onServers = null,
   modelError = null,
+  spentFile = null,
 }) {
   const settings = { ...DEFAULTS, ...options }
   const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
@@ -73,6 +77,19 @@ export function createFallover({
   const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
   let timer = null
   for (const server of servers.on ? down : []) book.markDown(server, now())
+  // What an earlier ghost learned: new sessions start past those plans (server.js liveRows), as long as they are held.
+  for (const [plan, entry] of readSpent(spentFile, now())) book.remember(plan, entry)
+  let held = book.remembered(now()).size
+  const heldChanged = () => {
+    const left = book.remembered(now()).size
+    if (left === held) return
+    held = left
+    onServers?.({ plans: true })
+  }
+  const forget = (plan) => {
+    book.forget(plan)
+    noteSpent(spentFile, plan, null, now())
+  }
 
   const sessionOf = async (sessionID) => {
     const info = await ctx().session.get({ sessionID }).catch(() => null)
@@ -127,11 +144,18 @@ export function createFallover({
     try {
       const plan = book.planOf(from)
       const server = book.serverOf(from)
-      if (reason.limit) book.markOut(plan, reason.limit.resets_at, now())
-      else if (!server) return null
+      if (reason.limit) {
+        const until = book.markOut(plan, reason.limit.resets_at, now())
+        if (reason.limit.why !== "signed_out") noteSpent(spentFile, plan, { until, resets_at: reason.limit.resets_at }, now())
+      } else if (!server) return null
       else if (book.markDown(server, now())) onServers?.({ down: [server] })
       arm()
-      const next = pick(agent.job, agent.lane)
+      let next = pick(agent.job, agent.lane)
+      // Nothing left but a plan only an earlier ghost saw run out: it may be back, so it is asked before pausing.
+      if (next.unavailable && book.remembered(now()).size) {
+        for (const known of book.remembered(now()).keys()) forget(known)
+        next = pick(agent.job, agent.lane)
+      }
       if (retrying) {
         let answer
         try {
@@ -245,7 +269,32 @@ export function createFallover({
     return up
   }
 
+  // A session that ran on a remembered plan: it is back.
+  async function worked(sessionID) {
+    const known = book.remembered(now())
+    if (!known.size) return
+    const info = await sessionOf(sessionID)
+    const plan = book.planOf(moved.get(sessionID)?.current ?? servers.idOf(info?.model) ?? liveModel(String(info?.agent ?? "")))
+    if (!known.has(plan)) return
+    forget(plan)
+    heldChanged()
+  }
+
+  // For `ghost run` (bin/ghost.mjs): the model its own session finished on after a move, or that it didn't.
+  async function noteRun(sessionID, ok) {
+    const file = process.env.GHOST_RUN_NOTE
+    if (!file || !moved.has(sessionID)) return
+    const current = moved.get(sessionID).current
+    const info = await sessionOf(sessionID)
+    if (!info || info.parentID) return
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(file, JSON.stringify({ finished_on: ok ? current : null }), { mode: 0o600 })
+    } catch {}
+  }
+
   async function tick() {
+    heldChanged()
     if (book.downServers().size) await probeDown()
     await restoreDue()
   }
@@ -276,6 +325,8 @@ export function createFallover({
       const next = pick(job, lane)
       return next.unavailable ? null : { ...row, ...next, job, lane: lane ?? row.lane }
     },
+    // The rungs of the plans an earlier ghost saw run out, still held: what new sessions start past.
+    spent: () => spentRungs(book.remembered(now()), { plans: settings.plans ?? {}, models, servers: servers.names }),
     restoreDue,
     probeDown,
     // The hub asks this of each `session.execution.interrupted`: true once, for the interruption fallover asked
@@ -287,9 +338,17 @@ export function createFallover({
       // A run that ended by itself, or the next run started: the interruption fallover made, published before
       // its interrupt answered, is behind it, so any later interruption is the session's end.
       if (ENDS_MARK.includes(event?.type)) moving.delete(event.data?.sessionID)
-      if (event?.type === "session.execution.failed") return onFailure(event.data ?? {}, false)
+      if (event?.type === "session.execution.failed") {
+        const did = await onFailure(event.data ?? {}, false)
+        if (!did?.to) await noteRun(event.data?.sessionID, false)
+        return did
+      }
       if (event?.type === "session.retry.scheduled") return onFailure(event.data ?? {}, true)
-      if (event?.type === "session.execution.succeeded" && moved.size) return restoreDue()
+      if (event?.type === "session.execution.succeeded") {
+        await noteRun(event.data?.sessionID, true)
+        await worked(event.data?.sessionID)
+        if (moved.size) return restoreDue()
+      }
       return null
     },
     close() {

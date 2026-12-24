@@ -52,6 +52,7 @@ export function systemPrompt(jobId, family = "other", { lane, jobs = {} } = {}) 
       "A job's answer comes back to you as a message when it finishes, even after you end your turn. Do not wait for it by checking:",
       "no repeated git diff, git status or task lists. A job that writes code works in its own git worktree, not your folder, so your folder shows none of its changes.",
       "When you have nothing else to do, end your turn; you are woken with the answer.",
+      "When numbers compare or change over time, show them as a chart: a code block marked `bars`, one \"label  number\" per line, only numbers you read in this session.",
     )
   } else {
     lines.push("You work on the one goal in your brief. You cannot hand work to other jobs; if the goal needs another job, say so in your answer.")

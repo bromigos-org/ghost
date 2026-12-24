@@ -7,6 +7,7 @@
 import fs from "node:fs"
 import { accountConfig, accessToken } from "./index.js"
 import { DossierError, listDossiers, openDossier, writeDossier } from "./dossiers.js"
+import { companyHere } from "../../transfer/src/mirror.js"
 
 export const DOSSIER_USAGE = [
   "usage: ghost dossiers [WORDS] [--company C] [--json]",
@@ -26,7 +27,7 @@ function parse(args) {
   return out
 }
 
-export async function dossierCommand(command, args, { config, configFile, env = process.env, fetchImpl = fetch, token, readStdin = () => fs.readFileSync(0, "utf8"), log = console.log, error = console.error }) {
+export async function dossierCommand(command, args, { config, configFile, env = process.env, folder = process.cwd(), fetchImpl = fetch, token, readStdin = () => fs.readFileSync(0, "utf8"), log = console.log, error = console.error }) {
   const got = parse(args)
   const verb = command === "dossiers" ? "list" : got?.rest.shift()
   if (!got || !["list", "open", "write"].includes(verb) || (verb === "open" && got.rest.length !== 1)) {
@@ -38,7 +39,7 @@ export async function dossierCommand(command, args, { config, configFile, env = 
     error(`ghost: no session store set. Put it in ${configFile}:\n\n  "account": { "store": "https://sessions.example.org" }`)
     return 2
   }
-  const company = got.company ?? env.GHOST_COMPANY ?? config.company ?? null
+  const company = got.company ?? companyHere(config, { env, folder })
   const bearer = await (token ? token() : accessToken({ env, configFile, fetchImpl }))
   if (!bearer) {
     error("ghost: not signed in to your Bromigos account: run ghost login")

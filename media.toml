@@ -175,3 +175,17 @@ used_in = ["README.md"]
 shows = "The Lead's plan hits its usage limit and the same turn finishes on the local model"
 theme = "light"
 motion = "animated"
+
+[[media]]
+path = "docs/media/evaluate-200.png"
+used_in = ["docs/reference.md"]
+shows = "ghost's /evaluate at 200 columns, on made-up numbers"
+theme = "dark"
+motion = "still"
+
+[[media]]
+path = "docs/media/evaluate-80.png"
+used_in = ["docs/reference.md"]
+shows = "ghost's /evaluate at 80 columns, on made-up numbers"
+theme = "dark"
+motion = "still"

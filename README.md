@@ -223,7 +223,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | A private certificate authority | `ghost setup --ca /path/to/ca.pem` |
 | More servers of your own, no gateway needed | `ghost setup --server desk --url http://desk:11434/v1`, or `ghost setup --scan` to find Ollama, LM Studio and vLLM on your network, writes `servers`. Keys stay in your keyring |
 | Which model plays each role | `models`. A role with no entry is asked for by its own name; `"desk/qwen3:8b"` puts it on the server named desk |
-| Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, `--lead` the Lead too, `--account FOLDER` another plan of yours that takes over when one runs out. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
+| Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, the Lead's when your ChatGPT plan runs out; `--lead` puts the Lead on it first, `--account FOLDER` another plan of yours that takes over when one runs out. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
 | How many jobs run at once | `delegation.maxChildren` (3 by default). A `delegate` call past that is queued and starts in order when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
@@ -234,6 +234,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | A Lead that runs commands, and monitors | `jobs`, e.g. `{ "lead": { "shell": "full" } }` (the hard denies stay); `monitor` sets how long a monitor runs ([docs/reference.md#long-waits-background-shells-and-monitors](docs/reference.md#long-waits-background-shells-and-monitors)) |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | Your instructions and skills from other tools | Read by default: AGENTS.md, CLAUDE.md, your own instructions file, and the Agent Skills of Claude Code, Codex, Copilot, Cursor and Gemini CLI. `ghost context` shows them; `context` turns parts off ([docs/context.md](docs/context.md)) |
+| An Agent Plugin (skills and MCP servers in one folder) | `ghost install <folder>` copies it into ghost's folder, adds its skills to every session and its servers to `mcp` ([docs/context.md](docs/context.md#install-an-agent-plugin)) |
 | MCP servers your jobs can use | `ghost mcp add <name> --url <url>` or `ghost mcp add <name> -- <command>` writes `mcp`; `ghost mcp auth <name>` signs in ([docs/mcp.md](docs/mcp.md)) |
 | Your sessions in BRODEC (optional) | `account`. `{ "store": "https://sessions.example.org" }` says where your company's session store is; `ghost login` signs in to your Bromigos account and `ghost logout` forgets it; signed in, your Lead's builder calls are signed with this computer's key and count as your own asks ([docs/reference.md#your-sessions-in-brodec](docs/reference.md#your-sessions-in-brodec)) |
 

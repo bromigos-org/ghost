@@ -101,6 +101,54 @@ same as its folder's name; `description` is 1 to 1024 characters; `compatibility
 a map. Other fields are a warning, since some tools refuse them. A `SKILL.md` over 500 lines is a warning too:
 move the detail into `references/`.
 
+## Install an Agent Plugin
+
+An [Agent Plugin](https://agent-plugins.org/) is a folder that carries skills and MCP servers together: a
+`plugin.json` at its top (its `name` and `version`), a `skills/` folder and an `mcp.json`. One command installs it
+for every session:
+
+```sh
+ghost install ./review-tools              # the plugin's folder, the one with plugin.json in it
+ghost install ./review-tools --force      # install it again (a newer version), replacing the one installed
+```
+
+What happens:
+
+1. **Everything is checked first.** The manifest's name and version, every skill in `skills/` (the same checks as
+   `ghost skills check`), and every server in `mcp.json`. A link inside the plugin, a server type ghost does not know,
+   a program outside the plugin's folder or a server name you use already refuses the whole plugin, and nothing is
+   written.
+2. **The plugin is copied** into ghost's own folder, `~/.local/share/ghost-shift/plugins/<name>`, so the folder you
+   installed from may move or go. Its data folder is `~/.local/share/ghost-shift/plugin-data/<name>`.
+3. **Its skills are read by every session**: ghost adds the installed `skills/` folder to the settings it writes,
+   and `ghost context` lists each skill as coming from an Agent Plugin. `"context": { "skills": false }` turns them
+   off with the rest.
+4. **Its MCP servers go into ghost.json** `mcp.servers`, each marked with the plugin's name. `ghost mcp list` shows
+   them, `ghost mcp remove <name>` takes one out. They run as you in every session, as any server you add does: read a
+   plugin's `mcp.json` before you install it.
+
+How `mcp.json` is read:
+
+| In mcp.json | In ghost.json |
+|---|---|
+| `"type": "stdio"`, `command`, `args`, `env`, `cwd` | `"type": "local"`, `command` (with the arguments), `environment`, `cwd` |
+| `"type": "http"` or `"sse"`, `url`, `headers` | `"type": "remote"`, `url`, `headers` |
+| `"command": "./bin/tool"` (a relative path) | the program in the installed plugin's folder; it must stay inside it. A bare name (`npx`) is found on PATH |
+| `${PLUGIN_ROOT}`, `${PLUGIN_DATA}` | the installed plugin's folder, its data folder |
+| `${API_TOKEN}` (any other name) | `{env:API_TOKEN}`, filled from your environment when a session starts, so the secret never lands in ghost.json |
+| a `cwd` | must stay inside the plugin's folder or its data folder; with none the server runs where the session does |
+
+`ghost install` takes a folder on this computer: it downloads nothing and runs nothing the plugin carries.
+
+### Power users
+
+- The code: [`packages/plugins/src/install.js`](../packages/plugins/src/install.js) (the install),
+  [`packages/mcp/src/plugin.js`](../packages/mcp/src/plugin.js) (mcp.json to ghost.json) and `pluginSkillFolders` in
+  [`packages/context/src/index.js`](../packages/context/src/index.js) (the skills).
+- The folders follow `XDG_DATA_HOME`; ghost.json is `$XDG_CONFIG_HOME/ghost-shift/ghost.json`.
+- To uninstall by hand: `ghost mcp remove <name>` for each of its servers, then remove
+  `~/.local/share/ghost-shift/plugins/<name>`.
+
 ## Skills from public repositories, pinned and checked
 
 Many good skills live in public repositories. `ghost skills lock` pins one, and `ghost skills sync` installs what

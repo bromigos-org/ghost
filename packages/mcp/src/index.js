@@ -11,6 +11,8 @@
 // ghost's own key, never passed to OpenCode: "readOnlyTools", the tools of that server you count as read-only.
 // Read-only jobs (scout, reviewer, ...) may call those and no other tool of the server (packages/jobs tools.js).
 // `ghost mcp trust <name>` fills it from the server's own annotations, once, for you to keep.
+// And "plugin": the Agent Plugin a server came with (`ghost install`, plugin.js), so installing it again
+// replaces that plugin's servers and never one you added yourself.
 //
 // A secret is never written into ghost.json by ghost: a header or variable that holds one is written as
 // {env:NAME}, which OpenCode fills from the environment ghost starts it with.
@@ -67,6 +69,8 @@ export function validateServer(name, server) {
   if (server.protocol !== undefined && !PROTOCOLS.includes(server.protocol)) problems.push(`"protocol" is one of ${PROTOCOLS.join(", ")}`)
   if (server.readOnlyTools !== undefined && !(Array.isArray(server.readOnlyTools) && server.readOnlyTools.every((t) => typeof t === "string" && t !== "")))
     problems.push('"readOnlyTools" is a list of the server\'s tool names')
+  if (server.plugin !== undefined && !(typeof server.plugin === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(server.plugin) && server.plugin.length <= 64))
+    problems.push('"plugin" is the name of the Agent Plugin the server came with')
   for (const key of ["disabled", "codemode", "pool"]) if (server[key] !== undefined && typeof server[key] !== "boolean") problems.push(`"${key}" is true or false`)
   return problems
 }
@@ -136,6 +140,7 @@ export function describeServers(servers) {
     const where = server.type === "local" ? server.command.join(" ") : server.url
     const signIn = server.type === "remote" ? (server.oauth === false ? ", no sign-in" : ", OAuth sign-in when it asks") : ""
     const readOnly = server.readOnlyTools?.length ? `; read-only for read-only jobs: ${server.readOnlyTools.join(", ")}` : ""
-    return `${name}\t${server.type}\t${where}${signIn}${server.disabled ? " (off)" : ""}${readOnly}`
+    const plugin = server.plugin ? ` (from plugin ${server.plugin})` : ""
+    return `${name}\t${server.type}\t${where}${signIn}${server.disabled ? " (off)" : ""}${plugin}${readOnly}`
   })
 }

@@ -48,6 +48,9 @@ ghost.json keeps each server in OpenCode's own shape, so you can copy an entry f
 }
 ```
 
+An Agent Plugin's servers come in with it: `ghost install <folder>` adds the servers of its `mcp.json` here, each
+marked `"plugin": "<name>"`, ghost's own key that OpenCode never sees ([context.md](context.md#install-an-agent-plugin)).
+
 ## Read-only jobs and MCP tools
 
 Read-only jobs, such as the Scout and the reviewers, never call an MCP tool unless you have said it is

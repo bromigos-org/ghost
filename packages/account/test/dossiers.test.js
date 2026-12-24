@@ -114,6 +114,13 @@ test("ghost dossier and ghost dossiers from the command line", async () => {
     assert.equal(out.at(-1), "# Release notes\n\nWhat shipped this week.")
     assert.equal(await run("dossier", ["open"]), 2)
     assert.equal(await run("dossier", ["write"]), 2)
+    // In a folder of a company's, that company; anywhere else GHOST_COMPANY, then ghost.json "company"; --company first.
+    const mapped = { ...config, companyFolders: { "/work/other": "other" } }
+    const where = async (args, more) => (await run("dossiers", [...args, "--json"], { config: mapped, ...more }), out.at(-1))
+    assert.match(await where([], { folder: "/work/other/repo" }), /other|no such/i)
+    assert.match(await where([], { folder: "/elsewhere" }), /"company":"acme"/)
+    assert.match(await where(["--company", "acme"], { folder: "/work/other/repo" }), /"company":"acme"/)
+    assert.match(await where([], { folder: "/elsewhere", config: { account: config.account } }), /name the company/)
     assert.equal(await run("dossiers", [], { token: () => null }), 3)
     assert.equal(await run("dossiers", [], { config: {} }), 2)
   } finally {

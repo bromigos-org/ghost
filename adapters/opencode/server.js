@@ -71,6 +71,7 @@ export const TOOL = "delegate"
 //   fallover:  when a plan runs out, move the session to the next model of its job's chain (default on;
 //              false turns it off): { minRetryMs, holdMs, plans: { "<rung or prefix*>": plan }, chains:
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
+//   spentFile: where the plans that ran out are remembered between ghosts (packages/jobs/src/spent.js)
 //   mcpReadOnly: { "<server>": ["<tool>"] }: the MCP tools read-only jobs may call (ghost.json readOnlyTools);
 //              every other MCP tool is denied to them
 //   jobs:      { "<job>": { shell } }: ghost.json's changes to a job's shell (packages/jobs policyOf), such as
@@ -99,9 +100,9 @@ export const TOOL = "delegate"
 //              default 20; 0 for none)
 //   company, companyFolders: which company a mirrored session's project belongs to (ghost.json; else
 //              GHOST_COMPANY, else "personal"; packages/transfer/src/mirror.js)
-export function liveRows(available, options = {}, down = null) {
+export function liveRows(available, options = {}, down = null, spent = null) {
   const names = serverMap(options).names
-  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}) })
+  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}), ...(spent ? { spent } : {}) })
   return new Map(rows.filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
 }
 
@@ -207,13 +208,16 @@ export async function setup(ctx) {
   const servers = hub.servers
   // Servers that are down now (at start, or since) are skipped for the agents' own picks too.
   const down = () => hub.fallover?.book.downServers() ?? new Set()
-  let live = liveRows(routes, options, down())
+  // So are the plans an earlier ghost saw run out.
+  const spent = () => hub.fallover?.spent() ?? null
+  let live = liveRows(routes, options, down(), spent())
   const log = hub.log
   const detach = await hub.attach({ ctx, live: () => live, routes: () => routes })
-  // A server went down or answers again: re-pick each agent's model, then reload the agent list.
-  const offServers = servers.on
+  // A server went down or answers again, or a remembered plan is no longer held: re-pick each agent's model, then
+  // reload the agent list.
+  const offServers = servers.on || spent()
     ? hub.onServers(async () => {
-        live = liveRows(routes, options, down())
+        live = liveRows(routes, options, down(), spent())
         await ctx.agent.reload()
       })
     : () => {}
@@ -385,7 +389,7 @@ export async function setup(ctx) {
         }
         if (closed || !found || found.size === 0) return
         routes = found
-        live = liveRows(routes, options, down())
+        live = liveRows(routes, options, down(), spent())
         await ctx.agent.reload()
       })().catch(() => {})
 

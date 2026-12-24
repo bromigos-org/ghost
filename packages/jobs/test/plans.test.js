@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createPlanBook, limitFrom, pausedNote, planOf, providerOf, resetFrom, resolve, LAB_CODING, LAB_SHORT } from "../src/index.js"
+import { createPlanBook, doctorModels, formatDoctor, limitFrom, pausedNote, planOf, providerOf, resetFrom, resolve, LAB_CODING, LAB_SHORT } from "../src/index.js"
 
 // The answers below are the providers' real 429 bodies, as OpenCode 2 hands them over
 // (session.execution.failed / session.retry.scheduled: error.type, status, response.body, retryAfterMs).
@@ -58,7 +58,9 @@ test("a job moves past the plan that ran out, keeps its order, and comes back af
   const chain = resolve("lead").chain
   const next = resolve("lead", { exclude: book.excluded(chain, NOW) })
   assert.equal(next.model, LAB_SHORT)
-  assert.deepEqual(next.skipped.map((s) => s.why), ["plan limit", "plan limit"])
+  assert.equal(next.skipped[0].why, "plan limit")
+  // With Claude Code connected, another company's plan comes before your own model.
+  assert.equal(resolve("lead", { engines: new Set(["claude-code"]), exclude: book.excluded(chain, NOW) }).rung, "CC:opus-5.5")
   assert.equal(book.nextReset(NOW).resets_at, "2026-12-06T23:00:00.000Z")
   const later = Date.parse("2026-12-06T23:00:01Z")
   assert.equal(resolve("lead", { exclude: book.excluded(chain, later) }).model, "chatgpt-main")
@@ -101,4 +103,13 @@ test("a mapped model id spends the plan of the role it plays", () => {
   const book = createPlanBook({ models })
   book.markOut(book.planOf("gpt-6.2-sol"), "2099-01-01T00:00:00Z", 0)
   assert.deepEqual([...book.excluded(["chatgpt-main", "local", "copilot-gpt-main"], 0).keys()], ["chatgpt-main"])
+})
+
+test("the doctor says which plan is spent and shows each job on what it starts on now", () => {
+  const resets_at = "2026-12-26T22:00:00.000Z"
+  const report = doctorModels({ gateway: { checked: true, models: ["chatgpt-main", "local"] }, chains: { lead: ["chatgpt-main", "local"], scout: ["chatgpt-main"] }, spent: new Map([["chatgpt", { until: Date.parse(resets_at), resets_at }]]) })
+  assert.equal(report.rows.find((row) => row.job === "lead").model, "local")
+  assert.equal(report.rows.find((row) => row.job === "scout").model, "chatgpt-main", "nothing else: it is asked all the same")
+  assert.match(formatDoctor(report), /chatgpt-main +gateway +chatgpt-main +plan spent, resets Dec 26/)
+  assert.match(formatDoctor(report), /\nlocal +gateway +local +yes/)
 })

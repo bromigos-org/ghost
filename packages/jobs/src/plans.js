@@ -133,7 +133,7 @@ export function planOf(rung, plans = {}, models = {}, servers = []) {
 // The plans that are out, each until its reset (or `holdMs` from when it ran out, when the answer gave none),
 // and the servers that are down, each until a probe sees it answer (markUp).
 export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = {}, servers = [] } = {}) {
-  const out = new Map() // plan -> { until: ms, resets_at: ISO | null }
+  const out = new Map() // plan -> { until: ms, resets_at: ISO | null, remembered?: from an earlier ghost (spent.js) }
   const down = new Map() // server -> since (ms)
   return {
     planOf: (rung) => planOf(rung, plans, models, servers),
@@ -155,6 +155,14 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = 
       out.set(plan, { until, resets_at: resetsAt })
       return until
     },
+    // A plan an earlier ghost found out. Unlike one that refused this ghost, it may be forgotten to try it after all.
+    remember(plan, { until, resets_at = null }) {
+      out.set(plan, { until, resets_at, remembered: true })
+    },
+    remembered(now = Date.now()) {
+      return new Map([...out].filter(([, entry]) => entry.remembered && entry.until > now))
+    },
+    forget: (plan) => out.delete(plan),
     isOut(plan, now = Date.now()) {
       const entry = plan ? out.get(plan) : null
       if (!entry) return false

@@ -156,7 +156,7 @@ export async function claudeSetup(args, { readConfig, writeConfig, env = process
   if (sandbox) log(`ghost --sandbox runs the CC: rungs on the sign-in in ${sandbox}, in a box of their own. It is a second sign-in of your Claude account, for the sandbox alone: sign it out at claude.ai (Settings, sessions) if you stop using it.`)
   if (sandbox === null) log("ghost --sandbox no longer runs the CC: rungs; they fall to the rest of each chain there.")
   if (lead) log(rest.fallover?.chains?.lead ? "The Lead keeps the chain you wrote in ghost.json (fallover.chains.lead)." : `The Lead runs on it too, then on ${LEAD_CHAIN.slice(1).join(", ")} when your plan runs out.`)
-  else log("The Lead keeps its own chain.")
+  else log(rest.fallover?.chains?.lead ? "The Lead keeps the chain you wrote in ghost.json (fallover.chains.lead)." : "The Lead keeps its own model and goes to Claude when that plan runs out; --lead puts it on Claude first.")
   log("ghost doctor --models shows every job's model.")
   return 0
 }

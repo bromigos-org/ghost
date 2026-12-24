@@ -170,7 +170,7 @@ export function accountEnvAt(env = process.env, dir = null) {
 }
 
 // The Lead's chain with "lead": true: your Claude plan, then ChatGPT's, then Copilot's, then your own model.
-export const LEAD_CHAIN = ["CC:opus-5.5", "chatgpt-main", "chatgpt-previous", "copilot-claude-main", "local"]
+export const LEAD_CHAIN = ["CC:opus-5.5", "chatgpt-main", "copilot-claude-main", "local"]
 
 // ghost.json as the chains are read from it: with "lead": true the Lead gets LEAD_CHAIN, unless you wrote its
 // chain yourself (`fallover.chains.lead`).
@@ -178,6 +178,23 @@ export function withLead(config = {}) {
   if (!claudeConfig(config)?.lead || config.fallover?.chains?.lead) return config
   const fallover = config.fallover === false ? { enabled: false } : (config.fallover ?? {})
   return { ...config, fallover: { ...fallover, chains: { ...(fallover.chains ?? {}), lead: LEAD_CHAIN } } }
+}
+
+// The line for someone whose Lead runs on a ChatGPT plan with no other company's plan behind it: what lets their Claude
+// plan take over, or null when there is nothing to say. bin/ghost.mjs says it once.
+//   user: ghost.json with your accounts in it (withAccounts); chain: the Lead's; model: the one it runs on, as OpenCode
+//   names it ("lab/chatgpt-main"); claude: claudeStatus(), or null when it is not connected
+export function claudeBehindLead({ user = {}, chain = [], model = null, claude = null }) {
+  if (!model || claude?.ready || !chain.some((rung) => rung.startsWith("CC:"))) return null
+  const of = (rung) => user.models?.[rung] ?? rung
+  const serverOf = (name) => Object.keys(user.servers ?? {}).find((server) => name.startsWith(`${server}/`)) ?? null
+  const main = of("chatgpt-main")
+  const server = serverOf(main)
+  // On a server of your own no plan runs out; on another rung's model the ChatGPT plan is not what it runs on.
+  if ((server && !user.servers[server].account) || !model.endsWith(`/${server ? main.slice(server.length + 1) : main}`)) return null
+  const another = chain.some((rung) => !rung.startsWith("CC:") && !["chatgpt-main", "local"].includes(rung) && !(server && serverOf(of(rung)) === server))
+  if (another && !claude) return null
+  return `the Lead runs on your ChatGPT plan${another ? "" : ", and no other plan takes over when that runs out"}. To let your Claude plan take over: ${claude ? claude.why : "ghost setup --claude"}`
 }
 
 // Problems with ghost.json's "claude" ([] when sound).

@@ -331,7 +331,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await claudeChecks({ check, api, eventsDir, project })
 
     // 7. When a plan runs out (last: a plan that is out changes every later pick until it resets).
-    await falloverChecks({ check, api, model, eventsDir, messagesText })
+    await falloverChecks({ check, api, model, eventsDir })
   } catch (error) {
     check("the contract ran to the end", false, error.message)
   } finally {
@@ -424,8 +424,9 @@ async function worktreeChecks({ check, sandbox, project, home, runtime, model })
 }
 
 // For each provider's real usage-limit answer: the Lead's model answers it, the session's next turn runs on
-// the next model of the Lead's chain with no human step, the stream records the switch with its reason and
-// reset time, and once the reset passes the session is back on its first model.
+// the next model of the Lead's chain (another company's plan: the Claude Code stand-in) with no human step, the
+// stream records the switch with its reason and reset time, and once the reset passes the session is back on its
+// first model.
 async function guardChecks({ check, project, runtime }) {
   const paths = controlPaths({ XDG_RUNTIME_DIR: runtime })
   const call = (method, params) => request(paths.control, method, params)
@@ -496,10 +497,11 @@ async function claudeChecks({ check, api, eventsDir, project }) {
   check("when it resets the session goes back, and its next turn runs there", back?.data.to === "CC:opus-5.5" && Boolean(await said(/^BACK-ON-CLAUDE$/)), back ? `back to ${back.data.to}` : "no plan_reset")
 }
 
-async function falloverChecks({ check, api, model, eventsDir, messagesText }) {
-  const lead = resolve("lead", { available: new Set(MODELS), models: MODEL_MAP })
+async function falloverChecks({ check, api, model, eventsDir }) {
+  const engines = new Set(["claude-code"])
+  const lead = resolve("lead", { available: new Set(MODELS), models: MODEL_MAP, engines })
   const first = lead.model
-  const next = resolve("lead", { available: new Set(MODELS), models: MODEL_MAP, exclude: new Map(lead.chain.filter((rung) => rung.startsWith("chatgpt-")).map((rung) => [rung, "plan limit"])) }).model
+  const next = resolve("lead", { available: new Set(MODELS), models: MODEL_MAP, engines, exclude: new Map(lead.chain.filter((rung) => rung.startsWith("chatgpt-")).map((rung) => [rung, "plan limit"])) }).rung
   const events = (session) => {
     const file = path.join(eventsDir, `${session}.jsonl`)
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []
@@ -511,10 +513,11 @@ async function falloverChecks({ check, api, model, eventsDir, messagesText }) {
     const id = session.data?.id ?? session.id
     const asked = model.requests.length
     await api("POST", `/api/session/${id}/prompt`, { text: `FALLOVER-PROBE ${provider}` })
-    const done = await until(`the ${provider} probe's answer`, async () => ((await messagesText(id)) ?? "").includes("FALLOVER-DONE"), { timeout: 45_000 }).catch(() => false)
+    const done = await until(`the ${provider} probe's answer`, async () => events(id).some((e) => e.type === "message.assistant" && e.data.text?.startsWith("HEARD ") && e.data.text.includes(`FALLOVER-PROBE ${provider}`)), { timeout: 45_000 }).catch(() => false)
     const after = model.requests.slice(asked).filter((r) => JSON.stringify(r.body.messages ?? "").includes(`FALLOVER-PROBE ${provider}`))
     const hit = after.findIndex((r) => r.limited)
-    const ranOn = after.slice(hit + 1).find((r) => !r.limited)?.model
+    // The Claude Code stand-in says back what it heard; a model of the gateway would have been asked instead.
+    const ranOn = after.slice(hit + 1).find((r) => !r.limited)?.model ?? (done ? "CC:opus-5.5" : null)
     check(`${provider}: after its usage limit the next turn runs on the next model, with no human step`, done && hit >= 0 && ranOn === next, `limited ${hit >= 0}, then ${ranOn ?? "nothing"}`)
     const switched = events(id).find((e) => e.type === "model.switched" && e.data.reason === "plan_limit")
     const want = new Date(resetsAt * 1000).toISOString()

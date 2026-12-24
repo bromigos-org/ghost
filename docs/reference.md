@@ -144,7 +144,10 @@ left to OpenCode's own retry. The switch is a `model.switched` event on the sess
 gpt-6.2-sol to qwen3:8b: plan limit, resets 3:00 PM"), new work skips the plan too, and when the reset passes
 the session moves back. A `CC:` rung with more than one Claude sign-in goes on with the next sign-in first, on
 the same rung (`model.switched`, reason `next_account`, [claude-code.md](claude-code.md#more-than-one-claude-plan));
-only the last sign-in running out moves it down the chain. A strict job with no rung left is paused with a note saying when the first plan
+only the last sign-in running out moves it down the chain. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
+next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
+plan can be back early), and after any `ghost setup`. `ghost doctor --models` says "plan spent" beside its models.
+`ghost run` ends with 0 when the session finished on the model it moved to. A strict job with no rung left is paused with a note saying when the first plan
 resets. The rules are in [`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js); the plugin's
 `fallover` option sets your own chains (`{ "builder:quick": [...] }`), which rung spends which plan, and
 how long to hold a plan whose answer gave no reset time; `fallover: false` turns it off. Your own
@@ -281,6 +284,15 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   the last two hours tick by tick: how many tickets were ready and how many the engine started, a tick that started
   nothing with work ready, or failed, marked ✕. `s`, `m`, `l` hide or show a line; `b` switches the lines from box
   glyphs (the default) to Braille. It reads the statistics every five minutes.
+- **Charts in answers.** The Lead shows numbers that compare or change as a code block marked `bars`, one
+  "label  number" on a line; ghost's screen draws a bar beside each. In `ghost run`, or copied out, it is the plain
+  lines. Ask for it: "update with charts".
+- **Evaluate the system.** `/evaluate`, or "Evaluate the system" in the command list, and `ghost evaluate` in a
+  terminal: what landed each day (ghosts, people and their builders, and version updates, where the store knows the merge line), ghosts at work by
+  hour against the limit, how many tickets reached each step from ready to live and the median time between steps,
+  runs that ended without their work pushed and why, what holds the open cards, the machines, every plan's use and
+  reset, and the next three unlocks by hours lost, each with its ticket. The page starts with a plain reading.
+  How it reads: [below](#evaluate-the-system).
 - **How the work moved.** `/stages`, or "Stage lines" in the command list, draws the last hour as a railway
   time–distance graph: stages down (Ticket to Live), one column a minute across, one line per ticket (this
   session's own first, then the cards moving now, up to eight), each in its ghost's colour. A flat stretch is
@@ -479,7 +491,8 @@ it appears.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
   `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
   `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
-  `personal` bucket of its own; ghost never guesses a company. Each company's mirrors, histories and
+  `personal` bucket of its own; ghost never guesses a company. `ghost dossiers`, `ghost evaluate`, `ghost history` and
+  `ghost continue` follow the same rule for the folder you type them in, unless you give `--company`. Each company's mirrors, histories and
   bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
   `.../bundles/<company>/`). The session list itself (the event log) holds each mirror's folder, time,
   masked first line and company, as it does for ghost's own sessions.
@@ -717,6 +730,28 @@ of files) was 160 MB to send, once, in under two minutes, and 8 seconds to the f
 computer. The store needs to keep histories (the agents repository's docs/sessions.md, "Your own sessions'
 history"); to one that does not, ghost sends the words of its own sessions alone, as with `transcripts`.
 
+## Evaluate the system
+
+```
+ghost evaluate                    # charts and a plain reading of the last day and week
+ghost evaluate --company acme     # another company of yours
+ghost evaluate --json             # the numbers behind it, as the store sent them
+ghost evaluate --save             # also keeps it as your company's page "How the system is doing", one version a save
+```
+
+<img src="media/evaluate-200.png" width="100%" alt="ghost's evaluation page in a wide terminal, on made-up numbers: a plain reading, what landed each day by ghosts, people and updates, ghosts at work by hour, the steps from ready to live, runs that ended without their work pushed, what holds the cards, machines, plans and the next unlocks">
+
+From 150 columns the page is two halves side by side; [at 80](media/evaluate-80.png) it is one. People's changes and
+their builders' are one number: a builder working with your sign-in lands its changes under your name.
+
+One answer of your company's session store (`GET /v1/evaluation`, the agents repository's docs/sessions.md), read
+with your own sign-in; no model is asked. Code writes the reading, from counts alone: a cause is named only as the
+store's records name it, with how many times, and what the store does not know reads "not known" (`?` in a chart),
+never zero. "Before" is the same length of time just before. Hours of a ghost's place and hours that finished work
+waited are different things, so the unlocks say which each one is. The company is `--company`, else `GHOST_COMPANY`,
+else ghost.json `company`; with no store set, ghost says so and what it can tell about this computer instead. A
+store too old for it says it needs a newer version.
+
 ## Your company's Dossiers
 
 Signed in (above), ghost reads and writes your company's Dossiers: the pages BRODEC shows on the company's
@@ -756,7 +791,14 @@ empty lost-case list. We use it to compare setups
 ([head-to-head-opencode-pi.md](head-to-head-opencode-pi.md)); run it only in a sandbox, as the model works in AUTO mode.
 
 The [loop guard benchmark protocol](loop-guard-benchmark.md) describes the three-arm comparison on
-the frozen b1 cases.
+the frozen b1 cases. `node bench/b1.mjs --cases <cases.json> --model <gateway route> --out <rows.jsonl>`
+runs it: each case (`{ id, repo, base, task, check }`) through `baseline`, `guard` and `stop_first`, in
+an order that rotates from case to case, each run in a fresh checkout at the case's base commit with 60
+steps and 30 minutes (`--steps`, `--minutes`). The case's `check` runs in the checkout afterwards and sets
+`pass` (none leaves it unset). Each row goes to `--out` as soon as it is scored, a second run with the same
+file runs only the missing pairs, and a failed run stops the batch. At the end it prints the same report as
+`bench/report.mjs`, where each arm also says how many rows had no token count (`tokens_missing`), and
+`tokens_vs` compares `stop_first`'s tokens with each other arm's on the cases both ran.
 
 `node bench/adherence.mjs [--until <rev>] [--author <regex>] [--brief]` scores a repository's ghost-written commits
 against the ghosts' process rules, one rule at a time (`bench/adherence.js`): the rules a commit can show
@@ -779,7 +821,7 @@ packages/control     the control socket: protocol, same-user Unix socket, permis
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
-packages/plugins     an Agent Plugin's manifest (plugin.json): its name and version read and checked, nothing installed (no host imports)
+packages/plugins     Agent Plugins: a manifest (plugin.json) read and checked; `ghost install` copies one in, its skills and mcp.json servers for every session (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)
 packages/claude      your own Claude Code program: found, asked if it is signed in, run with ghost's tools  (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)

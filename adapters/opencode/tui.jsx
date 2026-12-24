@@ -15,8 +15,10 @@ import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCl
 import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
-import { readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
+import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
+import { TextRenderable } from "@opentui/core"
+import { barLines } from "../../packages/company/src/index.js"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
 import fs from "node:fs"
@@ -80,7 +82,9 @@ function HomeLine(props) {
 }
 
 // prompt.footer.status: "◆ VECTOR · ChatGPT plan", and the dollars once a key billed by the token has cost
-// some. The prompt itself already names the job and the model.
+// some. The prompt itself already names the job and the model. Always one row, cut where the status row ends: from
+// 60 to about 75 columns it no longer fits beside OpenCode's own parts, and a second row would sit where the home
+// footer is drawn (seen at 60x16: the footer's words mixed with "ChatGPT plan").
 function PromptLine(props) {
   const dims = useTerminalDimensions()
   const c = () => colours(props.context)
@@ -93,7 +97,7 @@ function PromptLine(props) {
   const cost = createMemo(() => costWords(props.sessionID ? props.context.data.session.cost(props.sessionID) : 0))
   return (
     <Show when={dims().width >= 60}>
-      <text fg={c().ink3}>
+      <text fg={c().ink3} wrapMode="none">
         <Mark context={props.context} mark={who().mark} />
         <span style={{ fg: c().ink2 }}>{` ${getJob(who().job)?.character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
@@ -1787,6 +1791,26 @@ function Throughput(props) {
     draw={(width, height) => flowPage(view(), width, height, span(), hidden(), blocks())} />
 }
 
+const evaluationTones = { brand: "accentText", accent: "info", muted: "ink2", ok: "done", warn: "amberText" }
+
+function evaluationPage(reading, width) {
+  const answer = reading.data?.unavailable ? null : reading.data
+  const frame = instrumentFrame(width, "EVALUATION  /  THE SYSTEM", { ...reading, data: answer, notice: reading.data?.unavailable ?? reading.notice })
+  if (answer) {
+    const wrap = (text, room) => wrapLines(text, room, Bun.stringWidth)
+    for (const row of evaluationRows({ answer, company: reading.slug, columns: frame.size, wrap, measure: Bun.stringWidth, ...evaluationTimes() })) {
+      frame.line(...row.map(({ text, role }) => partOf(text, role ? evaluationTones[role] : "ink")))
+    }
+    frame.line()
+  }
+  return frame.finish("PgUp/PgDn scroll  ·  Esc back")
+}
+
+function Evaluation(props) {
+  const reading = useInstrument(props, readEvaluation, 600000)
+  return <Instrument {...props} keys={{}} draw={(width) => evaluationPage(reading(), width)} />
+}
+
 const day = (at) => new Date(at).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })
 
 // VECTOR's record: every line it wrote for this company, newest first. Enter opens the ticket a line is about.
@@ -1892,6 +1916,9 @@ function StartScreen(props) {
   const lead = whoOf(null)
   const layout = createMemo(() => startLayout({ columns: dims().width, rows: dims().height, version: VERSION, company: props.company(), lead: { glyph: lead.mark.glyph, tone: lead.mark.tone, name: lead.name } }))
   const art = () => (layout().art ? ART[layout().art].unicode : { lines: [], map: [] })
+  // How many rows it takes, for the home footer to make room for (HomeFooter); none once it is gone.
+  createEffect(() => setStartRows(art().lines.length + layout().rows.length))
+  onCleanup(() => setStartRows(0))
   return (
     <box flexDirection="column" alignItems="center" flexShrink={0}>
       <For each={art().lines}>
@@ -1915,15 +1942,28 @@ function StartScreen(props) {
   )
 }
 
+// When the home footer is drawn. OpenCode 2.4.5 draws its own only from 44 columns and 14 rows ("height>=14 &&
+// width>=44" in its home footer). Its home screen's column keeps the start screen and the prompt whole and squeezes
+// only the room around them, so on a terminal too short for all of it the footer is drawn over the rows above it:
+// the prompt's bottom border (seen at 20x16) or its status line. ghost's start screen is taller than OpenCode's
+// 4-row wordmark (6 to 8 rows), so the footer also waits until there is room for the start screen and the 9 rows
+// under it: OpenCode's gap row and the prompt's top padding, the prompt's 5 rows, its status line, and the footer.
+const FOOTER_MIN = { columns: 44, rows: 14 }
+const UNDER_START = 9
+const [startRows, setStartRows] = createSignal(0)
+
 // The home screen's footer, ghost's: its mark and who answers on the left, ghost's version on the right (in place
 // of OpenCode's own line and version).
 function HomeFooter(props) {
   const c = () => colours(props.context)
+  const dims = useTerminalDimensions()
   return (
-    <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
-      <HomeLine context={props.context} />
-      <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
-    </box>
+    <Show when={dims().width >= FOOTER_MIN.columns && dims().height >= FOOTER_MIN.rows && (!startRows() || dims().height >= startRows() + UNDER_START)}>
+      <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
+        <HomeLine context={props.context} />
+        <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
+      </box>
+    </Show>
   )
 }
 
@@ -2072,11 +2112,27 @@ function exitNote(context) {
   })
 }
 
+// A code block marked `bars` in an answer, drawn as bars once it is whole (packages/company bars.js); OpenCode's own
+// block when it holds no chart, or when OpenCode's renderer is not there or not as we know it.
+function charts(context) {
+  try {
+    return context.markdown?.registerCodeBlockRenderer("bars", (block, { defaultRender }) => {
+      if (block.closed === false) return defaultRender()
+      try {
+        const lines = barLines(block.text, { columns: Math.max(40, (context.renderer.width ?? 80) - 12), measure: (text) => Bun.stringWidth(text) })
+        if (lines) return new TextRenderable(context.renderer, { content: lines.join("\n"), fg: context.theme.text.base, width: "100%", height: lines.length, wrapMode: "none", marginTop: 1, flexShrink: 0 })
+      } catch {}
+      return defaultRender()
+    })
+  } catch {}
+}
+
 export default {
   id: "ghost.look",
   setup(context) {
     const [panel, update] = context.storage.store("ghost.company", { initial: { collapsed: false } })
     const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
+    charts(context)
     context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
 
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
@@ -2092,6 +2148,7 @@ export default {
       registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
       registerTimeline(context, feedFor, useWork, HoldBoard, "holds", "Why it waits"),
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
+      registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
       registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
       startScreen(context, feedFor), exitNote(context),
     ]

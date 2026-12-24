@@ -117,13 +117,44 @@ async function rig({ fail = {} } = {}) {
   const returned = () => sink.events.filter((e) => e.type === "job.returned")
   const toLead = () => opencode.prompts.filter((p) => p.sessionID === "ses_lead")
   const notes = () => sink.events.filter((e) => e.type === "note" && e.session === "ses_job").map((e) => e.data.text)
-  return { opencode, hub, detach, returned, toLead, notes }
+  // The job's run as the hub recorded it, from the events OpenCode published (lib/translate.js).
+  const runs = () => sink.events.filter((e) => e.session === "ses_job" && (e.type === "run.started" || e.type === "run.ended")).map((e) => (e.type === "run.ended" ? `ended:${e.data.outcome}` : "started"))
+  return { opencode, hub, detach, returned, toLead, notes, runs }
 }
 
-const settle = async (until, ms = 2000) => {
+// Waits until `until()` holds; a marker that never arrives fails the test here, naming what it waited for, so a
+// later assertion never reads a state the hub did not reach (an event it never processed) as the expected one.
+const settle = async (until, ms = 2000, what = String(until)) => {
   const end = Date.now() + ms
-  while (!until() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5))
+  while (!until()) {
+    if (Date.now() >= end) throw new Error(`timed out after ${ms} ms waiting for: ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
 }
+
+// The hub has read the interruption fallover made and the job's next run: both are on the session's record.
+const movedOn = (r) => {
+  const seen = r.runs()
+  const stop = seen.indexOf("ended:interrupted")
+  return stop >= 0 && seen.indexOf("started", stop) > stop
+}
+
+test("the interruption tests' wait fails, naming what it waited for, when its marker never arrives", async () => {
+  // Through the hub: a move whose next run's start OpenCode never publishes. No job.returned is recorded either way,
+  // so only the wait tells "the hub read it and the job goes on" from "the hub never got that far".
+  const r = await rig()
+  r.opencode.publish(longRetry("ses_job"))
+  await settle(() => r.opencode.prompts.some((p) => p.sessionID === "ses_job"), 2000, "fallover's carry-on prompt")
+  await settle(() => r.runs().includes("ended:interrupted"), 2000, "the hub to record the interruption fallover made")
+  await assert.rejects(settle(() => movedOn(r), 200, "the hub to record the job's interruption and its next run"), {
+    message: "timed out after 200 ms waiting for: the hub to record the job's interruption and its next run",
+  })
+  assert.equal(r.returned().length, 0, "an absent return here proves nothing: the marker never came")
+  // Once OpenCode publishes the start, the same wait sees it.
+  r.opencode.publish({ type: "session.execution.started", data: { sessionID: "ses_job" } })
+  await settle(() => movedOn(r), 2000, "the hub to record the job's interruption and its next run")
+  await r.detach()
+})
 
 test("an interruption ghost requested to move a job to another model is not the job's end; its real end is returned once", async () => {
   const r = await rig()
@@ -131,9 +162,9 @@ test("an interruption ghost requested to move a job to another model is not the 
   await settle(() => r.opencode.prompts.some((p) => p.sessionID === "ses_job"))
   assert.deepEqual(r.opencode.calls.map((c) => c[0]), ["interrupt", "switch"], "fallover stopped the retry and moved the job")
   assert.deepEqual(r.opencode.prompts.map((p) => [p.sessionID, p.text]), [["ses_job", CONTINUE_TEXT]], "and asked it to carry on")
-  // Let the hub read the interrupted event OpenCode published.
+  // Let the hub read the interrupted event OpenCode published, and the next run's start behind it.
   r.opencode.publish({ type: "session.execution.started", data: { sessionID: "ses_job" } })
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await settle(() => movedOn(r), 2000, "the hub to record the job's interruption and its next run")
   assert.equal(r.toLead().length, 0, "no answer goes to the Lead: the job is still working")
   assert.equal(r.returned().length, 0, "no job.returned for a job that goes on")
   assert.equal(r.hub.children.running("ses_lead"), 1, "the job keeps its slot")
@@ -154,7 +185,7 @@ test("an interruption ghost did not request (a person's stop) still ends the job
   r.opencode.publish(longRetry("ses_job"))
   await settle(() => r.opencode.prompts.some((p) => p.sessionID === "ses_job"))
   r.opencode.publish({ type: "session.execution.started", data: { sessionID: "ses_job" } })
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await settle(() => movedOn(r), 2000, "the hub to record the job's interruption and its next run")
   assert.equal(r.returned().length, 0)
   // Then the person stops the job on the new model.
   r.opencode.running.delete("ses_job")

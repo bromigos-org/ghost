@@ -71,6 +71,11 @@ const median = (values) => {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
+// A row's input plus output tokens (cache reads are not counted); a missing count adds nothing, and
+// `tokensMissing` says so, so a total with missing rows is flagged and never read as complete.
+const tokenCount = (row) => (row.tokens?.input ?? 0) + (row.tokens?.output ?? 0)
+const tokensMissing = (row) => !Number.isFinite(row.tokens?.input) || !Number.isFinite(row.tokens?.output)
+
 // One line per arm: runs, stuck, loops, tokens, time, and pass where rows carry a `pass`.
 export function summarize(rows) {
   const arms = new Map()
@@ -80,7 +85,7 @@ export function summarize(rows) {
   }
   return [...arms].map(([arm, list]) => {
     const scored = list.filter((row) => typeof row.pass === "boolean")
-    const tokens = list.map((row) => (row.tokens?.input ?? 0) + (row.tokens?.output ?? 0))
+    const tokens = list.map(tokenCount)
     return {
       arm,
       runs: list.length,
@@ -89,6 +94,7 @@ export function summarize(rows) {
       guard_stops: list.filter((row) => row.guard_stop).length,
       loops: list.reduce((sum, row) => sum + row.loops, 0),
       tokens_total: tokens.reduce((a, b) => a + b, 0),
+      tokens_missing: list.filter(tokensMissing).length,
       tokens_median: median(tokens),
       seconds_median: median(list.map((row) => row.seconds)),
       passed: scored.length ? scored.filter((row) => row.pass).length : null,
@@ -101,6 +107,8 @@ export function summarize(rows) {
 // against every other arm. A case is lost against an arm when that arm passed it in at least one run and
 // this arm, scored on it, passed it in none. Rows name their case in `case` (run.mjs --case); a row with no
 // case or no boolean `pass` is not scored here. By default the arm judged is the early-stop arm, stop_first.
+// `tokens_vs` compares the judged arm's tokens with each other arm's on the cases both ran (every row of
+// those cases, scored or not), with the number of those rows missing a token count.
 export function compare(rows, { arm = "stop_first" } = {}) {
   const passes = new Map()
   for (const row of rows) {
@@ -115,9 +123,24 @@ export function compare(rows, { arm = "stop_first" } = {}) {
     if (other === arm) continue
     lost[other] = [...cases].filter(([id, passed]) => passed && mine.get(id) === false).map(([id]) => id).sort()
   }
+  const ran = new Map()
+  for (const row of rows) {
+    if (row.case == null) continue
+    if (!ran.has(row.arm)) ran.set(row.arm, new Set())
+    ran.get(row.arm).add(String(row.case))
+  }
+  const tokensVs = {}
+  for (const [other, cases] of ran) {
+    if (other === arm) continue
+    const both = new Set([...cases].filter((id) => ran.get(arm)?.has(id)))
+    const matched = rows.filter((row) => row.case != null && both.has(String(row.case)))
+    const sum = (name) => matched.filter((row) => row.arm === name).reduce((total, row) => total + tokenCount(row), 0)
+    tokensVs[other] = { cases: both.size, missing: matched.filter((row) => (row.arm === arm || row.arm === other) && tokensMissing(row)).length, [arm]: sum(arm), [other]: sum(other) }
+  }
   return {
     arm,
-    arms: summarize(rows).map(({ arm, runs, scored, passed, tokens_total, tokens_median, stuck, guard_stops }) => ({ arm, runs, scored, passed, tokens_total, tokens_median, stuck, guard_stops })),
+    arms: summarize(rows).map(({ arm, runs, scored, passed, tokens_total, tokens_missing, tokens_median, stuck, guard_stops }) => ({ arm, runs, scored, passed, tokens_total, tokens_missing, tokens_median, stuck, guard_stops })),
     lost,
+    tokens_vs: tokensVs,
   }
 }

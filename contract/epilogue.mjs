@@ -1,6 +1,7 @@
 // OpenCode's exit lines (its epilogue), from the real, unmodified OpenCode: recorded, and held back by ghost.
 //
-//   node contract/epilogue.mjs [pin|<version>]            checks the recording and the hold (default: pin)
+//   node contract/epilogue.mjs [pin|latest|dev|<version>] checks the recording and the hold (default: pin); a version
+//                                                         with no recording of its own is held to the pin's
 //   node contract/epilogue.mjs [pin|<version>] --record   writes packages/brand/test/fixtures/opencode-<version>-epilogue.json
 //
 // In a throwaway home and project it imports sessions with known ids and titles (`opencode session import`), opens
@@ -17,14 +18,16 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { installHost } from "./host.mjs"
+import { HOSTS, installHost } from "./host.mjs"
+import { recordingFile, recordingFor } from "./recording.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(here, "..")
 const args = process.argv.slice(2)
 const record = args.includes("--record")
 const host = installHost(args.find((arg) => !arg.startsWith("--")) ?? "pin")
-const FIXTURE = path.join(ROOT, "packages", "brand", "test", "fixtures", `opencode-${host.version}-epilogue.json`)
+const FIXTURES = path.join(ROOT, "packages", "brand", "test", "fixtures")
+const FIXTURE = recordingFile(FIXTURES, host.version)
 
 // Session ids of OpenCode's own shape ("ses_" and 26 letters and digits), fixed so a recording can be compared.
 const CASES = {
@@ -118,9 +121,12 @@ try {
     fs.writeFileSync(FIXTURE, `${JSON.stringify({ source, renderer: { puts: probe.puts }, ...recorded }, null, 2)}\n`)
     for (const [name, { written }] of Object.entries(recorded)) check(written.includes(`opencode -s ${CASES[name].session}`), `${name}: recorded OpenCode's epilogue`)
   } else {
-    const fixture = JSON.parse(fs.readFileSync(FIXTURE, "utf8"))
-    for (const name of Object.keys(CASES)) check(recorded[name].written === fixture[name].written, `${name}: OpenCode ${host.version} writes exactly the recorded epilogue`)
-    check(JSON.stringify(probe.puts) === JSON.stringify(fixture.renderer?.puts), `OpenCode ${host.version}'s renderer puts exactly the recorded writes on process.stdout.write (${probe.puts.join(", ") || "none"})`)
+    // A version with no recording of its own (the nightly, a newer latest) is held to the pin's: a change is a failure.
+    const against = recordingFor(FIXTURES, host.version, HOSTS.pin)
+    const of = against.version === host.version ? "" : ` (OpenCode ${against.version}'s, the pin's)`
+    const fixture = JSON.parse(fs.readFileSync(against.file, "utf8"))
+    for (const name of Object.keys(CASES)) check(recorded[name].written === fixture[name].written, `${name}: OpenCode ${host.version} writes exactly the recorded epilogue${of}`)
+    check(JSON.stringify(probe.puts) === JSON.stringify(fixture.renderer?.puts), `OpenCode ${host.version}'s renderer puts exactly the recorded writes${of} on process.stdout.write (${probe.puts.join(", ") || "none"})`)
     // Now with the hold, as ghost's TUI plugin puts it, in a plugin of the project's own.
     const log = path.join(home, "held.jsonl")
     onlyPlugin("hold", `import fs from "node:fs"\nimport { holdEpilogue } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "packages", "brand", "src", "epilogue.js")).href)}\nexport default { id: "x.hold", setup() { holdEpilogue(process.stdout, (found) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(found) + "\\n")) } }\n`)

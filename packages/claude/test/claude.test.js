@@ -8,7 +8,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { JOBS, resolve, validateRegistry } from "../../jobs/src/index.js"
 import { boxEnds, claudeArgs } from "../src/child.js"
-import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, LEAD_CHAIN, systemText, validateClaude, withLead } from "../src/index.js"
+import { childEnv, claudeBehindLead, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, LEAD_CHAIN, systemText, validateClaude, withLead } from "../src/index.js"
 import { claudeProvider } from "../src/opencode.js"
 import { tempDir } from "../../../test/temp.js"
 import { requireSealed } from "../../../test/sealed.js"
@@ -80,13 +80,32 @@ test("no Fable on Claude Code: not in any job's chain, not from a chain of your 
   assert.ok(!claudeArgs({ model: "claude-opus-5-5", mcpFile: "m", systemFile: "s" }).some((arg) => /fallback/.test(arg)))
 })
 
-test("the Lead runs on Claude only when you say so, and never over a chain you wrote", () => {
+test("the Lead runs on Claude first only when you say so, and never over a chain you wrote", () => {
   assert.ok(LEAD_CHAIN.every((rung) => !rung.startsWith("CC:") || claudeModel(rung.slice(3))))
   for (const config of [{}, { claude: true }, { claude: false, fallover: {} }]) assert.equal(withLead(config), config)
   assert.deepEqual(withLead({ claude: { lead: true }, fallover: { holdMs: 5, chains: { scout: ["local"] } } }).fallover, { holdMs: 5, chains: { scout: ["local"], lead: LEAD_CHAIN } })
   assert.deepEqual(withLead({ claude: { lead: true }, fallover: false }).fallover, { enabled: false, chains: { lead: LEAD_CHAIN } })
   const own = { claude: { lead: true }, fallover: { chains: { lead: ["local"] } } }
   assert.equal(withLead(own), own)
+  assert.equal(LEAD_CHAIN.filter((rung) => rung.startsWith("chatgpt-")).length, 1, "one model of a plan: a second runs out with it")
+})
+
+test("a Lead on ChatGPT with no other plan behind it is told how Claude takes over, and nobody else is", () => {
+  const chain = ["chatgpt-main", "CC:opus-5.5", "local"]
+  const say = (more) => claudeBehindLead({ chain, model: "lab/chatgpt-main", ...more })
+  assert.match(say(), /no other plan takes over.*: ghost setup --claude$/)
+  assert.match(say({ user: { models: { "chatgpt-main": "gpt-6.2-sol" } }, model: "lab/gpt-6.2-sol" }), /ghost setup --claude$/)
+  assert.match(say({ claude: { ready: false, why: "Claude Code is not signed in: run claude and sign in there (/login)" } }), /not signed in: run claude and sign in there/)
+  const account = { models: { "chatgpt-main": "openai/gpt-6.2-sol" }, servers: { openai: { account: "openai" }, copilot: { account: "github-copilot" } } }
+  assert.match(say({ user: account, model: "openai/gpt-6.2-sol", chain: [...chain, "openai/gpt-6.2-sol"] }), /ghost setup --claude$/)
+  for (const [why, more] of Object.entries({
+    "Claude is signed in": { claude: { ready: true } },
+    "no model plays the Lead": { model: null },
+    "it runs on your own model": { model: "lab/hive" },
+    "the role is on a server of yours": { user: { models: { "chatgpt-main": "desk/qwen3:8b" }, servers: { desk: { url: "http://desk" } } }, model: "desk/qwen3:8b" },
+    "you wrote a chain without Claude": { chain: ["chatgpt-main", "local"] },
+    "Copilot takes over": { user: account, model: "openai/gpt-6.2-sol", chain: [...chain, "copilot/gpt-6.2-sol"] },
+  })) assert.equal(say(more), null, why)
 })
 
 test("the program is found on PATH or by its path", () => {
