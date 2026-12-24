@@ -23,6 +23,7 @@ import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
 import { createAccountSync } from "../../../packages/account/src/index.js"
+import { createSaid, TYPED } from "../../../packages/account/src/said.js"
 import { keyFor } from "../../../packages/keys/src/index.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
@@ -82,8 +83,11 @@ function createHub(options, { applySteer, tool, forget }) {
   let accountWatch = null
   let offAccount = () => {}
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
+  // What the person typed in ghost's screen that may go to their company as theirs (packages/account said.js).
+  hub.said = createSaid({ file: () => process.env[TYPED] || null })
   hub.translator = createTranslator({
     log,
+    onMessage: (message) => hub.said.heard(message),
     sessionInfo: async (sessionID) => {
       const info = await hub.ctx()?.session.get({ sessionID })
       return info?.data ?? info

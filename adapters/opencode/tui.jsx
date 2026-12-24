@@ -21,6 +21,7 @@ import { TextRenderable } from "@opentui/core"
 import { barLines } from "../../packages/company/src/index.js"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
+import { createKeys, noteTyped, TYPED } from "../../packages/account/src/said.js"
 import fs from "node:fs"
 import path from "node:path"
 import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
@@ -2112,6 +2113,30 @@ function exitNote(context) {
   })
 }
 
+// An order you type to your ghost yourself ("stop GS-12") may go to your company as yours: ghost's screen notes it as
+// you press Enter on it in the prompt, before OpenCode sends it (packages/account said.js says why only there).
+function typedNote(context) {
+  const file = process.env[TYPED]
+  if (!file) return () => {}
+  const keys = createKeys()
+  const input = context.renderer.keyInput
+  const heard = (key) => keys.pressed(key)
+  input?.on?.("keypress", heard)
+  const pressed = () => {
+    try {
+      const text = context.renderer.currentFocusedEditor?.plainText
+      const typed = keys.typed(text)
+      keys.sent()
+      if (!typed) return false
+      const route = context.ui.router.current()
+      noteTyped(file, { text, session: route.type === "session" ? route.sessionID : null })
+    } catch {}
+    return false // the key goes on to OpenCode, whose prompt sends the message
+  }
+  context.keymap.layer(() => ({ mode: "global", priority: 1000, commands: [{ bind: "return", run: pressed }] }))
+  return () => input?.off?.("keypress", heard)
+}
+
 // A code block marked `bars` in an answer, drawn as bars once it is whole (packages/company bars.js); OpenCode's own
 // block when it holds no chart, or when OpenCode's renderer is not there or not as we know it.
 function charts(context) {
@@ -2132,6 +2157,7 @@ export default {
   setup(context) {
     const [panel, update] = context.storage.store("ghost.company", { initial: { collapsed: false } })
     const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
+    const offTyped = typedNote(context)
     charts(context)
     context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
 
@@ -2150,7 +2176,7 @@ export default {
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
       registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
       registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
-      startScreen(context, feedFor), exitNote(context),
+      startScreen(context, feedFor), exitNote(context), offTyped,
     ]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {

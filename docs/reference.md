@@ -589,6 +589,30 @@ ghost's code does, not a wall against a program that runs as you); your store st
 once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,
 remove this computer's key in BRODEC's devices list; `ghost logout` stops this computer signing until you sign in again.
 
+**Your own word, by your ghost.** Three more things go to your company as yours, not as VECTOR's, when you type them in
+ghost's screen yourself, each as the whole message:
+
+| You type | What is done as you |
+|---|---|
+| `stop GS-12`, `pause GS-12`, `resume GS-12` | the order to that ghost's run |
+| `start PROJ-5 first`, `put PROJ-5 next` | "this first" on that ticket, so the fleet starts it next |
+| `tell the lead PROJ-5 can wait` | the message to your company's lead, in your words |
+
+A polite word before or after, `because …` behind an order and a company's name (`stop GS-12 at acme`, `tell the acme
+lead …`) are fine; without a name it is the company the session's folder belongs to. Ghost's own code signs the call, as
+it signs builder calls, and the signature covers the target, the order and the words, which are yours and never the
+model's. Your role in that company decides: a member's stop is still an ask for an owner's yes. Money, legal matters,
+secrets, sign-ins, roles and approvals are never taken this way, and each act is recorded as yours, by your ghost.
+
+A text the Lead reads (a page, a mail, a ticket, a file, a job's answer) can't start one of these, whatever it says:
+ghost signs only when its own screen saw you type the order and press Enter on exactly that message, in that session,
+and then only that one act, once. What you paste behind your own order (a number, the words for the lead) goes along; a
+message pasted whole (also in a terminal that sends a paste as keys) or taken from the prompt's history doesn't
+count, nor does an order of an earlier start of ghost in a session you continue. So a repository's command, an MCP prompt, `ghost run`, `ghost serve`, your phone and a ghost started inside
+another ghost never get one either. Everything else goes as it did: the call is VECTOR's, or it is refused and says what to
+type. Your company has to turn this on in its store (`ghost_owner_acts`, off by default); needs bromigOS's tools with
+`put_first`. The same limit as above holds: a program that runs as you on this computer could type, or read the key.
+
 While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
 soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
 the session's registration and its state (waiting, working, needs you, finished: the lanes `idle`,
