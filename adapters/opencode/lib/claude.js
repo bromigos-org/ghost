@@ -13,6 +13,7 @@
 
 import crypto from "node:crypto"
 import { accountEnvAt, claudeModel, createClaudeChild, systemText, TOOL_PREFIX } from "../../../packages/claude/src/index.js"
+import { fromAgentId } from "../../../packages/jobs/src/index.js"
 
 export const CLAUDE_PROVIDER = "claude-code"
 export const CLAUDE_PACKAGE = "ghost-claude-code"
@@ -121,7 +122,10 @@ const usageOf = (usage = {}) => {
 
 // options: { file, node, accounts } (the plugin's `claude`; accounts: the sign-ins to use, in order, null for your
 // usual one and, for each other, its Claude Code folder as it was resolved when checked); folderOf(session) -> the folder the session works in now.
-export function createClaudeModels({ file, identity = null, node, accounts = [null], folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild, now = () => Date.now() }) {
+// onAccount({ session, model, from, to, number, of, why, until }): a session's sign-in was passed over and its next
+// step goes on with the next one (from and to: folders, null for your usual one; number: the next one's place, from
+// 1; why: "limit" or "signed_out"; until: ms). The hub writes it down as a `model.switched` event (accountSwitched).
+export function createClaudeModels({ file, identity = null, node, accounts = [null], folderOf = async () => null, env = process.env, settings: own = {}, startChild = createClaudeChild, now = () => Date.now(), onAccount = null }) {
   const settings = { ...CLAUDE_DEFAULTS, ...own }
   const sessions = new Map() // OpenCode session -> its running program and what it has seen
   const errors = new Map() // OpenCode session -> the error its last step ended on
@@ -160,7 +164,14 @@ export function createClaudeModels({ file, identity = null, node, accounts = [nu
     hold(run.account, until, limit ? "limit" : "signed_out")
     // Worded so it reads as neither a plan limit nor a sign-in to plan fallover: OpenCode only tries the step again.
     const why = limit ? `its plan is out until ${new Date(until).toISOString()}` : "it is not signed in now"
-    if (freeAccount() !== -1) return claudeError({ status: 503, code: "claude_code_next_account", message: `A Claude sign-in was passed over (${why}); going on with your next one`, retry: true })
+    const to = freeAccount()
+    if (to !== -1) {
+      if (typeof run.session === "string" && onAccount)
+        Promise.resolve()
+          .then(() => onAccount({ session: run.session, model: run.model, from: accounts[run.account], to: accounts[to], number: to + 1, of: accounts.length, why: limit ? "limit" : "signed_out", until }))
+          .catch((failed) => console.error(`ghost: the move to your next Claude sign-in was not written down: ${failed.message}`))
+      return claudeError({ status: 503, code: "claude_code_next_account", message: `A Claude sign-in was passed over (${why}); going on with your next one`, retry: true })
+    }
     return allOut(error.message)
   }
 
@@ -467,6 +478,44 @@ export function createClaudeModels({ file, identity = null, node, accounts = [nu
     close() {
       for (const run of [...sessions.values()]) drop(run)
     },
+  }
+}
+
+// A sign-in as the session's record names it: your usual one in words, another by its folder, with your home as "~".
+export function accountLabel(folder, home = process.env.HOME) {
+  if (folder === null || folder === undefined) return "your usual sign-in"
+  const top = home ? home.replace(/\/+$/, "") : ""
+  return top && (folder === top || folder.startsWith(`${top}/`)) ? `~${folder.slice(top.length)}` : folder
+}
+
+// createClaudeModels' onAccount for the hub: the move to the next Claude sign-in as a `model.switched` event on
+// the session's stream, reason "next_account". The rung stays the same (CC:opus-5.5 to CC:opus-5.5); `account`
+// says which sign-in it left and which it goes on with. The session's job and lane come from its agent, read as
+// plan fallover reads it (OpenCode's session.get, lib/fallover.js sessionOf).
+export function accountSwitched({ ctx, log, home = process.env.HOME }) {
+  return async ({ session, model, from, to, number, of, why, until }) => {
+    const info = await ctx()?.session.get({ sessionID: session })
+    const agent = fromAgentId(String((info?.data ?? info)?.agent ?? ""))
+    const rung = `CC:${model}`
+    await log.emit(
+      session,
+      "model.switched",
+      {
+        job: agent?.job ?? null,
+        lane: agent?.lane ?? null,
+        from: rung,
+        to: rung,
+        reason: "next_account",
+        plan: "claude",
+        provider: "claude-code",
+        status: why === "limit" ? 402 : 401,
+        resets_at: why === "limit" ? new Date(until).toISOString() : null,
+        ...(why === "signed_out" ? { why: "signed_out" } : {}),
+        account: { from: accountLabel(from, home), to: accountLabel(to, home), number, of },
+        skipped: [],
+      },
+      { actor: "engine" },
+    )
   }
 }
 

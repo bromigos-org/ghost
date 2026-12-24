@@ -142,7 +142,9 @@ until the reset time the answer gives, moves the session to the next rung of its
 another plan, and asks it to carry on: same session, same history, no human step. A short rate limit is
 left to OpenCode's own retry. The switch is a `model.switched` event on the session's stream ("moved from
 gpt-6.2-sol to qwen3:8b: plan limit, resets 3:00 PM"), new work skips the plan too, and when the reset passes
-the session moves back. A strict job with no rung left is paused with a note saying when the first plan
+the session moves back. A `CC:` rung with more than one Claude sign-in goes on with the next sign-in first, on
+the same rung (`model.switched`, reason `next_account`, [claude-code.md](claude-code.md#more-than-one-claude-plan));
+only the last sign-in running out moves it down the chain. A strict job with no rung left is paused with a note saying when the first plan
 resets. The rules are in [`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js); the plugin's
 `fallover` option sets your own chains (`{ "builder:quick": [...] }`), which rung spends which plan, and
 how long to hold a plan whose answer gave no reset time; `fallover: false` turns it off. Your own

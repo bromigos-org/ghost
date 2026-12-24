@@ -13,7 +13,7 @@ It shows each kind, whether it is connected, and what it needs. Pick a number; p
 | ChatGPT | your ChatGPT plan | approve it in the browser, or with a code from another device |
 | GitHub Copilot | your Copilot plan | approve a code on github.com |
 | An API key | OpenAI, Anthropic, Gemini or OpenRouter, billed for what you use | paste the key; it is not shown |
-| Claude Code | the Claude Code program you installed, on your own Claude plan; more plans take turns | sign in there once, with `/login`; another plan: `ghost setup --claude --account FOLDER` ([claude-code.md](claude-code.md#more-than-one-claude-plan)) |
+| Claude Code | the Claude Code program you installed, on your own Claude plan; more plans take turns | sign in there once, with `/login`; another plan: `CLAUDE_CONFIG_DIR=FOLDER claude`, `/login` there, then `ghost setup --claude --account FOLDER` ([claude-code.md](claude-code.md#more-than-one-claude-plan)) |
 | Local models | Ollama, LM Studio or vLLM on your own computers | name the ones ghost found |
 | A gateway | one address of your own that serves several models | give its address and key |
 
@@ -32,6 +32,20 @@ ghost setup accounts --key gemini < key-file    # openai, anthropic, gemini or o
 ghost setup accounts --claude             # the same as ghost setup --claude
 ghost setup accounts --forget chatgpt     # the sign-in or key is removed here
 ```
+
+## More than one Claude plan
+
+Each Claude plan is a sign-in of its own, in a Claude Code folder of its own, made by you with `/login`:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-2 claude          # then /login, with that account
+ghost setup --claude --account ~/.claude-2    # ghost takes turns on it after your usual sign-in
+ghost doctor --models --check                 # lists every Claude sign-in, and which are signed in
+```
+
+When one plan runs out, the session goes on with the next sign-in, and its stream says so (`model.switched`, reason
+`next_account`). Only when every sign-in is out does it move to ChatGPT, Copilot or your own models. ghost never
+reads or keeps the sign-ins themselves: they stay in Claude Code's folders. More: [claude-code.md](claude-code.md#more-than-one-claude-plan).
 
 ## Where things are kept
 
