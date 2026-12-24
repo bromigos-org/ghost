@@ -61,6 +61,8 @@ export function readingOf(part, { date = String } = {}) {
   const slots = part.at_work?.day?.now
   if (known(slots?.at_work)) {
     out.push(`On average ${num(slots.at_work, 1)} ghosts were at work of ${num(slots.limit, 1)} allowed, read for ${num(slots.known_h, 1)} of the 24 hours.`)
+    // The store counts a run whose end it never heard as long as the others were: that part is an estimate.
+    if (slots.untold > 0) out.push(`That is an estimate: ${num(slots.untold)} of the runs never told their end${known(part.at_work.usual_run_s) ? ` and count for ${took(part.at_work.usual_run_s)}, the others' mean` : ""}.`)
     if (slots.free_while_ready_h > 0) out.push(`Places stood free for ${hours(slots.free_while_ready_h)} in all while a ready ticket had not started. Why each had not is ${UNKNOWN}.`)
   } else out.push(`How many ghosts were at work is ${UNKNOWN}: ${plain(part.at_work?.reason) || "no tick told it."}`)
   const slowest = list(part.funnel?.day?.now).filter((row) => known(row.p50_s) && row.timed > 0).sort((a, b) => b.p50_s - a.p50_s)[0]
