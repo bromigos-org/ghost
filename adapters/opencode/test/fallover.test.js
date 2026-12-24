@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { createFallover, CONTINUE_TEXT } from "../lib/fallover.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
 import { liveRows } from "../server.js"
+import { tempDir } from "../../../test/temp.js"
 import { LAB_SHORT, noteSpent, readSpent } from "../../../packages/jobs/src/index.js"
 
 const RESETS = Date.parse("2026-12-06T23:00:00Z")
@@ -110,7 +110,7 @@ test("a session started on its agent runs on the agent's live model, and that is
 })
 
 test("a plan that ran out is remembered: the next ghost starts past it, asks it again in time, and forgets it once it works", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-spent-"))
+  const dir = tempDir("ghost-spent-")
   const spentFile = path.join(dir, "ghost-shift", "plans.json")
   const chains = { lead: ["chatgpt-main", "copilot-gpt-main", "local"] }
   const first = rig({ spentFile, chains })
@@ -147,7 +147,7 @@ test("a plan that ran out is remembered: the next ghost starts past it, asks it 
 })
 
 test("ghost run learns that a session finished after its move, and only then", async () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ghost-run-")), "run.json")
+  const file = path.join(tempDir("ghost-run-"), "run.json")
   process.env.GHOST_RUN_NOTE = file
   try {
     const r = rig()
