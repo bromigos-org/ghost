@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { createSaid, NOTED_MS, noteTyped, orderIn, SAID_MS } from "../src/said.js"
+import { createKeys, createSaid, NOTED_MS, noteTyped, orderIn, SAID_MS } from "../src/said.js"
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-said-"))
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -40,6 +40,30 @@ test("anything else is none", () => {
   const slow = Date.now()
   for (const text of ["ok ".repeat(330) + "x", "stop GS-12" + " now".repeat(70) + "x", "stop GS-12" + " ".repeat(280) + "x", "tell " + "a-".repeat(480)]) orderIn(text)
   assert.ok(Date.now() - slow < 500, "no message takes long to read")
+})
+
+test("the order itself is typed key by key, never pasted or taken from the history", () => {
+  const press = (keys, name, more = {}) => keys.pressed({ name, ...more })
+  const type = (keys, text) => { for (const one of text) one === " " ? press(keys, "space") : press(keys, one.toLowerCase(), { shift: one !== one.toLowerCase() }) }
+  const after = (message, ...steps) => {
+    const keys = createKeys()
+    for (const step of steps) typeof step === "string" ? type(keys, step) : step(keys)
+    return keys.typed(message)
+  }
+  assert.equal(after("stop GS-12", "stop GS-12"), true)
+  assert.equal(after("Please, stop GS-12.", "Please, stop GS-12."), true)
+  assert.equal(after("stop GS-12", "stpo", (k) => press(k, "backspace"), (k) => press(k, "backspace"), "op GS-12", (k) => press(k, "left")), true, "corrected as you typed")
+  assert.equal(after("stop GS-12", "stop "), true, "a pasted number: your own word asks for it")
+  assert.equal(after("tell the lead that the page is wrong", "tell the lead "), true, "and pasted words")
+  assert.equal(after("stop GS-12"), false, "pasted whole, or from the history")
+  assert.equal(after("tell the lead to stop GS-12"), false)
+  assert.equal(after("please stop GS-12", "please "), false, "the order pasted behind a polite word")
+  assert.equal(after("stop GS-12", "GS-12"), false)
+  assert.equal(after("stop GS-12", "x", (k) => press(k, "backspace")), false)
+  assert.equal(after("stop GS-12", "stop", (k) => press(k, "u", { ctrl: true })), false, "emptied, then pasted")
+  assert.equal(after("stop GS-12", "stop", (k) => press(k, "up")), false, "the history")
+  assert.equal(after("stop GS-12", "stop GS-12", (k) => k.sent()), false, "typed for the message before")
+  assert.equal(after("what is new?", "what is new?"), false)
 })
 
 const setup = () => {

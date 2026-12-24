@@ -6,6 +6,9 @@
 //   1. ghost's screen notes an order as you press Enter on it in OpenCode's prompt (adapters/opencode/tui.jsx), and only
 //      a message that is an order as a whole (orderIn). A command's text, an MCP prompt, `ghost run`, `ghost serve`, the
 //      phone and other programs' messages are never pressed there, so there is no note for them.
+//      The order itself has to be typed there, key by key (createKeys): "stop", "start", "tell the lead". What follows it
+//      may be pasted, for then your own words ask for it; a message pasted whole, or taken from the prompt's history,
+//      is not yours to ghost.
 //   2. The session's own message has to arrive with exactly those words, within NOTED_MS, by nobody ghost knows as
 //      another sender (createSaid.heard). The note is used up then.
 //   3. The Lead's call has to ask for exactly that: the same act, the same GS or ticket number, your company
@@ -48,6 +51,34 @@ export function orderIn(message) {
   return say ? { act: "say", target: "lead", word: "say", company: say[1]?.toLowerCase() ?? null, text, words: say[2] } : null
 }
 
+// The part of an order that must be typed, as letters and digits: from the message's start to the end of its verb.
+const VERBS = { order: "stop|pause|resume", first: "start|do|take|put|run", say: "(?:tell|ask|message)\\s.*?\\blead" }
+const letters = (text) => String(text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+const headOf = (order) => letters(new RegExp(`^${POLITE}(?:${VERBS[order.act]})\\b`, "i").exec(order.text)?.[0])
+
+// The keys pressed in the prompt since it was last sent or emptied: what was typed there, never what was pasted, taken
+// from the history or completed. pressed(key) for each key of the terminal's; typed(message): the message's order was.
+const STAYS = new Set(["left", "right", "home", "end", "delete", "shift", "leftshift", "rightshift", "capslock"])
+export function createKeys() {
+  let keys = []
+  return {
+    pressed(key) {
+      const name = key?.name === "space" ? " " : String(key?.name ?? "")
+      if (STAYS.has(name) && !key.ctrl && !key.meta && !key.option) return
+      if (key?.ctrl || key?.meta || key?.option || key?.super) keys = []
+      else if (name === "backspace") keys.pop()
+      else if ([...name].length === 1) keys.push(name)
+      else keys = []
+    },
+    typed(message) {
+      const order = orderIn(message)
+      const head = order && headOf(order)
+      return Boolean(head) && letters(keys.join("")).startsWith(head)
+    },
+    sent: () => (keys = []),
+  }
+}
+
 // ghost's screen: the note of an order you pressed Enter on, the newest only. Anything else you type is never written.
 export function noteTyped(file, { text, session = null, now = Date.now }) {
   if (!file || !orderIn(text)) return false
@@ -60,7 +91,6 @@ export function noteTyped(file, { text, session = null, now = Date.now }) {
 }
 
 // Whether the Lead passes on what the person said and nothing of its own: the same letters and digits.
-const letters = (text) => String(text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
 const sameWords = (words, order) => [order.words, order.text, /\blead\W+(.*)$/is.exec(order.text)?.[1]].some((own) => own && letters(own) === letters(words))
 
 // ghost's side in the session: `file()` is where the screen notes (null: nothing was typed here, so nothing is yours).
