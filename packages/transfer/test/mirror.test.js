@@ -1,5 +1,6 @@
 // The mirror: ghost finds Claude Code and Codex sessions by itself and keeps them current (synthetic homes only).
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
@@ -171,6 +172,43 @@ test("a folder reached through a link keeps its company, whichever of the two wa
   assert.equal(companyResolver({ company: "mine", folders: { [at("disk/acme")]: "acme" }, env: {} })(at("work/acme/app")), "acme", "ghost.json names the real one")
   assert.equal(companyResolver({ company: "mine", folders: { [at("work/acme")]: "acme" }, env: {} })(at("work/acme/out/app")), "acme", "a link inside it is in it, as before")
   assert.equal(linked(at("disk/acme/gone")), "acme", "one that is gone since")
+})
+
+test("of two folders that hold it, the nearest one as they really are says whose it is, not the one that happens to be written alike", () => {
+  const dir = fs.realpathSync(tempDir("ghost-nearest-"))
+  const at = (...parts) => path.join(dir, ...parts)
+  for (const folder of ["disk/private/app", "disk/shared"]) fs.mkdirSync(at(folder), { recursive: true })
+  fs.symlinkSync(at("disk/private"), at("private"))
+  fs.symlinkSync(at("disk/shared"), at("one"))
+  fs.symlinkSync(at("disk/shared"), at("two"))
+  const resolve = companyResolver({ company: "mine", folders: { [at("disk")]: "acme", [at("private")]: PERSONAL }, env: {} })
+  assert.equal(resolve(at("disk/private/app")), PERSONAL, "a private folder in a company's stays private")
+  assert.equal(resolve(at("private/app")), PERSONAL)
+  assert.equal(resolve(at("disk/private/gone/deep")), PERSONAL, "one that is gone since")
+  assert.equal(resolve(at("private/gone/deep")), PERSONAL)
+  assert.equal(resolve(at("disk/app")), "acme")
+  const twice = companyResolver({ company: "mine", folders: { [at("one")]: "first", [at("two")]: "second" }, env: {} })
+  assert.deepEqual([at("one"), at("two/app")].map(twice), ["first", "second"], "one folder named twice: as the session names it")
+})
+
+test("a job's own worktree is its repository's company, wherever ghost keeps it", () => {
+  const dir = fs.realpathSync(tempDir("ghost-worktree-"))
+  const at = (...parts) => path.join(dir, ...parts)
+  const git = (...args) => execFileSync("git", ["-C", at("work/shop"), "-c", "user.name=t", "-c", "user.email=t@example.org", ...args], { stdio: "ignore" })
+  fs.mkdirSync(at("work/shop/till"), { recursive: true })
+  fs.writeFileSync(at("work/shop/till/a.txt"), "a\n")
+  git("init", "--quiet")
+  git("add", ".")
+  git("commit", "--quiet", "-m", "first")
+  const tree = at("state/ghost-shift/worktrees/shop-1/builder-1")
+  fs.mkdirSync(path.dirname(tree), { recursive: true })
+  git("worktree", "add", "--quiet", "-b", "job", tree)
+  git("worktree", "add", "--quiet", "-b", "own", at("elsewhere"))
+  const resolve = companyResolver({ company: "mine", folders: { [at("work/shop")]: "acme", [at("work/shop/till")]: "till" }, env: { XDG_STATE_HOME: at("state") } })
+  assert.equal(resolve(tree), "acme")
+  assert.equal(resolve(path.join(tree, "till")), "till", "the same folder of the repository")
+  assert.equal(resolve(path.dirname(tree)), "mine", "the folder the worktrees are in is no repository's")
+  assert.equal(resolve(at("elsewhere")), "mine", "a worktree you made is where you put it")
 })
 
 test("continued in ghost as a linked fork; when the source moves on it says so and brings the new turns in as data", async () => {
