@@ -53,23 +53,42 @@ const COMPANY = /^[a-z0-9][a-z0-9-]*$/
 export const mirrorSessionId = (tool, id) => `mirror_${tool}_${id}`
 
 // Which company a session's project belongs to, in this order:
-//   1. ghost.json "companyFolders": { "<folder>": "<company>" }, the longest folder that holds the project;
+//   1. ghost.json "companyFolders": { "<folder>": "<company>" }, the longest folder that holds the project, as the
+//      two are written; when none does, as they really are, for a folder reached through a link (process.cwd() is
+//      always the real one, as every folder in a Mac's temporary folder shows);
 //   2. GHOST_COMPANY where ghost runs;
 //   3. ghost.json "company";
 //   4. none of those: "personal", a bucket of its own. ghost never guesses a company.
-export function companyResolver({ company = null, folders = {}, env = process.env, home = os.homedir() } = {}) {
+export function companyResolver(options = {}) {
+  const named = companyNamed(options)
+  return (folder) => named(folder) ?? PERSONAL
+}
+
+// The same without 4: null for a folder nothing names. "personal" named there is a choice like any other.
+export function companyNamed({ company = null, folders = {}, env = process.env, home = os.homedir() } = {}) {
   const expand = (folder) => path.resolve(folder.startsWith("~/") || folder === "~" ? path.join(home, folder.slice(1)) : folder)
   const mapped = Object.entries(folders ?? {})
     .filter(([folder, name]) => typeof folder === "string" && COMPANY.test(name ?? ""))
     .map(([folder, name]) => [expand(folder), name])
     .sort((a, b) => b[0].length - a[0].length)
-  const fallback = [env.GHOST_COMPANY, company].find((name) => typeof name === "string" && COMPANY.test(name)) ?? PERSONAL
+  const fallback = [env.GHOST_COMPANY, company].find((name) => typeof name === "string" && COMPANY.test(name)) ?? null
+  const holding = (rows, where) => rows.find(([prefix]) => where === prefix || where.startsWith(`${prefix}${path.sep}`))?.[1]
   return (folder) => {
-    if (folder) {
+    if (folder && mapped.length) {
       const where = path.resolve(folder)
-      for (const [prefix, name] of mapped) if (where === prefix || where.startsWith(`${prefix}${path.sep}`)) return name
+      const name = holding(mapped, where) ?? holding(mapped.map(([prefix, name]) => [really(prefix), name]).sort((a, b) => b[0].length - a[0].length), really(where))
+      if (name) return name
     }
     return fallback
+  }
+}
+
+// A folder with every link on its way followed; as written when it isn't there (a session's folder may be gone).
+function really(folder) {
+  try {
+    return fs.realpathSync(folder)
+  } catch {
+    return folder
   }
 }
 

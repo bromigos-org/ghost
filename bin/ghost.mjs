@@ -173,7 +173,7 @@ import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.
 import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { keptCompany, learnCompany, placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
-import { companyHere, companyResolver } from "../packages/transfer/src/mirror.js"
+import { companyHere, companyNamed, companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { installCommand } from "../packages/plugins/src/install.js"
@@ -426,17 +426,8 @@ function contextHomes(user = userConfig()) {
 // The company a folder belongs to: ghost.json "companyFolders", else GHOST_COMPANY, else "company", else personal.
 const companyOf = (user) => companyResolver({ company: user.company ?? null, folders: user.companyFolders ?? {} })
 
-// Whether ghost.json or GHOST_COMPANY names the company of `folder`: an entry of "companyFolders" holding it,
-// GHOST_COMPANY or "company" (as companyResolver reads them). "personal" named there is a choice, and stays.
-function namesCompany(user, folder) {
-  const named = (name) => typeof name === "string" && /^[a-z0-9][a-z0-9-]*$/.test(name)
-  if (named(process.env.GHOST_COMPANY) || named(user.company)) return true
-  const where = path.resolve(folder)
-  return Object.entries(user.companyFolders ?? {}).some(([prefix, name]) => {
-    const at = path.resolve(prefix === "~" || prefix.startsWith("~/") ? path.join(home, prefix.slice(1)) : prefix)
-    return named(name) && (where === at || where.startsWith(`${at}${path.sep}`))
-  })
-}
+// Whether ghost.json or GHOST_COMPANY names it: "personal" named there is a choice, and stays.
+const namesCompany = (user, folder) => companyNamed({ company: user.company ?? null, folders: user.companyFolders ?? {}, home })(folder) !== null
 
 // The company whose rules a session in `folder` reads: the folder's, else (a folder nothing names) the company of
 // your sign-in as ghost last learned it from the store (rules.js learnCompany), so any folder has its rules.
