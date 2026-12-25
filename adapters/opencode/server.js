@@ -38,7 +38,7 @@ import {
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
-import { instructionText } from "../../packages/trust/src/index.js"
+import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
 import { createRunWait, waitsInRun } from "./lib/runwait.js"
@@ -46,7 +46,8 @@ import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
-import { makeWorktree, needsYes, worktreeNote } from "./lib/worktree.js"
+import { makeWorktree, worktreeNote } from "./lib/worktree.js"
+import { leaveOut, needsYes } from "./lib/yes.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
 import { companyResolver, PERSONAL } from "../../packages/transfer/src/mirror.js"
 import { liveSigner, ownerProofHook } from "./lib/ownerproof.js"
@@ -257,7 +258,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (scout, researcher, planner, builder, tester, reviewer, ...). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once; the rest wait in line), and a job that writes code works in a git worktree of its own.",
         input: DELEGATE_INPUT,
         options: { codemode: false },
-        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews }),
+        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person }),
       })
       // The goal's shared task list: jobs claim a task before they work on it (lib/tasks.js).
       editor.add({
@@ -446,7 +447,7 @@ export async function moveSession(ctx, sessionID, directory) {
 
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null, reviews = null, note = null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -454,7 +455,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, worktrees, relay, servers, note: plan.note }
+    const more = { children, worktrees, relay, servers, person, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
     const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer" }, context, log, translator, fallover, more)
@@ -481,14 +482,31 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   const folder = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
   if (input.repo && !(folder && fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()))
     return { content: `Not delegated: there is no folder ${input.repo} in ${callerFolder ?? "this session's folder"}.` }
-  const why = folder !== callerFolder ? needsYes(folder) : null
-  if (why) return { content: `Not delegated: ${why}. Only the person can say yes.` }
   // A job that writes code gets its own worktree, so jobs running together never edit the same checkout.
   const writes = ["worktree", "tester"].includes(entry.policy)
   let tree = null
+  // Settings there that nobody allowed (lib/yes.js), and whether this job works without them.
+  // A job with a worktree starts at its top, where a subfolder's do not load.
+  const top = writes && worktrees ? rootOf(folder) : folder
+  const need = folder !== callerFolder ? needsYes(top) : null
+  let left = need
 
   const start = async () => {
-    tree = writes && worktrees ? await makeWorktree(folder, { job: input.job, lane: input.lane }) : null
+    // It may have waited in line, and they may have changed.
+    if (!left && folder !== callerFolder) left = needsYes(top)
+    const makes = (writes && worktrees) || left
+    tree = makes ? await makeWorktree(folder, { job: input.job, lane: input.lane }) : null
+    if (!left && !tree?.directory && folder !== callerFolder) left = needsYes(folder)
+    if (left && !tree?.directory) throw new NotDelegated(`${left.why}. They can't be left out for one job there: ${tree?.none}`)
+    // Where in it the job works: a job that writes code at its top, another in the folder it was sent to.
+    const below = tree?.directory && !writes ? path.relative(real(tree.repo), real(folder)) : ""
+    // The commit it is made from may have other settings than the ones that were allowed.
+    left ??= tree?.directory ? needsYes(tree.directory) : null
+    if (left)
+      await leaveOut(tree.directory, below).catch((error) => {
+        throw new NotDelegated(`${left.why}. They can't be left out for one job there: ${error.message}`)
+      })
+    const place = tree?.directory ? path.join(tree.directory, below) : folder
     const spec = {
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
@@ -502,14 +520,14 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     let childID = created?.id ?? created?.data?.id
     // A job that writes no code, sent to one repository of the Lead's folder, starts in it.
     if (!tree?.directory && folder !== callerFolder) await moveSession(ctx, childID, folder)
-    if (tree?.directory && !(await moveSession(ctx, childID, tree.directory))) {
+    if (tree?.directory && !(await moveSession(ctx, childID, place))) {
       // An OpenCode that cannot move a session: the job runs as a session of the worktree's folder, not a
       // child, and ghost brings its answer back to the caller itself (lib/relay.js).
       await ctx.session.remove?.({ sessionID: childID }).catch(() => {})
-      const alone = await ctx.session.create({ ...spec, location: { directory: tree.directory } })
+      const alone = await ctx.session.create({ ...spec, location: { directory: place } })
       childID = alone?.id ?? alone?.data?.id
       relay?.watch(childID, { caller: context.sessionID, name, tree })
-    } else if (tree?.directory) relay?.note(childID, { caller: context.sessionID, tree })
+    } else if (tree?.directory && writes) relay?.note(childID, { caller: context.sessionID, tree })
     await log
       ?.emit(context.sessionID, "job.delegated", {
         child: childID,
@@ -521,24 +539,56 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})
-    const text = renderBrief(input) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${worktreeNote(tree)}` : "")
+    const text = renderBrief(input) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text })
     return childID
   }
 
-  const admitted = children ? children.admit(context.sessionID, start) : { started: start() }
-  if (admitted.queued) {
-    await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: children.running(context.sessionID), max: children.max }).catch(() => {})
-    return {
-      content: `Queued ${name}: ${children.max} jobs are already running for this session (at most ${children.max} at once; delegation.maxChildren in ghost.json). It starts on ${runsOn(row)} when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`,
+  const failed = (error) => {
+    if (error instanceof NotDelegated) return `Not delegated: ${error.message}.`
+    throw error
+  }
+  // To the Lead after its call has ended: why a job that waited did not start.
+  const tell = async (said) => {
+    translator?.expectMessage(context.sessionID, said, "ghost")
+    await ctx.session.prompt({ sessionID: context.sessionID, text: said })
+  }
+  const go = async () => {
+    let queued = false
+    const starting = () => start().catch(async (error) => {
+      if (queued && error instanceof NotDelegated) await tell(failed(error))
+      throw error
+    })
+    const admitted = children ? children.admit(context.sessionID, starting) : { started: start() }
+    queued = Boolean(admitted.queued)
+    if (admitted.queued) {
+      await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: children.running(context.sessionID), max: children.max }).catch(() => {})
+      return `Queued ${name}: ${children.max} jobs are already running for this session (at most ${children.max} at once; delegation.maxChildren in ghost.json). It starts on ${runsOn(row)} when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`
     }
+    const childID = await admitted.started
+    const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
+    return `Started ${name} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.${left ? ` ${leftNote(left)}` : ""}`
   }
-  const childID = await admitted.started
-  const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
-  return {
-    content: `Started ${name} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.`,
+  // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
+  if (need && need.state !== "no" && person?.here(caller?.data ?? caller)) {
+    void person
+      .ask(need, context.sessionID)
+      .then((answer) => {
+        if (answer) left = needsYes(top)
+        return go()
+      })
+      .catch(failed)
+      .then((said) => (said.startsWith("Not delegated") ? tell(`${name[0].toUpperCase()}${name.slice(1)}: ${said}`) : null))
+      .catch((error) => console.error(`ghost: a job did not start: ${error.message}`))
+    return { content: `${need.root} has settings of its own (${need.what}), and the person at the screen is being asked now whether they may load. ${name[0].toUpperCase()}${name.slice(1)} starts when they have answered, with them or without, and its answer comes back here like the others; other jobs don't wait for it. Carry on meanwhile or end your turn.` }
   }
+  return { content: await go().catch(failed) }
 }
+
+class NotDelegated extends Error {}
+
+const leftNote = ({ root, what, state }) =>
+  `The settings of ${root} (${what}) were left out, because ${state === "no" ? "the person said no to them" : state === "changed" ? "they are not the ones that were allowed" : "nobody has allowed them"}; the job works from the last commit. \`ghost trust\` in ${root} shows them and allows them.`
 
 export default { id, setup }

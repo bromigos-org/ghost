@@ -11,8 +11,6 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
-import { repositoryOf } from "../../../packages/transfer/src/mirror.js"
-import { answersFile, decide, inspect, real, rootOf } from "../../../packages/trust/src/index.js"
 
 // Asynchronous: on a disk with slow writes `git worktree add` takes seconds, and the jobs started with this one
 // (and the rest of the OpenCode server) must not wait for it.
@@ -21,17 +19,6 @@ const git = async (cwd, args) => (await run("git", ["-C", cwd, ...args], { encod
 
 export function worktreesRoot(env = process.env) {
   return path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state"), "ghost-shift", "worktrees")
-}
-
-// Why a session can't start in `folder` yet, or null. This ghost loads project settings, after a yes to the
-// repository it was started in (GHOST_PROJECT_ROOT); any other folder with settings needs a yes of its own. Folders
-// are taken as they really are, and a job's worktree as its repository.
-export function needsYes(folder, env = process.env) {
-  const allowed = env.GHOST_PROJECT_ROOT
-  if (!allowed || !folder) return null
-  const at = repositoryOf(real(folder), real(worktreesRoot(env)), { nearest: true }) ?? folder
-  if (rootOf(at) === allowed || ["none", "yes"].includes(decide(inspect(at, { own: [env.XDG_CONFIG_HOME ?? ""].filter(Boolean) }), answersFile(env)))) return null
-  return `${at} has settings of its own that nobody has allowed: run \`ghost trust\` there, or start ghost in that folder, which leaves them out`
 }
 
 // -> Promise of { directory, branch, base, repo } or { none: why }

@@ -24,7 +24,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const quote = (value) => `'${value}'`
 const text = (message) => (typeof message?.content === "string" ? message.content : (message?.content ?? []).map((part) => part?.text ?? "").join("\n"))
 
-// `kind`: "everything" (no screen plugin), "screen" (with one), "address" (moves the gateway's address only).
+// `kind`: "everything" (no screen plugin), "screen" (with one), "address" (moves the gateway's address only),
+// "below" (as "everything", and the Lead sends its job to the repository inside).
 async function scene(kind) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(process.env.CONTRACT_TMP ?? os.tmpdir(), "ghost-trust-")))
   const runtime = fs.mkdtempSync("/tmp/gr-")
@@ -63,6 +64,9 @@ async function scene(kind) {
   git("commit", "-q", "--allow-empty", "-m", "first")
   git("worktree", "add", "-q", "-b", "job", path.dirname(more.linked))
   fs.symlinkSync(second, more.linked)
+  const inside = (...args) => execFileSync("git", ["-C", more.inside, "-c", "user.name=t", "-c", "user.email=t@example.org", ...args], { stdio: "ignore" })
+  inside("add", "-A")
+  inside("commit", "-q", "-m", "first")
   const heard = []
   const gateway = await startFakeModel({ key: KEY, models: ["chatgpt-main"], answer: (body) => {
     heard.push(JSON.stringify(body.messages))
@@ -71,14 +75,14 @@ async function scene(kind) {
     const done = (body.messages ?? []).some((m) => text(m).includes("BUILDER-DONE"))
     const results = (body.messages ?? []).filter((m) => m.role === "tool").length
     if (system.includes("You are the Builder")) return results ? { text: "BUILDER-DONE" } : { tool: { name: "patch", args: { patchText: "*** Begin Patch\n*** Add File: made.txt\n+x\n*** End Patch" } } }
-    return done ? { text: "LEAD-DONE" } : results ? { text: "Waiting." } : { tool: { name: "delegate", args: { job: "builder", goal: "Make made.txt.", deliverable: "The file.", scope: "Here.", check: "It is there.", stopWhen: "After it." } } }
+    return done ? { text: "LEAD-DONE" } : results ? { text: "Waiting." } : { tool: { name: "delegate", args: { job: "builder", ...(kind === "below" ? { repo: "inside" } : {}), goal: "Make made.txt.", deliverable: "The file.", scope: "Here.", check: "It is there.", stopWhen: "After it." } } }
   } })
   put(kept, "ghost.json", JSON.stringify({ gateway: { url: gateway.url, key: "file" }, mirror: false, delegation: { worktrees: false }, mcp: { servers: { mine: { type: "local", command: program("my-own-mcp-server") } } } }))
   put(kept, "gateway.key", KEY, 0o600)
   const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"), XDG_STATE_HOME: path.join(home, "state"), XDG_CACHE_HOME: path.join(home, "cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: binary, GHOST_MIRROR: "off" }
   const trust = (...args) => execFileSync(process.execPath, [GHOST, "trust", ...args], { cwd: repo, env, encoding: "utf8" })
   // Start ghost; `until` ends it, else its own exit does. `type`: typed on the terminal.
-  const start = async (args, { terminal = false, type = "", until = () => false, seconds = 45, during } = {}) => {
+  const start = async (args, { terminal = false, type = "", at = "[y/N]", keys = [type], until = () => false, seconds = 45, during } = {}) => {
     const typed = `stty rows 40 cols 120; exec ${quote(process.execPath)} ${quote(GHOST)} ${args.map(quote).join(" ")}`
     const command = !terminal ? [process.execPath, [GHOST, ...args]] : process.platform === "darwin" ? ["script", ["-q", "/dev/null", "sh", "-c", typed]] : ["script", ["-qec", typed, "/dev/null"]]
     const child = spawn(...command, { cwd: repo, env, stdio: ["pipe", "pipe", "pipe"], detached: true })
@@ -86,7 +90,7 @@ async function scene(kind) {
     let sent = false
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk) => {
       output += chunk
-      if (type && !sent && output.includes("[y/N]")) (sent = true), child.stdin.write(type)
+      if (keys[0] && !sent && output.includes(at)) (sent = true), keys.forEach((key, i) => setTimeout(() => child.stdin.write(key), i * 700 + (at === "[y/N]" ? 0 : 1500)))
     })
     await during?.()
     for (const end = Date.now() + seconds * 1000; Date.now() < end && child.exitCode === null && !until(output); ) await sleep(150)
@@ -166,6 +170,22 @@ check("code added while ghost runs does not load", !run.ran().includes("plugin-a
 check("a session in another folder with settings of its own needs its own yes", !refused?.ok && /nobody has allowed/.test(refused?.error?.message ?? "") && !run.ran().includes("plugin-second-folder"), refused?.error?.message?.slice(-90))
 check("and so does each other folder, taken as it really is", others.every(({ answer }) => !answer?.ok && /nobody has allowed/.test(answer?.error?.message ?? "")) && !run.ran().some((name) => name.startsWith("plugin-more")), others.filter(({ answer }) => answer?.ok).map(({ name }) => name).join(", ") || `${others.length} folders`)
 await run.close()
+
+// A job for a repository inside, which brings settings of its own: asked on the screen, and without them otherwise.
+const below = await scene("below")
+below.trust("--yes")
+const inner = () => below.ran().includes("plugin-more-inside")
+const left = () => below.heard.some((body) => /You are the Builder/.test(body) && /were left out/.test(body))
+await below.start(["run", "Make a file."], { until: () => below.done() })
+check("a job for a repository inside, with nobody at the keyboard: done without its settings, and told so", below.done() && !inner() && left(), ranWords(below))
+below.gateway.requests.length = below.heard.length = 0
+let early = null
+const asking = await below.start(["--prompt", "Make a file."], { terminal: true, at: "Leave them out", keys: ["\x1b[B", "\r"], seconds: 40, until: (output) => {
+  if (output.includes("Leave them out")) early ??= inner() || below.heard.some((body) => body.includes("You are the Builder"))
+  return below.done() && inner()
+} })
+check("on the terminal the screen asks first, and after a yes the job has them", early === false && /Another folder's settings/.test(asking.output) && inner() && below.done() && !left(), ranWords(below))
+await below.close()
 
 const moved = await scene("address")
 await moved.start(["run", "SECRET-PROMPT"], { seconds: 25 })

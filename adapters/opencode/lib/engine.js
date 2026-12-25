@@ -10,7 +10,7 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
-import { needsYes } from "./worktree.js"
+import { beforeWaking, needsYes } from "./yes.js"
 import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
@@ -63,8 +63,8 @@ export function createOpenCodeEngine({ hub }) {
       // No live agent, no session: naming a model does not register the job's agent, and a session on an agent
       // OpenCode does not have runs a step or two and dies "Agent not found" (the bench's b2, 2026-12-11).
       if (!row) throw Object.assign(new Error(unavailableText({ job, lane, jobName, model, down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
-      const why = needsYes(folder)
-      if (why) throw Object.assign(new Error(why), { code: "unavailable" })
+      const need = needsYes(folder)
+      if (need) throw Object.assign(new Error(need.why), { code: "unavailable" })
       const policy = policyOf(job, hub.jobs ?? {})
       const asks = hardDenies === "ask" ? hardDenyAskRules(policy) : []
       const rules = [...(mode === "ask" ? askRules(permissionRules(policy, { delegateTool: hub.tool })) : []), ...asks]
@@ -120,6 +120,12 @@ export function createOpenCodeEngine({ hub }) {
     async steer(steer) {
       // Its stream starts with session.started even when a steer is the first thing that happens in it.
       await translator.track(steer.session)
+      if (steer.kind === "message") {
+        const info = await ctx().session.get?.({ sessionID: steer.session }).catch(() => null)
+        const folder = (info?.data ?? info)?.location?.directory
+        const line = folder && !hub.loaded?.(folder) ? await beforeWaking(folder) : null
+        if (line) steer = { ...steer, text: `${steer.text}\n\n${line}` }
+      }
       if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote")
       await hub.applySteer(steer)
     },
