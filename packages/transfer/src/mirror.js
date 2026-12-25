@@ -53,9 +53,10 @@ const COMPANY = /^[a-z0-9][a-z0-9-]*$/
 export const mirrorSessionId = (tool, id) => `mirror_${tool}_${id}`
 
 // Which company a session's project belongs to, in this order:
-//   1. ghost.json "companyFolders": { "<folder>": "<company>" }, the longest folder that holds the project, as the
-//      two are written; when none does, as they really are, for a folder reached through a link (process.cwd() is
-//      always the real one, as every folder in a Mac's temporary folder shows);
+//   1. ghost.json "companyFolders": { "<folder>": "<company>" }, the longest folder that holds the project, both as
+//      they really are, so a folder reached through a link counts as what it is (process.cwd() is always the real
+//      one, as every folder in a Mac's temporary folder shows); when none does, as the two are written. A job's
+//      own worktree (adapters/opencode/lib/worktree.js) is the repository's it was made from;
 //   2. GHOST_COMPANY where ghost runs;
 //   3. ghost.json "company";
 //   4. none of those: "personal", a bucket of its own. ghost never guesses a company.
@@ -72,24 +73,51 @@ export function companyNamed({ company = null, folders = {}, env = process.env, 
     .map(([folder, name]) => [expand(folder), name])
     .sort((a, b) => b[0].length - a[0].length)
   const fallback = [env.GHOST_COMPANY, company].find((name) => typeof name === "string" && COMPANY.test(name)) ?? null
-  const holding = (rows, where) => rows.find(([prefix]) => where === prefix || where.startsWith(`${prefix}${path.sep}`))?.[1]
+  const holds = (prefix, where) => where === prefix || where.startsWith(`${prefix}${path.sep}`)
+  const worktrees = really(path.join(env.XDG_STATE_HOME || path.join(home, ".local", "state"), "ghost-shift", "worktrees"))
+  const find = (where, rows) => {
+    const real = really(where)
+    const at = holds(worktrees, real) ? really(repositoryOf(real, worktrees) ?? real) : real
+    // Two entries for one real folder: the one that is written as the session's folder is.
+    const [found] = rows.filter((row) => holds(row.real, at)).sort((a, b) => b.real.length - a.real.length || holds(b.prefix, where) - holds(a.prefix, where))
+    return found?.name ?? mapped.find(([prefix]) => holds(prefix, where))?.[1] ?? fallback
+  }
+  // Answers are kept for a second: a pass asks for thousands of sessions, in a few folders.
+  let kept = { at: -Infinity }
   return (folder) => {
-    if (folder && mapped.length) {
-      const where = path.resolve(folder)
-      const name = holding(mapped, where) ?? holding(mapped.map(([prefix, name]) => [really(prefix), name]).sort((a, b) => b[0].length - a[0].length), really(where))
-      if (name) return name
-    }
-    return fallback
+    if (!folder || !mapped.length) return fallback
+    const now = performance.now()
+    if (now - kept.at > 1000) kept = { at: now, rows: mapped.map(([prefix, name]) => ({ prefix, name, real: really(prefix) })), names: new Map() }
+    const where = path.resolve(folder)
+    if (!kept.names.has(where)) kept.names.set(where, find(where, kept.rows))
+    return kept.names.get(where)
   }
 }
 
-// A folder with every link on its way followed; as written when it isn't there (a session's folder may be gone).
+// A folder with every link on its way followed. One that isn't there (a session's may be gone) is where it would
+// be: its nearest folder that is there, and the rest as written.
 function really(folder) {
-  try {
-    return fs.realpathSync(folder)
-  } catch {
-    return folder
+  const rest = []
+  for (let at = folder; ; at = path.dirname(at)) {
+    try {
+      return path.join(fs.realpathSync(at), ...rest)
+    } catch {
+      if (path.dirname(at) === at) return folder
+      rest.unshift(path.basename(at))
+    }
   }
+}
+
+// `folder`, in a worktree below `top`, as the same folder of the repository that worktree was made from (its .git
+// file says which), or null.
+function repositoryOf(folder, top) {
+  for (let at = folder; at !== top && at !== path.dirname(at); at = path.dirname(at)) {
+    try {
+      const [, repository] = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/.exec(fs.readFileSync(path.join(at, ".git"), "utf8")) ?? []
+      if (repository) return path.join(repository, path.relative(at, folder))
+    } catch {}
+  }
+  return null
 }
 
 // The company a command typed in `folder` is about, as a session there belongs to it: null when it is no company's.

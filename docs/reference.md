@@ -487,8 +487,8 @@ it appears.
   brief has the last words of the newest 10 (read from each file's last 64 KB), and any one can be read in
   full, read-only, from its session.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
-  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project, also when you
-  reach it through a link), else `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
+  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project, each as it
+  really is when it is reached through a link; a job's own worktree counts as its repository), else `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
   `personal` bucket of its own; ghost never guesses a company. `ghost dossiers`, `ghost evaluate`, `ghost history` and
   `ghost continue` follow the same rule for the folder you type them in, unless you give `--company`. Each company's mirrors, histories and
   bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
