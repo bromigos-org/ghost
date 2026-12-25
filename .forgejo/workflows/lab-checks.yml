@@ -1,21 +1,122 @@
-# The lab forge's checks: this repository's own CI (.github/workflows/ci.yml), as it is, on a branch pushed to a
-# self-hosted Forgejo before it reaches GitHub, on that forge's own runners.
+# What a change to ghost must pass on a self-hosted Forgejo, on that forge's own runners: everything GitHub asks of a
+# pull request (.github/workflows/ci.yml and contract.yml) that a container there can do. test/lab-checks.test.js
+# holds the two sides together: a check added at GitHub and not here fails the unit tests, unless it says why.
 #
-# Forgejo reads this directory and, once it exists, never .github/workflows; GitHub never reads this one. So the
-# forge runs only what this file calls, and GitHub runs only its own.
+# Forgejo reads this directory and, once it exists, never .github/workflows; GitHub never reads this one.
 #
-# On a push of an agent's branch (agent/**), of a commit going to review (candidate/**) and on a pull request on
-# the forge. Not on work in progress (wip/**).
+# Nothing here comes from GitHub, so these checks pass while it is away: no action, the runner's own image, Node from
+# nodejs.org, OpenCode and Claude Code from npm, the rest from Debian. The same on either processor (.forgejo/ready.sh).
+#
+# What stays at GitHub, where it runs on every push to main:
+#   the Mac (macos.yml)                       no runner here is one
+#   OpenCode's nightly (contract.yml, dev)    an early warning, which never stops a change
+#   ghost --sandbox in a real box, and the    only where a container may not make a user namespace. Then this file checks
+#   unit tests that make one                  that ghost says so and starts nothing, and warns; else it runs them all
+#   "Say when the pin can move" (ci.yml)      about main alone
+#
+# On a branch that asks for a review (agent/**, builder/**) and on the commit about to land (candidate/**). Not on
+# `pull_request`, which a forge may hold until somebody approves the run. No `if:` on a job: one that is skipped would
+# look like one that passed. Two jobs, so that one runner is enough and two make it faster.
 name: Lab checks
 
 on:
   push:
-    branches: ["agent/**", "candidate/**"]
-  pull_request:
+    branches: ["agent/**", "builder/**", "candidate/**"]
+
+concurrency:
+  group: lab-checks-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-    # A label of the forge's own runners. GitHub's runner names are not answered there.
-    with:
-      runner: lab-ubuntu-amd64
+  unit:
+    name: Unit tests and installer
+    runs-on: lab-any
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 022
+          git config --global --add safe.directory "$PWD"
+          git init -q .
+          auth="Authorization: Basic $(printf 'forge:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" fetch -q --no-tags --depth 50 "$FORGE_INTERNAL_URL/$REPO.git" "$REF"
+          git checkout -q --detach "$SHA"
+          git log -1 --format="%H %s"
+      - name: Make this machine what the checks expect
+        run: sh .forgejo/ready.sh
+      - name: Run the privacy scan over every tracked file
+        run: with-node 24 node scripts/privacy-scan.mjs
+      - name: Run the unit tests on Node 22
+        if: success() || failure()
+        timeout-minutes: 5
+        run: with-node 22 npm test
+      - name: Run the unit tests on Node 24
+        if: success() || failure()
+        timeout-minutes: 5
+        run: with-node 24 npm test
+      - name: Shellcheck the installer and the scripts
+        if: success() || failure()
+        run: shellcheck install.sh scripts/macos-ci-issue.sh scripts/mac-runs.sh scripts/install-check.sh .forgejo/ready.sh
+      - name: Install this commit's package with install.sh, then uninstall it
+        if: success() || failure()
+        timeout-minutes: 5
+        run: with-node 24 sh scripts/install-check.sh
+
+  contract:
+    name: Contract on OpenCode
+    runs-on: lab-any
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 022
+          git config --global --add safe.directory "$PWD"
+          git init -q .
+          auth="Authorization: Basic $(printf 'forge:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" fetch -q --no-tags --depth 50 "$FORGE_INTERNAL_URL/$REPO.git" "$REF"
+          git checkout -q --detach "$SHA"
+          git log -1 --format="%H %s"
+      - name: Make this machine what the checks expect
+        run: sh .forgejo/ready.sh
+      - name: Run the contract on the pinned OpenCode
+        run: with-node 24 node contract/run.mjs pin
+      - name: Keys, models and a repository's settings, through the ghost command
+        if: success() || failure()
+        run: |
+          with-node 24 node contract/environment.mjs pin
+          with-node 24 node contract/connected.mjs pin
+          with-node 24 node contract/trust.mjs pin
+      - name: OpenCode's exit lines, as recorded, and held back by ghost
+        if: success() || failure()
+        run: with-node 24 node contract/epilogue.mjs pin
+      - name: Your own Claude Code program gets ghost's text as text
+        if: success() || failure()
+        # Anthropic's published program, against a stand-in model service on the runner with a made-up key.
+        run: |
+          with-node 24 npm install -g --prefix /home/runner/.local --ignore-scripts=false @anthropic-ai/claude-code >/dev/null
+          with-node 24 claude --version
+          with-node 24 node contract/claude-text.mjs --require
+      - name: ghost --sandbox, inside and outside
+        if: success() || failure()
+        run: |
+          if with-node 24 bwrap --unshare-user --unshare-pid --unshare-net --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib --proc /proc --dev /dev -- /usr/bin/true; then
+            with-node 24 node contract/sandbox.mjs pin
+          else
+            echo "::warning title=ghost --sandbox::this runner's containers can't make a box, so only ghost's refusal is checked here; the rest runs at GitHub once this is on main"
+            with-node 24 node contract/sandbox.mjs pin --refuses
+          fi
+      - name: Run the contract on the latest OpenCode
+        if: success() || failure()
+        run: with-node 24 node contract/run.mjs latest
