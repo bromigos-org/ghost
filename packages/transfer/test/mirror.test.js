@@ -156,6 +156,23 @@ test("two companies and a personal bucket: each company's mirrors and histories 
   assert.equal(companyResolver({ folders: { "/work/acme": "acme" }, env: {} })("/work/acme-two"), PERSONAL, "a folder holds only what is inside it")
 })
 
+test("a folder reached through a link keeps its company, whichever of the two ways ghost.json and the session name it", () => {
+  const dir = fs.realpathSync(tempDir("ghost-linked-"))
+  const at = (...parts) => path.join(dir, ...parts)
+  for (const folder of ["disk/acme/app", "disk/acme/inner/app", "other/app"]) fs.mkdirSync(at(folder), { recursive: true })
+  fs.symlinkSync(at("disk"), at("work"))
+  fs.symlinkSync(at("other"), at("disk/acme/out"))
+  const linked = companyResolver({ company: "mine", folders: { [at("work/acme")]: "acme", [at("work/acme/inner")]: "inner" }, env: {} })
+  assert.equal(linked(at("work/acme/app")), "acme", "both as written")
+  assert.equal(linked(at("disk/acme/app")), "acme", "the session's folder is the real one")
+  assert.equal(linked(at("disk/acme/inner/app")), "inner", "the longest one still")
+  assert.equal(linked(at("disk")), "mine", "the folder above is no company's")
+  assert.equal(linked(at("disk/acme-two")), "mine")
+  assert.equal(companyResolver({ company: "mine", folders: { [at("disk/acme")]: "acme" }, env: {} })(at("work/acme/app")), "acme", "ghost.json names the real one")
+  assert.equal(companyResolver({ company: "mine", folders: { [at("work/acme")]: "acme" }, env: {} })(at("work/acme/out/app")), "acme", "a link inside it is in it, as before")
+  assert.equal(linked(at("disk/acme/gone")), "acme", "one that is gone since")
+})
+
 test("continued in ghost as a linked fork; when the source moves on it says so and brings the new turns in as data", async () => {
   const { mirror, files, eventsDir, state } = setup({ claude: 1, codex: 0 })
   await mirror.sync()
