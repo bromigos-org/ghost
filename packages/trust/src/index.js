@@ -15,7 +15,7 @@ import path from "node:path"
 const FILES = ["opencode.json", "opencode.jsonc"]
 const LIMIT = { files: 20_000, bytes: 400 * 1024 * 1024 }
 
-const real = (file) => {
+export const real = (file) => {
   try {
     return fs.realpathSync(file)
   } catch {

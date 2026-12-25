@@ -77,7 +77,7 @@ export function companyNamed({ company = null, folders = {}, env = process.env, 
   const worktrees = really(path.join(env.XDG_STATE_HOME || path.join(home, ".local", "state"), "ghost-shift", "worktrees"))
   const find = (where, rows) => {
     const real = really(where)
-    const at = holds(worktrees, real) ? really(repositoryOf(real, worktrees) ?? real) : real
+    const at = really(repositoryOf(real, worktrees) ?? real)
     // Two entries for one real folder: the one that is written as the session's folder is.
     const [found] = rows.filter((row) => holds(row.real, at)).sort((a, b) => b.real.length - a.real.length || holds(b.prefix, where) - holds(a.prefix, where))
     return found?.name ?? mapped.find(([prefix]) => holds(prefix, where))?.[1] ?? fallback
@@ -108,14 +108,17 @@ function really(folder) {
   }
 }
 
-// `folder`, in a worktree below `top`, as the same folder of the repository that worktree was made from (its .git
-// file says which), or null.
-function repositoryOf(folder, top) {
-  for (let at = folder; at !== top && at !== path.dirname(at); at = path.dirname(at)) {
+// `folder`, in a worktree below `top`, as the same folder of the repository that worktree was made from, or null. Its
+// .git file names the repository, and counts only when that repository names this worktree too, as git keeps both.
+// `nearest`: null too for a repository of its own inside the worktree.
+export function repositoryOf(folder, top, { nearest = false } = {}) {
+  for (let at = folder; at.startsWith(`${top}${path.sep}`); at = path.dirname(at)) {
     try {
-      const [, repository] = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/.exec(fs.readFileSync(path.join(at, ".git"), "utf8")) ?? []
-      if (repository) return path.join(repository, path.relative(at, folder))
+      const file = path.join(at, ".git")
+      const [, kept, repository] = /^gitdir: ((.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+?)\s*$/.exec(fs.readFileSync(file, "utf8")) ?? []
+      if (repository && really(fs.readFileSync(path.join(kept, "gitdir"), "utf8").trim()) === really(file)) return path.join(repository, path.relative(at, folder))
     } catch {}
+    if (nearest && [".git", ".hg"].some((name) => fs.existsSync(path.join(at, name)))) return null
   }
   return null
 }

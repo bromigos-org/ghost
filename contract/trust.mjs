@@ -54,6 +54,15 @@ async function scene(kind) {
   put(repo, ".claude/skills/house/SKILL.md", "---\nname: house\ndescription: REPOSITORY-SKILL\n---\nx\n")
   put(second, ".opencode/plugins/other/server.js", plugin("plugin-second-folder"))
   execFileSync("git", ["init", "-q", repo])
+  // More folders with settings of their own: a repository inside this one, one beside ghost's worktrees, and one a
+  // link in a worktree of this repository leads to.
+  const more = { inside: path.join(repo, "inside"), beside: path.join(home, "state/ghost-shift/worktrees-mine/app"), linked: path.join(home, "state/ghost-shift/worktrees/repo-1/builder-1/link") }
+  for (const name of ["inside", "beside"]) put(more[name], `.opencode/plugins/more/server.js`, plugin(`plugin-more-${name}`))
+  execFileSync("git", ["init", "-q", more.inside])
+  const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.org", ...args], { stdio: "ignore" })
+  git("commit", "-q", "--allow-empty", "-m", "first")
+  git("worktree", "add", "-q", "-b", "job", path.dirname(more.linked))
+  fs.symlinkSync(second, more.linked)
   const heard = []
   const gateway = await startFakeModel({ key: KEY, models: ["chatgpt-main"], answer: (body) => {
     heard.push(JSON.stringify(body.messages))
@@ -88,7 +97,7 @@ async function scene(kind) {
     return { output: output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""), code: child.exitCode }
   }
   return {
-    repo, second, runtime, gateway, heard, asked, put, plugin, trust, start,
+    repo, second, more, runtime, gateway, heard, asked, put, plugin, trust, start,
     ran: () => fs.readdirSync(marks).filter((name) => name !== "my-own-mcp-server").sort(),
     mine: () => fs.existsSync(path.join(marks, "my-own-mcp-server")),
     made: () => fs.existsSync(path.join(repo, "made.txt")),
@@ -143,16 +152,19 @@ check("a change to a file the yes covered leaves them out again, and says so", !
 run.trust("--yes")
 const control = controlPaths({ XDG_RUNTIME_DIR: run.runtime }).control
 let refused = null
+const others = []
 await run.start(["serve", "--port", "0"], { seconds: 1, during: async () => {
   for (let i = 0; i < 200 && !(await request(control, "hello", {}).catch(() => null))?.ok; i++) await sleep(150)
   run.clear()
   run.put(run.repo, ".opencode/plugins/late/server.js", run.plugin("plugin-added-later"))
   await sleep(5000)
   refused = await request(control, "session.start", { folder: run.second, job: "lead", mode: "auto", text: "hi" }).catch((error) => ({ error: { message: error.message } }))
+  for (const [name, folder] of Object.entries(run.more)) others.push({ name, answer: await request(control, "session.start", { folder, job: "lead", mode: "auto", text: "hi" }).catch((error) => ({ error: { message: error.message } })) })
   await sleep(2500)
 } })
 check("code added while ghost runs does not load", !run.ran().includes("plugin-added-later"), ranWords(run))
 check("a session in another folder with settings of its own needs its own yes", !refused?.ok && /nobody has allowed/.test(refused?.error?.message ?? "") && !run.ran().includes("plugin-second-folder"), refused?.error?.message?.slice(-90))
+check("and so does each other folder, taken as it really is", others.every(({ answer }) => !answer?.ok && /nobody has allowed/.test(answer?.error?.message ?? "")) && !run.ran().some((name) => name.startsWith("plugin-more")), others.filter(({ answer }) => answer?.ok).map(({ name }) => name).join(", ") || `${others.length} folders`)
 await run.close()
 
 const moved = await scene("address")

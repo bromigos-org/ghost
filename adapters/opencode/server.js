@@ -46,7 +46,7 @@ import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
-import { makeWorktree, worktreeNote } from "./lib/worktree.js"
+import { makeWorktree, needsYes, worktreeNote } from "./lib/worktree.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
 import { companyResolver, PERSONAL } from "../../packages/transfer/src/mirror.js"
 import { liveSigner, ownerProofHook } from "./lib/ownerproof.js"
@@ -481,6 +481,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   const folder = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
   if (input.repo && !(folder && fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()))
     return { content: `Not delegated: there is no folder ${input.repo} in ${callerFolder ?? "this session's folder"}.` }
+  const why = folder !== callerFolder ? needsYes(folder) : null
+  if (why) return { content: `Not delegated: ${why}. Only the person can say yes.` }
   // A job that writes code gets its own worktree, so jobs running together never edit the same checkout.
   const writes = ["worktree", "tester"].includes(entry.policy)
   let tree = null

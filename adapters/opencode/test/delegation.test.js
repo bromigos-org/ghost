@@ -204,6 +204,23 @@ test("in a folder of several repositories, `repo` says which one: a Builder's wo
   assert.match(missing.content, /^Not delegated: there is no folder nope/)
   const outside = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "../x" }), context, null, null, null, { children: createChildren() })
   assert.match(outside.content, /`repo` is a path under this folder/)
+
+  // In a ghost that loads project settings, a repository with settings of its own needs its own yes.
+  const root = process.env.GHOST_PROJECT_ROOT
+  process.env.GHOST_PROJECT_ROOT = fs.realpathSync(org)
+  t.after(() => (root === undefined ? delete process.env.GHOST_PROJECT_ROOT : (process.env.GHOST_PROJECT_ROOT = root)))
+  const send = async (job) => {
+    const ctx = fakeCtx({ folder: org })
+    const { content } = await delegate(ctx, live, "lab", brief(job, { repo: "app" }), context, null, null, null, { children: createChildren(), relay: { note: () => {} } })
+    return { content, started: ctx.prompts.length }
+  }
+  assert.equal((await send("scout")).started, 1, "one without settings needs none")
+  fs.writeFileSync(path.join(org, "app", "opencode.json"), "{}")
+  for (const job of ["scout", "builder"]) {
+    const { content, started } = await send(job)
+    assert.match(content, /^Not delegated: .*app has settings of its own that nobody has allowed: run `ghost trust` there/)
+    assert.equal(started, 0)
+  }
 })
 
 test("an OpenCode that cannot move a session: the Builder runs as a session of its worktree and ghost relays its answer", async (t) => {
