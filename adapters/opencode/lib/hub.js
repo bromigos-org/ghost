@@ -12,6 +12,7 @@ import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
+import { createPerson } from "./yes.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
@@ -63,6 +64,8 @@ function createHub(options, { applySteer, tool, forget }) {
     },
     ctx: () => instances[0]?.ctx,
     live: () => instances[0]?.live() ?? new Map(),
+    // Whether this process has read that folder's settings already: it does not read them again.
+    loaded: (folder) => instances.some((instance) => instance.ctx.location?.directory === folder),
     ctxFor: (folder) => (instances.find((instance) => folder && instance.ctx.location?.directory === folder) ?? instances[0]).ctx,
     applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers }),
     engineSocket: () => control?.engineSocket ?? null,
@@ -113,6 +116,7 @@ function createHub(options, { applySteer, tool, forget }) {
     : null
 
   // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
+  hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 

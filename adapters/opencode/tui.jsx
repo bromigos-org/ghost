@@ -2221,6 +2221,17 @@ export default {
         }),
       )
     }
+    // OpenCode's screen leaves out a question its event names no folder for, such as one a plugin asks (lib/yes.js):
+    // fetch that session's questions then.
+    offs.push(
+      context.data.on("form.created", (event) => {
+        const { form } = context.data.session
+        const sessionID = event.data?.form?.sessionID
+        if (event.location || !sessionID || sessionID === "global" || !form?.sync) return
+        form.invalidate?.(sessionID)
+        void Promise.resolve(form.sync(sessionID)).catch(() => {})
+      }),
+    )
     return () => {
       for (const off of offs) off()
     }
