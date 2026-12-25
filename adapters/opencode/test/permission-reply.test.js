@@ -5,14 +5,25 @@
 // another session, an option ghost did not offer and a second answer are refused before OpenCode hears of them.
 //
 // OpenCode itself is a stand-in here (no OpenCode build in unit tests; contract/run.mjs runs the same path
-// against the real one). Its shape follows OpenCode 2.4.5's published client types (@opencode/client 2.4.5,
-// dist/promise/generated/types.d.ts, read 2026-12-25 from registry.npmjs.org):
-//   permission.get({ sessionID, requestID })    -> PermissionRequest { id, sessionID, action, resources, ... }
-//                                                  or PermissionNotFoundError { _tag, requestID, message }
-//   permission.reply({ sessionID, requestID, decision: "once" | "always" | "reject", message? }) -> void
-// and a replied request is announced as the `permission.replied` event { sessionID, requestID, reply }.
-// So the stand-in refuses what OpenCode refuses: a request it is not holding (unknown, answered, or asked by
-// another session), and a decision outside once, always and reject.
+// against the real one, pinned at contract/hosts.json). Where its behaviour is defined: OpenCode 2.4.5's
+// published client, @opencode/client 2.4.5 (https://registry.npmjs.org/@opencode/client/-/client-2.4.5.tgz,
+// read 2026-12-25):
+//   get    GET  /api/session/{sessionID}/permission/{requestID}        200 PermissionRequest; declared 400, 401, 404
+//   reply  POST /api/session/{sessionID}/permission/{requestID}/reply  204, body { decision, message };
+//                                                                      declared 400, 401, 404
+//          (dist/chunks/mcp-yz0gktnv.js, `permission.get` and `permission.reply`)
+//   PermissionReplyInput { sessionID, requestID, decision: "once" | "always" | "reject", message? }
+//          (dist/promise/generated/types.d.ts:5758; PermissionReply at :450)
+//   404 -> PermissionNotFoundError { _tag, requestID, message }   (types.d.ts:4439)
+//   400 -> InvalidRequestError { _tag, message, kind?, field? }   (types.d.ts:4237)
+// The route is keyed by session and request, so a request asked in another session is not found there either.
+// A replied request is announced as the `permission.replied` event { sessionID, requestID, reply }.
+//
+// OpenCode's decisions are once, always and reject; ghost's options are once, always and deny. ghost never
+// passes its option through: lib/engine.js (replyPermission) sends "once" for once and always (always adds a
+// session rule first) and "reject" for deny. So the stand-in takes exactly OpenCode's three decisions and
+// refuses "deny" and anything else with InvalidRequestError, as OpenCode's 400 does; the last subtest shows
+// each of its refusals.
 import assert from "node:assert/strict"
 import os from "node:os"
 import path from "node:path"
@@ -27,7 +38,9 @@ const S = "ses_perm"
 const OTHER = "ses_other"
 const DECISIONS = new Set(["once", "always", "reject"])
 
+// OpenCode's 404 and 400 answers, in the client's error shapes (types.d.ts:4439 and :4237).
 const notFound = (requestID) => Object.assign(new Error(`permission request ${requestID} not found`), { _tag: "PermissionNotFoundError", requestID })
+const invalid = (field, message) => Object.assign(new Error(message), { _tag: "InvalidRequestError", field })
 
 // OpenCode's side: the requests it holds, its plugin API's permission.get/reply, and its event feed.
 function standInOpenCode(translator) {
@@ -46,14 +59,17 @@ function standInOpenCode(translator) {
       session: { get: async ({ sessionID }) => ({ id: sessionID, location: { directory: "/w" } }), update: async () => {} },
       permission: {
         get: async ({ sessionID, requestID }) => {
+          if (typeof sessionID !== "string" || typeof requestID !== "string") throw invalid(typeof sessionID !== "string" ? "sessionID" : "requestID", "sessionID and requestID are required")
           const found = held.get(requestID)
           if (!found || found.sessionID !== sessionID) throw notFound(requestID)
           return found
         },
         reply: async ({ sessionID, requestID, decision, message }) => {
+          if (typeof sessionID !== "string" || typeof requestID !== "string") throw invalid(typeof sessionID !== "string" ? "sessionID" : "requestID", "sessionID and requestID are required")
+          if (!DECISIONS.has(decision)) throw invalid("decision", `decision must be once, always or reject, not ${decision}`)
+          if (message !== undefined && typeof message !== "string") throw invalid("message", "message is text")
           const found = held.get(requestID)
           if (!found || found.sessionID !== sessionID) throw notFound(requestID)
-          if (!DECISIONS.has(decision)) throw new TypeError(`decision must be once, always or reject, not ${decision}`)
           held.delete(requestID)
           replies.push({ sessionID, requestID, decision, ...(message ? { message } : {}) })
           // OpenCode announces the reply on its event feed after the call returns.
@@ -139,6 +155,23 @@ test("a permission request over the control socket: its event, a valid reply, an
     assert.deepEqual([again.ok, again.error.code], [false, "not_pending"], "a request is answered once")
     const theirs = await request(paths.control, "permission.reply", { session: OTHER, request_id: "per_theirs", option: "deny" })
     assert.equal(theirs.result.reply, "reject", "the other session's request is still waiting, and deny rejects it")
-    assert.deepEqual(opencode.replies.map((reply) => reply.requestID), ["per_edit", "per_theirs"])
+    assert.deepEqual(opencode.replies.map((reply) => [reply.requestID, reply.decision]), [["per_edit", "once"], ["per_theirs", "reject"]], "ghost's deny reaches OpenCode as its own decision, reject")
+  })
+
+  await t.test("the stand-in refuses what OpenCode 2.4.5 refuses", async () => {
+    await opencode.ask({ id: "per_check", sessionID: S, action: "edit", resources: ["c.txt"] })
+    const { permission } = opencode.ctx
+    const tag = (tagName, field) => (error) => error._tag === tagName && (field === undefined || error.field === field)
+    await assert.rejects(permission.reply({ sessionID: S, requestID: "per_check", decision: "deny" }), tag("InvalidRequestError", "decision"), "deny is ghost's option, not OpenCode's decision")
+    await assert.rejects(permission.reply({ sessionID: S, requestID: "per_check" }), tag("InvalidRequestError", "decision"))
+    await assert.rejects(permission.reply({ sessionID: S, decision: "once" }), tag("InvalidRequestError", "requestID"))
+    await assert.rejects(permission.reply({ sessionID: S, requestID: "per_check", decision: "once", message: 1 }), tag("InvalidRequestError", "message"))
+    await assert.rejects(permission.reply({ sessionID: S, requestID: "per_nope", decision: "once" }), tag("PermissionNotFoundError"))
+    await assert.rejects(permission.reply({ sessionID: OTHER, requestID: "per_check", decision: "once" }), tag("PermissionNotFoundError"), "a request is found only in its own session")
+    await assert.rejects(permission.reply({ sessionID: S, requestID: "per_edit", decision: "once" }), tag("PermissionNotFoundError"), "an answered request is gone")
+    await assert.rejects(permission.get({ sessionID: S, requestID: "per_nope" }), tag("PermissionNotFoundError"))
+    await assert.rejects(permission.get({ sessionID: OTHER, requestID: "per_check" }), tag("PermissionNotFoundError"))
+    assert.equal((await permission.get({ sessionID: S, requestID: "per_check" })).id, "per_check")
+    assert.ok(!opencode.replies.some((reply) => reply.requestID === "per_check"), "nothing refused was recorded as a reply")
   })
 })
