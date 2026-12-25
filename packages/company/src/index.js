@@ -1,8 +1,9 @@
 // Your company in ghost's sidebar and Tickets view, read from your company's session store with the sign-in
-// ghost already keeps (`ghost login`, scope lab:read). Two reads on the store's people's port:
+// ghost already keeps (`ghost login`, scope lab:read). Its reads on the store's people's port:
 //   GET <store>/v1/stats?companies=<company>&days=7&bucket=day     how work flows, the writers' room
 //   GET <store>/v1/command?companies=<company>&days=7&done_limit=1  the open cards, who moves each next
 //   GET <store>/v1/plans?companies=<company>                       every subscription's use, Copilot's credits too
+//   GET <store>/v1/t/<company>/vector                              what VECTOR did and why, where the lab runs it
 // once a minute (the store keeps each answer a minute per person, so reading faster gains nothing). Off
 // unless ghost.json has "account" and the session's folder belongs to a company (companyFolders, GHOST_COMPANY,
 // "company"); a personal folder shows nothing. When the store can't be reached or won't take the sign-in, the
@@ -29,9 +30,16 @@ export * from "./work.js"
 export * from "./workfeed.js"
 export * from "./fleet.js"
 export * from "./nextturn.js"
+export * from "./stagelines.js"
+export * from "./holds.js"
+export * from "./throughput.js"
+export * from "./evaluate.js"
+export * from "./bars.js"
+export * from "./wrap.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000
+export const VECTOR_TIMEOUT_MS = 2_500 // VECTOR's record: the rest of the view never waits longer for it
 const COMPANY_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 // ghost.json as it is now ({} when missing or unreadable: the view is then off, never an error on screen).
@@ -133,19 +141,21 @@ export async function get({ store, token, route, fetchImpl = fetch, timeoutMs = 
   }
 }
 
-// One read of both answers: { stats, command }, or a CompanyError.
+// One read of every answer: { stats, command, plans, vector }, or a CompanyError.
 export async function readCompany({ store, token, company, fetchImpl = fetch, timeoutMs = TIMEOUT_MS }) {
   const q = `companies=${encodeURIComponent(company)}&days=7`
-  const [stats, command, plans] = await Promise.allSettled([
+  const [stats, command, plans, vector] = await Promise.allSettled([
     get({ store, token, route: `/v1/stats?${q}&bucket=day`, fetchImpl, timeoutMs }),
     get({ store, token, route: `/v1/command?${q}&done_limit=1`, fetchImpl, timeoutMs }),
     // Every subscription, Copilot included (a store without the route answers 404: the statistics' accounts then).
     get({ store, token, route: `/v1/plans?companies=${encodeURIComponent(company)}`, fetchImpl, timeoutMs }).catch((error) => (error.code === "not_found" ? null : Promise.reject(error))),
+    // VECTOR's record is an extra: without it (an older store, one that fails here or is slow) the rest still shows.
+    get({ store, token, route: `/v1/t/${encodeURIComponent(company)}/vector`, fetchImpl, timeoutMs: Math.min(timeoutMs, VECTOR_TIMEOUT_MS) }).catch(() => null),
   ])
   // A refused sign-in says more than a store that is away: it wins, whichever answered first.
   const failed = [stats, command, plans].filter((one) => one.status === "rejected").map((one) => one.reason)
   if (failed.length) throw failed.find((error) => ["signed_out", "refused"].includes(error.code)) ?? failed[0]
-  return { stats: stats.value, command: command.value, plans: plans.value }
+  return { stats: stats.value, command: command.value, plans: plans.value, vector: vector.value }
 }
 
 // The view for one folder, refreshed every `every` ms while anyone listens:
@@ -208,9 +218,9 @@ export function createCompanyFeed({ folder, env = process.env, configFile = user
         // send nothing for a place that is no longer this folder's (the next read is for the new one).
         if (mine !== generation) return
         if (!here(place)) return moved()
-        const { stats, command, plans } = await readCompany({ store: place.store, token: got.token, company: place.company, fetchImpl })
+        const { stats, command, plans, vector } = await readCompany({ store: place.store, token: got.token, company: place.company, fetchImpl })
         const at = new Date(now()).toISOString()
-        settle({ state: "ok", ...place, who: got.who, view: companyView({ stats, command, plans, company: place.company, now: now() }), tickets: ticketsView(command, place.company), at })
+        settle({ state: "ok", ...place, who: got.who, view: companyView({ stats, command, plans, vector, company: place.company, now: now() }), tickets: ticketsView(command, place.company), at })
       } catch (error) {
         const code = error.code ?? "unreachable"
         settle({ state: "unavailable", ...place, who: got.who, code, why: error.message, ...(["unreachable", "renewing"].includes(code) ? last : {}) })

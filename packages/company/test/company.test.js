@@ -20,6 +20,9 @@ import {
   readToken,
   ticketsView,
   userConfigFile,
+  VECTOR_TIMEOUT_MS,
+  vectorView,
+  wholeSentences,
   writerOf,
   writerOfPlan,
 } from "../src/index.js"
@@ -198,6 +201,86 @@ test("the Tickets view: now, waiting on whom (you first), not yet, each with its
   assert.deepEqual(ticketsView({ counts: {} }).groups.map((group) => group.total), [null, null, null])
 })
 
+test("VECTOR's record: its own sentences newest first, each ticket by its name, never its key", () => {
+  const row = (line, more = {}) => ({ at: "2026-12-22T20:00:00Z", kind: "saw", line, ref: null, title: null, link: null, model: null, ...more })
+  const view = vectorView({ mode: "watch", off_by_an_owner: false, record: [
+    row("97 tickets are ready and not started. Nothing starts because all 24 slots are in use.", { kind: "round" }),
+    row("I would ask the Lead to get ACME-12 moving. It has been merged and not live for 5 hours.", { ref: "ACME-12", title: "Port the gate (ACME-12)", link: "https://tracker.example/12" }),
+    row("ACME-13 has not moved.", { kind: "not_moved", ref: "ACME-13", link: "javascript:alert(1)" }),
+  ] })
+  assert.match(view.mode, /^Watching/)
+  assert.deepEqual(view.lines.map((line) => line.text), [
+    "97 tickets are ready and not started. Nothing starts because all 24 slots are in use.",
+    "I would ask the Lead to get “Port the gate” moving. It has been merged and not live for 5 hours.",
+    "a ticket has not moved.",
+  ])
+  assert.deepEqual(view.lines.map((line) => line.url), [null, "https://tracker.example/12", null])
+  assert.equal(vectorView({ mode: "off", off_by_an_owner: true, record: [row("I looked.")] }).mode, "Switched off by an owner")
+  for (const none of [null, {}, COMMAND, { mode: "off", record: [] }]) assert.equal(vectorView(none), null, "a store without it, or a company it was never on for, shows nothing")
+})
+
+test("VECTOR's record is a store's text: no terminal controls, no odd shape and no odd address gets through", () => {
+  const view = vectorView({ mode: "watch", company: "acme", record: [
+    { line: "\u001b[31mRed\u001b[0m and\u0007 \u202eback", title: { toString: null }, ref: 7, link: 9, at: {}, kind: [] },
+    { line: "A-1 ".repeat(1000), ref: "A-1", title: "x".repeat(100_000), link: "https://user:secret@tracker.example/1", at: "2026-12-22T20:00:00Z", kind: "saw" },
+    { line: "Fine.", link: "https://tracker.example/1\u0007" }, null, "x", { line: { toString: null } },
+  ] }, "acme")
+  assert.equal(view.lines.length, 3)
+  assert.doesNotMatch(JSON.stringify(view.lines.map((line) => [line.text, line.title, line.url])), /[\u0000-\u001f\u007f-\u009f\u202e]|\\u00/)
+  assert.ok(view.lines[1].text.length < 40_000)
+  assert.deepEqual(view.lines.map((line) => line.url), [null, null, "https://tracker.example/1"])
+  assert.deepEqual([view.lines[0].at, view.lines[0].kind, view.lines[0].title], [null, null, null])
+  assert.equal(vectorView({ mode: "watch", company: "other", record: [{ line: "Theirs." }] }, "acme"), null, "another company's record is not this one's")
+})
+
+test("a ghost's stopped work is said by name, and a colour code leaves nothing behind", () => {
+  const read = (row) => vectorView({ mode: "watch", record: [row] }).lines[0].text
+  assert.equal(read({ line: "GS-12 has not moved. GS-123 has.", ref: "GS-12", title: "Port $& gate" }), "“Port $& gate” has not moved. has.")
+  assert.equal(read({ line: "GS-12 has not moved.", ref: "GS-12" }), "a ghost's work has not moved.")
+  assert.equal(read({ line: "\u001b[31mRed\u001b[0m \u001b]8;;https://x.example\u0007here" }), "Red here")
+})
+
+test("the newest line ends where a sentence does, and never inside a ticket's name", () => {
+  const line = "97 tickets are ready and not started. Nothing starts because all 24 slots are in use. Also 31 merged and not live, 6 stopped."
+  assert.equal(wholeSentences(line, 104), "97 tickets are ready and not started. Nothing starts because all 24 slots are in use.")
+  assert.equal(wholeSentences("Short. And whole.", 104), "Short. And whole.")
+  assert.equal(wholeSentences("I would ask the Lead to get “Fix it. Now! Really” moving. It has been stopped for 3 days.", 30), "I would ask the Lead to get “Fix it. Now! Really” moving.")
+  assert.equal(wholeSentences("VECTOR hasn't gone a round yet", 104), "VECTOR hasn't gone a round yet")
+})
+
+test("a store that is slow with VECTOR's record holds the rest up for its own short limit, not the long one", async () => {
+  const held = []
+  const server = http.createServer((req, res) => {
+    if (req.url.endsWith("/vector")) return held.push(res)
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify(req.url.startsWith("/v1/stats") ? STATS : COMMAND))
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const began = Date.now()
+  try {
+    const read = await readCompany({ store: `http://127.0.0.1:${server.address().port}`, token: "t", company: "acme" })
+    assert.equal(read.vector, null)
+    const took = Date.now() - began
+    assert.ok(read.command && took >= VECTOR_TIMEOUT_MS - 100 && took < VECTOR_TIMEOUT_MS + 2_000, `${took} ms`)
+  } finally {
+    for (const res of held) res.destroy()
+    await new Promise((done) => server.close(done))
+  }
+})
+
+test("VECTOR's record never takes the company view down: a store without it, or one that fails there, shows the rest", async () => {
+  for (const status of [404, 403, 500]) {
+    const store = await fakeStore((req) => (req.url.endsWith("/vector") ? [status, {}] : [200, req.url.startsWith("/v1/stats") ? STATS : COMMAND]))
+    try {
+      const read = await readCompany({ store: store.url, token: "t", company: "acme" })
+      assert.equal(read.vector, null)
+      assert.ok(read.command)
+    } finally {
+      await store.close()
+    }
+  }
+})
+
 test("the view is for a folder of a company with an account; a personal folder or no account is off", () => {
   const config = { account: { store: "https://sessions.example.org" }, companyFolders: { "/work/acme": "acme" } }
   assert.deepEqual(placeOf({ config, folder: "/work/acme/app", env: {} }), { store: "https://sessions.example.org", company: "acme" })
@@ -257,7 +340,7 @@ test("one read asks the store for the company's statistics and Command Center wi
     const { stats, command } = await readCompany({ store: store.url, token: "tok", company: "acme" })
     assert.equal(stats.flow.state, "ok")
     assert.equal(command.held_counts.length, 7)
-    assert.deepEqual(store.seen.map((one) => one.url).sort(), ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/plans?companies=acme", "/v1/stats?companies=acme&days=7&bucket=day"])
+    assert.deepEqual(store.seen.map((one) => one.url).sort(), ["/v1/command?companies=acme&days=7&done_limit=1", "/v1/plans?companies=acme", "/v1/stats?companies=acme&days=7&bucket=day", "/v1/t/acme/vector"])
     assert.ok(store.seen.every((one) => one.auth === "Bearer tok"))
   } finally {
     await store.close()
@@ -505,7 +588,7 @@ test("ghost.json moving the folder to another store while the sign-in is read se
     await ok
     off()
     assert.deepEqual(old.seen, [], "nothing went to the store the folder left")
-    assert.equal(next.seen.length, 3)
+    assert.equal(next.seen.length, 4)
     assert.equal(seen.at(-1).store, next.url)
   } finally {
     await old.close()

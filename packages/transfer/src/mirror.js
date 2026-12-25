@@ -1,4 +1,4 @@
-// ghost finds your Claude Code, Codex, Copilot CLI and Gemini CLI sessions by itself and keeps them current: each one this computer has
+// ghost finds your Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions by itself and keeps them current: each one this computer has
 // is a mirror, listed with ghost's own sessions, updated as more work happens in it, and continued in ghost
 // as a fork that keeps its link to the source.
 //
@@ -36,6 +36,7 @@ import path from "node:path"
 import { sessionFileName } from "../../session/src/index.js"
 import { bundleStore, HISTORY_NOTE, leftoverSecrets, makeBrief, makeBundle, scrubTurn } from "./bundle.js"
 import { refOf, TOOL_NAMES } from "./discover.js"
+import { CURSOR } from "./cursor.js"
 import { GEMINI } from "./gemini.js"
 import { READERS, readGeminiCli, readRecords } from "./read.js"
 import { toGhostText } from "./write.js"
@@ -70,6 +71,12 @@ export function companyResolver({ company = null, folders = {}, env = process.en
     }
     return fallback
   }
+}
+
+// The company a command typed in `folder` is about, as a session there belongs to it: null when it is no company's.
+export function companyHere(config = {}, { env = process.env, folder = process.cwd() } = {}) {
+  const name = companyResolver({ company: config.company ?? null, folders: config.companyFolders ?? {}, env })(folder)
+  return name === PERSONAL ? null : name
 }
 
 const writeJson = (file, value) => {
@@ -201,7 +208,8 @@ export function createMirror({ root, bundlesDir = path.join(path.dirname(root), 
     const kept = meta.history ? readJson(historyFile(meta), null) : null
     if (kept && kept.offset === meta.offset) return remember(meta, kept)
     if (meta.tool === GEMINI) return keepGemini(meta, readGeminiCli(meta.file))
-    const reader = READERS[meta.tool]()
+    // Cursor's transcript does not name its session; the mirror knows it from the file's name.
+    const reader = READERS[meta.tool](meta.tool === CURSOR ? { meta: { id: meta.id } } : undefined)
     const size = fs.statSync(meta.file).size
     let dropped = 0
     let count = 0
@@ -590,11 +598,14 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
         codex = newest
       }
     }
+    // A folder that holds a tool's sessions through a link (a linked .copilot, .gemini or .cursor folder) is
+    // never watched, nor anything below it: discovery does not follow it either.
+    const holderLinked = (root) => Boolean(root && fs.lstatSync(path.dirname(root), { throwIfNoEntry: false })?.isSymbolicLink())
     // Copilot CLI's session-state folder, never when it is a link (discovery does not follow it either).
     const copilot = roots["copilot-cli"]
-    if (copilot && fs.lstatSync(copilot, { throwIfNoEntry: false })?.isDirectory()) list.push(copilot, ...sub(copilot).slice(-500))
+    if (copilot && !holderLinked(copilot) && fs.lstatSync(copilot, { throwIfNoEntry: false })?.isDirectory()) list.push(copilot, ...sub(copilot).slice(-500))
     const gemini = roots[GEMINI]
-    if (gemini && fs.lstatSync(gemini, { throwIfNoEntry: false })?.isDirectory()) {
+    if (gemini && !holderLinked(gemini) && fs.lstatSync(gemini, { throwIfNoEntry: false })?.isDirectory()) {
       list.push(gemini)
       for (const project of sub(gemini).slice(-500)) {
         list.push(project)
@@ -602,8 +613,20 @@ export function watchMirror(mirror, { roots, intervalMs = 30_000, debounceMs = 1
         if (fs.lstatSync(chats, { throwIfNoEntry: false })?.isDirectory()) list.push(chats)
       }
     }
+    // Cursor's projects folder, each project and its agent-transcripts folder, never through a link (a linked
+    // .cursor folder included).
+    const cursor = roots[CURSOR]
+    const isDir = (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
+    if (cursor && !holderLinked(cursor) && isDir(cursor)) {
+      list.push(cursor)
+      for (const project of sub(cursor).slice(-500)) {
+        const transcripts = path.join(project, "agent-transcripts")
+        if (!isDir(project) || !isDir(transcripts)) continue
+        list.push(project, transcripts, ...sub(transcripts).filter(isDir).slice(-500))
+      }
+    }
     // Before a folder exists, watch where it will appear.
-    for (const root of Object.values(roots).filter(Boolean)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
+    for (const root of [roots["claude-code"], roots.codex, ...[copilot, gemini, cursor].filter((root) => !holderLinked(root))].filter(Boolean)) if (!fs.existsSync(root)) for (let up = path.dirname(root); up !== path.dirname(up); up = path.dirname(up)) if (fs.existsSync(up)) { list.push(up); break }
     return [...new Set(list)]
   }
   const rewatch = () => {

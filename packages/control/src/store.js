@@ -24,6 +24,11 @@ export function foldSession(events) {
       for (const key of ["job", "lane", "agent", "model", "parent", "folder", "title", "mode", "engine", "mirror"]) if (data[key] !== undefined) row[key] = data[key]
       if (row.mirror) row.mirror = { ...row.mirror, forks: [] }
     } else if (event.type === "state.changed") row.state = data.state
+    else if (event.type === "run.ended" && data.reason === "cut_off") {
+      // Its ghost is gone (adapters/opencode/lib/cutoff.js), and what it asked with it: nobody can answer those now.
+      permissions.clear()
+      questions.clear()
+    }
     else if (event.type === "mirror.updated" && row.mirror) {
       row.mirror = { ...row.mirror, updated: data.updated ?? row.mirror.updated, turns: data.turns ?? null, ...(data.subagents !== undefined ? { subagents: data.subagents } : {}), ...(data.company ? { company: data.company } : {}), behind: data.behind ?? null }
     } else if (event.type === "mirror.continued" && row.mirror) row.mirror = { ...row.mirror, forks: [...row.mirror.forks, { session: data.session, turns: data.turns }], behind: null }

@@ -2,7 +2,7 @@ name: CI
 
 # A privacy scan of every tracked file; unit tests on Linux with Node 22 and 24; the installer end to end in a clean home; and the
 # contract rig, our plugins in a real OpenCode against a scripted fake model, on three OpenCode builds:
-# the pin, upstream `latest` and the nightly `dev`. A `dev` failure is an early warning; a `latest`
+# the pin, upstream `latest` and the nightly `dev` (the pin and `dev` in contract.yml). A `dev` failure is an early warning; a `latest`
 # failure blocks moving the pin. On a push to main, a `latest` pass on a newer version than the pin says
 # so in a notice and the run summary, with the one-line change to make.
 #
@@ -12,13 +12,21 @@ name: CI
 # the manifest, platform checks), and keeps the issue "macOS CI is red" up to date; release.yml never releases a
 # commit that has not passed there.
 #
-# GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
+# On GitHub, GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
 
 on:
   push:
     branches: [main]
   pull_request:
   merge_group:
+  # The lab forge's checks call this file (.forgejo/workflows/lab-checks.yml), with a runner of its own, on a branch before it
+  # reaches GitHub. GitHub never starts it this way.
+  workflow_call:
+    inputs:
+      runner:
+        description: The runner every job asks for. Empty is each job's own, which GitHub has.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -30,7 +38,7 @@ concurrency:
 jobs:
   privacy:
     name: Nothing private in the tree
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check out
@@ -46,7 +54,7 @@ jobs:
 
   unit:
     name: Unit tests (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.runner || matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -69,7 +77,7 @@ jobs:
 
   install:
     name: Installer in a clean home (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.runner || matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -100,74 +108,9 @@ jobs:
           sh install.sh --uninstall
           test ! -e "$HOME/.local/bin/ghost"
 
-  contract:
-    name: Contract on OpenCode ${{ matrix.channel }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        channel: [pin, dev]
-    # The nightly build may break: that is the early warning, not a red pull request. On dev each check may fail
-    # without failing the job, and the last step says which did; the pinned OpenCode's checks block as ever.
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - name: Run the contract in a real opencode serve
-        id: serve
-        continue-on-error: ${{ matrix.channel == 'dev' }}
-        env:
-          CHANNEL: ${{ matrix.channel }}
-        run: node contract/run.mjs "$CHANNEL"
-      - name: Keys, models and a repository's settings, through the ghost command
-        id: keys
-        continue-on-error: ${{ matrix.channel == 'dev' }}
-        env:
-          CHANNEL: ${{ matrix.channel }}
-        run: node contract/environment.mjs "$CHANNEL" && node contract/connected.mjs "$CHANNEL" && node contract/trust.mjs "$CHANNEL"
-      - name: Your own Claude Code program gets ghost's text as text
-        if: ${{ matrix.channel == 'pin' }}
-        # Anthropic's published program, against a stand-in model service on the runner with a made-up key.
-        run: |
-          npm install -g --ignore-scripts=false @anthropic-ai/claude-code >/dev/null
-          claude --version
-          node contract/claude-text.mjs --require
-      - name: ghost --sandbox, inside and outside
-        id: sandbox
-        continue-on-error: ${{ matrix.channel == 'dev' }}
-        env:
-          CHANNEL: ${{ matrix.channel }}
-        # Ubuntu lets only programs with an AppArmor profile make user namespaces: the profile docs/sandbox.md gives.
-        run: |
-          sudo apt-get install -y --no-install-recommends bubblewrap
-          head -2 /etc/os-release; bwrap --version; ls /etc/apparmor.d | grep -i bwrap || true
-          box() { bwrap --unshare-user --unshare-net --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib -- /usr/bin/true; }
-          # As docs/sandbox.md says: the profile only where a box can't be made without it (Ubuntu 24.04, not 26.04).
-          if ! box && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap-ghost /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap-ghost
-            sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost
-            # Said, not hidden: on this runner the profile alone may not be enough.
-            box || { echo "::warning::the AppArmor profile was not enough on this runner; the check runs with kernel.apparmor_restrict_unprivileged_userns=0"; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; }
-          fi
-          box
-          node contract/sandbox.mjs "$CHANNEL"
-      - name: Say what OpenCode's nightly broke
-        if: ${{ matrix.channel == 'dev' && (steps.serve.outcome == 'failure' || steps.keys.outcome == 'failure' || steps.sandbox.outcome == 'failure') }}
-        env:
-          SERVE: ${{ steps.serve.outcome }}
-          KEYS: ${{ steps.keys.outcome }}
-          SANDBOX: ${{ steps.sandbox.outcome }}
-        run: echo "::warning title=OpenCode nightly::a contract check fails on OpenCode's nightly build (serve $SERVE, keys $KEYS, sandbox $SANDBOX); the pinned OpenCode is what ghost ships, and this is the early warning before a release of OpenCode"
-
   latest:
     name: Contract on OpenCode latest
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     outputs:
       version: ${{ steps.contract.outputs.version }}
@@ -188,7 +131,7 @@ jobs:
     name: Say when the pin can move
     needs: latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check out

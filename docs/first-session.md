@@ -61,7 +61,7 @@ gateway: not checked (set the gateway URL and key to check live routes)
 child engines: none on this host (CC: rungs are skipped)
 
 CREW                    LIVE MODEL           VIA      STRICT  CHAIN                                            CALL
-◆ Lead · VECTOR         chatgpt-main         gateway          chatgpt-main > chatgpt-previous > local          @lead
+◆ Lead · VECTOR         chatgpt-main         gateway          chatgpt-main > CC:opus-5.5 > local               @lead
 ≡ Planner · Owen        copilot-claude-deep  gateway  yes     CC:opus-5.5 > copilot-claude-deep                @planner
 ⊙ Plan Reviewer · Lena  chatgpt-deep         gateway  yes     chatgpt-deep > copilot-gpt-deep                  @plan-reviewer
   first pass: local, reject only
@@ -121,7 +121,7 @@ gateway: 1 model answers
 child engines: none on this host (CC: rungs are skipped)
 
 CREW                     LIVE MODEL         VIA      STRICT  CHAIN                                                                                                CALL
-◆ Lead · VECTOR          qwen3:4b-instruct  gateway          chatgpt-main > chatgpt-previous > local (qwen3:4b-instruct)                                          @lead
+◆ Lead · VECTOR          qwen3:4b-instruct  gateway          chatgpt-main > CC:opus-5.5 > local (qwen3:4b-instruct)                                               @lead
 ≡ Planner · Owen         unavailable        -        yes     CC:opus-5.5 > copilot-claude-deep                                                                    @planner
 ⊙ Plan Reviewer · Lena   unavailable        -        yes     chatgpt-deep > copilot-gpt-deep                                                                      @plan-reviewer
   first pass: local, reject only
@@ -228,7 +228,7 @@ chatgpt-previous      gateway  chatgpt-previous      no gateway set
 ...
 
 CREW                     LIVE MODEL            VIA   STRICT  CHAIN                                                                                                       CALL
-◆ Lead · VECTOR          desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > chatgpt-previous > local (laptop/qwen3:4b-instruct)                          @lead
+◆ Lead · VECTOR          desk/qwen3:8b         desk          chatgpt-main (desk/qwen3:8b) > CC:opus-5.5 > local (laptop/qwen3:4b-instruct)                               @lead
 ⌖ Scout · Skye           unavailable           -             local (laptop/qwen3:4b-instruct) > chatgpt-small > copilot-gpt-small > copilot-claude-small > gemini-small  @scout
 ∑ Researcher · Ian       desk/qwen3:8b         desk          local (laptop/qwen3:4b-instruct) > chatgpt-small > chatgpt-main (desk/qwen3:8b)                             @researcher
 ▣ Builder · Max · quick  desk/qwen3-coder:30b  desk          local-coder (desk/qwen3-coder:30b) > laptop/qwen3:4b-instruct                                               @builder:quick
@@ -297,8 +297,8 @@ PASS  chatgpt: when the plan resets the session moves back to its first model �
 `models` map.) Your own chains, which rung spends which plan, and `fallover: false` to turn it off are options of the
 plugin ([reference.md](reference.md)).
 
-**When a run goes in circles.** The loop guard watches the session's own events: the same tool call three
-times in a row, the same failure three times, or five runs with no tool and no message from you. By
+**When a run goes in circles.** The loop guard watches the session's own events: the same tool call with the
+same input three times in a row (reading three different parts of one file is not a loop), the same failure three times, or five runs with no tool and no message from you. By
 default it stops the run at the first such loop and pauses the session for you (`stop_first`). With
 `"guard": { "mode": "redirect" }` the first time it tells the model to change approach, the second time it
 moves the job to a stronger model in its chain, and the third time it pauses the session. It also checks the model's "the tests pass"

@@ -8,6 +8,10 @@ import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import { hostArgs, listeningUrl, maskLine, NO_STANDALONE, warmFolder } from "../bin/serve.mjs"
 import { tempDir } from "./temp.js"
+import { requireSealed } from "./sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const GHOST = path.join(ROOT, "bin", "ghost.mjs")
@@ -122,6 +126,19 @@ describe("ghost serve", () => {
     const child = spawn(process.execPath, [GHOST, "run", "hi"], { env: { ...env, GHOST_GATEWAY_URL: "http://127.0.0.1:9/v1", GHOST_GATEWAY_KEY: "none" } })
     await new Promise((resolve) => child.on("exit", resolve))
     assert.deepEqual(log()[0].argv.slice(0, 2), ["--standalone", "run"])
+  })
+
+  it("says once how Claude takes over from the ChatGPT plan the Lead runs on", async () => {
+    const { env } = home()
+    const start = async () => {
+      const child = spawn(process.execPath, [GHOST, "run", "hi"], { env: { ...env, GHOST_GATEWAY_URL: "http://127.0.0.1:9/v1", GHOST_GATEWAY_KEY: "none" } })
+      let err = ""
+      child.stderr.on("data", (chunk) => (err += chunk))
+      await new Promise((resolve) => child.on("close", resolve))
+      return err
+    }
+    assert.match(await start(), /^ghost: the Lead runs on your ChatGPT plan.*ghost setup --claude$/m)
+    assert.doesNotMatch(await start(), /ghost setup --claude/)
   })
 
   it("starts nothing when no model is connected, and says what to connect", async () => {

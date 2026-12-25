@@ -157,8 +157,62 @@ export function writerOfPlan(plan, now) {
   }
 }
 
-// The Company panel: { company, name, stages, perDay, blocker, line, writers, needsYou }.
-export function companyView({ stats, command, plans = null, company = null, now = Date.now() }) {
+// VECTOR's record: what the lab's coordinating agent did for this company and why, newest first, in its own
+// sentences. { mode, lines: [{ at, text, title, url, kind }] }, or null for a store without one, or one
+// where VECTOR has never been on. A ticket is named by its title, never its key.
+const VECTOR_MODES = {
+  watch: "Watching: it writes down what it would ask, and asks nothing yet",
+  on: "Coordinating: it asks the Leads and the queue to move what stands still",
+}
+// As many whole sentences of a line as fit in `most` characters, at least the first: a screen with little room ends
+// where a sentence does. A stop inside a ticket's name (“…”) is not one.
+export function wholeSentences(text, most) {
+  let quoted = false
+  let end = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "“") quoted = true
+    else if (text[i] === "”") quoted = false
+    else if (!quoted && /[.!?]/.test(text[i]) && (i + 1 === text.length || text[i + 1] === " ")) {
+      if (end && i + 1 > most) break
+      end = i + 1
+    }
+  }
+  return end ? text.slice(0, end) : text
+}
+// A store's words as one plain line: no terminal controls, no marks that turn the direction of writing, no more than `most`.
+const COLOURS = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)/g
+const bareLine = (value, most) => (typeof value === "string" ? value.slice(0, most).replace(COLOURS, "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ") : "")
+const plainLine = (value, most) => plainWords(bareLine(value, most))
+const pageOf = (link) => {
+  const url = typeof link === "string" && link.length <= 2000 && URL.canParse(link) ? new URL(link) : null
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : null
+}
+export function vectorView(answer, company = null) {
+  if (!Array.isArray(answer?.record) || (company && typeof answer.company === "string" && answer.company !== company)) return null
+  const lines = answer.record
+    .slice(0, 200)
+    .filter((row) => row && typeof row === "object")
+    .map((row) => {
+      const title = plainLine(row.title, 200) || null
+      const ref = typeof row.ref === "string" && /^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$/.test(row.ref) ? row.ref : null
+      // The name goes in before the cleaning, which takes a session's number (GS-12) out.
+      const name = title ? `“${title}”` : ref?.startsWith("GS-") ? "a ghost's work" : "a ticket"
+      const line = bareLine(row.line, 600)
+      return {
+        at: typeof row.at === "string" && Number.isFinite(Date.parse(row.at)) ? row.at : null,
+        text: plainWords(ref ? line.replace(new RegExp(`\\b${ref}\\b`, "g"), () => name) : line),
+        title,
+        kind: typeof row.kind === "string" ? row.kind : null,
+        url: pageOf(row.link),
+      }
+    })
+    .filter((row) => row.text)
+  if (!lines.length && !VECTOR_MODES[answer.mode]) return null
+  return { mode: answer.off_by_an_owner ? "Switched off by an owner" : (VECTOR_MODES[answer.mode] ?? "Off"), lines }
+}
+
+// The Company panel: { company, name, stages, perDay, blocker, line, writers, needsYou, vector }.
+export function companyView({ stats, command, plans = null, vector = null, company = null, now = Date.now() }) {
   const held = heldOf(command, company)
   const sum = (section, mover) => held.filter((row) => row.section === section && row.mover === mover).reduce((n, row) => n + row.count, 0)
   const perDay = livePerDay(stats, company)
@@ -195,6 +249,7 @@ export function companyView({ stats, command, plans = null, company = null, now 
     needsYou: Number.isInteger(command?.counts?.needs_you) ? command.counts.needs_you : null,
     // Every open card counted by who moves it and what it waits for (Next Turn reads the clock's waits from it).
     held,
+    vector: vectorView(vector, company),
   }
 }
 
@@ -207,7 +262,7 @@ const ANY_ID = /\b(?:GS-[0-9]+|ses_[0-9a-z]{26}|(?=[0-9a-f]*[0-9])[0-9a-f]{7,64}
 // done", "Waits for acme/app#12 to land") read as what it is; the card's own key stays behind the copy action.
 // Only those sentences: a version or a standard in a title ("GPT-6", "UTF-8") is not a ticket.
 const WAITS_FOR_TICKET = /\bWaits for ([A-Z][A-Z0-9]{0,11}-[0-9]+) to be done\b/g
-const WAITS_FOR_PR = /\bWaits for [A-Za-z0-9][A-Za-z0-9-]{0,38}\/([A-Za-z0-9._-]{1,100})#[0-9]+ to land\b/g
+const WAITS_FOR_PR = /\bWaits for (?:[A-Za-z0-9][A-Za-z0-9-]{0,38}\/)?([A-Za-z0-9._-]{1,100})#[0-9]+ to land\b/g
 export function plainWords(text) {
   return String(text ?? "")
     .replace(TAIL_ID, "")

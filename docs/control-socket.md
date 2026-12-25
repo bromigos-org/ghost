@@ -49,7 +49,7 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 |---|---|---|
 | `hello` | | `protocol` (`ghost-shift.control/1`), `schema`, `steer`, `ghost`, `pid`, `engines` (name, version, `answers_questions`), `sessions` (count), `account` (null), `methods` |
 | `sessions.list` | | `sessions`: one row per session: `session`, `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `engine`, `state`, `last_seq`, `updated`, `pending` (`permissions`, `questions`); a Claude Code or Codex session ghost mirrors also has `mirror` (`from`, `ref`, `company`, `updated`, `turns`, `forks`, `behind`), a ghost session that continues one has `continues`, and one with monitors has `monitors` (`monitor`, `description`, `state`: `running` or `waiting` for the next ghost, `until`) |
-| `sessions.continue` | `session` (a mirrored session's id), `folder` (absolute; default its own), `again`, `bring` | continues it in ghost in ASK mode: `session`, `continued`, `mode`, `bundle`; one continued before answers with that `session` and `behind` (`added`, `note`); `bring: true` hands the source's newer turns to it as context: `brought`. The `session` it answers with is ready at once: `events.read` and `events.follow` find it (its stream starts with `session.started`), and `steer` and `diff` reach it, also when it is the one in OpenCode's list that ghost imported and nothing has run in yet |
+| `sessions.continue` | `session` (a mirrored session's id), `folder` (absolute; default its own), `again`, `bring` | continues it in ghost in ASK mode: `session`, `continued`, `mode`, `bundle`; one continued before answers with that `session` and `behind` (`added`, `note`); `bring: true` hands the source's newer turns to it as context: `brought`. The `session` it answers with is ready at once: `sessions.list` lists it (with `continues`), `events.read` and `events.follow` find it (its stream starts with `session.started`, written by the socket itself when the engine has not started it), and `steer` and `diff` reach it, also when it is the one in OpenCode's list that ghost imported and nothing has run in yet |
 | `events.read` | `session`, `after` (seq, default 0), `limit` (default 500, max 5000) | `events`, `last_seq`, `more` |
 | `events.follow` | `session`, `after` | `{following}`, then `{"id": <request id>, "event": {...}}` lines until the connection closes |
 | `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `guard` (the loop guard for this session: `stop_first`, `redirect` or `off`; the install's own when not given), `text`, `title` | `session`, `job`, `model`, `mode`, `hard_denies`, `guard` (the loop guard's mode in effect; `off` when the install has `guard: false`). A job with no live agent here is refused with `unavailable`, even when `model` is given, and the message names the job, the roles its chain needs and the ghost.json fix. In a ghost that loads its own repository's settings after a yes, a `folder` with settings of its own that nobody allowed is refused with `unavailable` too ([reference](reference.md#a-repositorys-own-settings)) |
@@ -139,10 +139,10 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | Type | Data |
 |---|---|
 | `session.started` | `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `hard_denies` (only when `ask`), `engine` (`name`, `version`, `pid`, `socket`) |
-| `run.started`, `run.ended` | `outcome` (`succeeded`, `failed`, `interrupted`), `error`, `reason` |
+| `run.started`, `run.ended` | `outcome` (`succeeded`, `failed`, `interrupted`), `error`, `reason` (`cut_off`: the ghost that ran it ended in the middle of the turn, below) |
 | `state.changed` | `state`: `working`, `blocked` (waiting on a permission or question), `idle` (finished its turn), `done` (reserved for a session finished for good, such as handed off); `why` |
 | `message.user`, `message.assistant` | `text` (`message`: OpenCode's message id) |
-| `tool.started`, `tool.finished` | `call`, `tool`, `summary`; `destructive: true` on a `tool.started` whose tool can change or remove something (an edit, a shell command that is not a plain search; [tool labels](tools.md)); `ok`, `error` |
+| `tool.started`, `tool.finished` | `call`, `tool`, `summary`; `key` on a `tool.started`: a hash of the call's whole input, what the loop guard compares (two reads of one file with different lines have one `summary` and two keys); `destructive: true` on a `tool.started` whose tool can change or remove something (an edit, a shell command that is not a plain search; [tool labels](tools.md)); `ok`, `error` |
 | `permission.asked`, `permission.answered` | see above; `option`, `reply` |
 | `question.asked`, `question.answered` | see above; `answers` or `cancelled` |
 | `diff.changed` | `call`, `files` |
@@ -167,6 +167,11 @@ saying when the first plan resets, instead of a `model.switched`.
 Text is cut (messages 4,000 characters, summaries 300) and secrets are masked (key and token shapes,
 private keys, credentials in URLs, `password=`-style values) before an event is written. Model thinking
 is never read, so it is never in the stream.
+
+**A session cut off by a restart.** When ghost ends in the middle of a turn (a crash, a power cut, an update), nothing
+is left to say so. The next ghost that holds the control socket does, when it starts and once a minute: `run.ended`
+with `interrupted` and `cut_off`, then `state.changed` to `idle` with why. A permission or question it was waiting on
+is gone with it. ghost doesn't start the session again by itself: a `steer` sends it on, with everything it had.
 
 The durable log is `$XDG_STATE_HOME/ghost-shift/sessions/<session>.jsonl`. A reader that reconnects asks
 for `after=<last seq it has>` and gets exactly what it missed. `toAtif(events)` in `packages/session` folds a

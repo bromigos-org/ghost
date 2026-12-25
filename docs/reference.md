@@ -142,16 +142,21 @@ until the reset time the answer gives, moves the session to the next rung of its
 another plan, and asks it to carry on: same session, same history, no human step. A short rate limit is
 left to OpenCode's own retry. The switch is a `model.switched` event on the session's stream ("moved from
 gpt-6.2-sol to qwen3:8b: plan limit, resets 3:00 PM"), new work skips the plan too, and when the reset passes
-the session moves back. A strict job with no rung left is paused with a note saying when the first plan
+the session moves back. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
+next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
+plan can be back early), and after any `ghost setup`. `ghost doctor --models` says "plan spent" beside its models.
+`ghost run` ends with 0 when the session finished on the model it moved to. A strict job with no rung left is paused with a note saying when the first plan
 resets. The rules are in [`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js); the plugin's
 `fallover` option sets your own chains (`{ "builder:quick": [...] }`), which rung spends which plan, and
 how long to hold a plan whose answer gave no reset time; `fallover: false` turns it off. Your own
 models (through your gateway) are on no plan.
 
 **When a run loops or claims too much.** ghost watches each session's own events, never the model's
-words about itself. The same tool call with the same input 3 times in a row, the same failure 3 times in a
+words about itself. The same tool call with the same input 3 times in a row (the whole input: reads of
+different lines of one file, or different edits to it, are different calls), the same failure 3 times in a
 row, or 5 runs in a row with no tool use and no person in between is a loop. By default (`mode:
-"stop_first"`) the first confirmed loop stops the run and pauses the session with a note for the owner.
+"stop_first"`) the first confirmed loop stops the run and pauses the session with a note for the owner;
+`ghost run` also says on the terminal that the loop guard stopped it, and why.
 On the lab's model that lost no passes against the older ladder and used about 28% fewer tokens (the b2
 bench, ghost#26; only 17 of its 30 cases had a check that could score them). `mode: "redirect"` keeps the
 older ladder: the first loop is redirected (ghost tells the model to change approach), the next moves it
@@ -178,7 +183,10 @@ Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the com
 on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
 commits there; nothing is pushed or merged for it, and ghost records its worktree and branch when it
 finishes (`job.returned`). Outside a git repository, before the first commit, or with
-`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why. In a folder
+`delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why. A job moved to
+another model mid-turn (its plan ran out during a long retry, so ghost stopped the retry) has not finished:
+it keeps its place and its answer comes when it really ends; a job you stop has ended, even when your
+stop lands just as ghost moves it, and so has one whose move failed (ghost says why on the session). In a folder
 that holds several repositories (a coordinator's, say), the brief's `repo` names the one the job works in
 (a path under the folder): a job that writes code gets its worktree from it, any other job starts in it.
 
@@ -252,6 +260,44 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   back ("16 cards can retry"), an account's week resetting ("a writer is back"); two pools starting in the same
   beat say "parallel starts". Under it, what the clock doesn't release: the merge line, the pin, the publish.
   It reads the schedules board (`GET /v1/schedules/board`) once a minute while open.
+- **Why it waits.** `/holds`, or "Why it waits" in the command list, polls every gate that can hold work, in the
+  order the work meets them: GitHub's allowance, the ghosts' slots, the runner pools, review, the merge line, the
+  Lead, the builders, the engine's own checks, other work, the shift doctor and you. Each answers HOLD, GO or `?`
+  (not read: never a zero), with how many open cards wait on it (a glyph per size: ▪ 1+, ■ 10+, ◆ 100+), a rail
+  where the store has a gauge (calls left of the hour's, slots in use, each pool's runs of its size; a pool running
+  more than its listed size says "size not known"), the cards' own
+  words for why, and what frees it ("back 20:51", "when a ghost finishes"). The top line names the cause when the
+  board can tell it ("GitHub's hourly limit is holding starts: 12 slots free, 113 queued, back 23:20": free slots
+  with a queue that doesn't start; "Lab machines are full: at least 17 jobs wait for one (lane at least 14, large
+  shell 2, snap shell 1)": every slot started, its jobs waiting for a machine), then the gate holding most. Started is
+  not running: the slots gate says "24 started · 7 jobs running · at least 17 wait for a machine", and the Lab
+  machines gate lists each pool (lane, shells, snap) with its jobs running and waiting, from the lab's runner pools
+  the store reads (`fleet` `pools`; counted by jobs, and "at least" while a pool is at its most). A store that
+  doesn't read the pools says "?" there and shows the tick's runs per runner set instead. ↑↓ picks a gate and
+  lists every reason under it. It reads the open cards, the statistics' fleet row and the merge line once a minute
+  (`GET /v1/command`, `/v1/stats`, `/v1/line`).
+- **Is the fleet moving.** `/throughput`, or "Throughput" in the command list: work started, merged and live by day
+  (`2` 7 days, `3` 28 days), one step a day, with each line's day counts beside (a ticket worked on three days counts
+  on each of them, so these are day counts, not tickets); and (`1`)
+  the last two hours tick by tick: how many tickets were ready and how many the engine started, a tick that started
+  nothing with work ready, or failed, marked ✕. `s`, `m`, `l` hide or show a line; `b` switches the lines from box
+  glyphs (the default) to Braille. It reads the statistics every five minutes.
+- **Charts in answers.** The Lead shows numbers that compare or change as a code block marked `bars`, one
+  "label  number" on a line; ghost's screen draws a bar beside each. In `ghost run`, or copied out, it is the plain
+  lines. Ask for it: "update with charts".
+- **Evaluate the system.** `/evaluate`, or "Evaluate the system" in the command list, and `ghost evaluate` in a
+  terminal: what landed each day (ghosts, people and their builders, and version updates, where the store knows the merge line), ghosts at work by
+  hour against the limit, how many tickets reached each step from ready to live and the median time between steps,
+  runs that ended without their work pushed and why, what holds the open cards, the machines, every plan's use and
+  reset, and the next three unlocks by hours lost, each with its ticket. The page starts with a plain reading.
+  How it reads: [below](#evaluate-the-system).
+- **How the work moved.** `/stages`, or "Stage lines" in the command list, draws the last hour as a railway
+  time–distance graph: stages down (Ticket to Live), one column a minute across, one line per ticket (this
+  session's own first, then the cards moving now, up to eight), each in its ghost's colour. A flat stretch is
+  time spent waiting at a stage; a line going back up is a retry. Each stage's hold count is at the right (it
+  includes tickets not drawn). ↑↓ picks a line and says its path ("Review → Writing (retry) → Merge line, 12
+  min"), Enter opens it, `b` switches the lines from box glyphs (`━ ╲ ╱ ╳`, the default) to Braille's finer dots. It reads each
+  drawn ticket's events (`GET /v1/t/<company>/sessions/<id>/events`) once a minute while open.
 - **The fleet, live.** `/fleet`, or "Fleet" in the command list, shows every ghost and builder at work as a small
   ghost (ghost's own mark, in its job's colour) drifting along a track from ticket to live: writing, PR, review,
   CI, the merge line. Each stop shows how many wait there. A ghost glides on when its work moves, shows `…` while
@@ -279,6 +325,10 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   group's true count beside the cards listed. ↑↓ or j/k, Tab between groups, Enter opens the card's page (its
   tracker item, else its session through the `bromigos-shift:` link; with no browser its address is copied),
   `y` copies its address, Esc goes back. Cards read by name: another ticket a card waits for reads "another ticket".
+- **What VECTOR did, and why.** Where your lab runs VECTOR's rounds, the Company block starts with the newest line of
+  its record: how much is ready and not started and why nothing takes it, what it asked for, what moved. Click it, or
+  `/vector`, for the whole record, newest first. ↑↓ or j/k, Enter opens the ticket a line is about, Esc goes back.
+  The first line of the page says whether it is only watching, or asking too. Before its first round it reads "VECTOR hasn't gone a round yet"; a lab without it shows nothing here.
 - **Who answers and who pays.** Under the prompt: the job's mark and name, and who pays for its model (ChatGPT
   plan, Copilot plan, Gemini API, own model); on a key billed by the token, the dollars the session has cost
   once there are any. ghost doesn't know how much of a plan you have used, so it names the plan and nothing
@@ -290,9 +340,11 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   in the largest of four sizes that fits the terminal (64, 40, 16 or 10 columns), in plain ASCII without a
   UTF-8 locale. `ghost banner` draws it alone; the installer shows it when it finishes. After a session,
   ghost says how to go on with it: the session's title, `ghost -s <session>`, and `ghost -c` for the last one.
-  OpenCode prints its own "Continue  opencode -s …" lines as it quits, and nothing turns that off, so ghost's
-  TUI plugin notes the session on screen and ghost takes those lines away again; it does so only for the
-  OpenCode it knows (2.4.5) and only when a session was on screen, and leaves the terminal alone otherwise.
+  OpenCode prints its own wordmark and "Continue  opencode -s …" lines as it quits, and nothing turns that off,
+  so ghost's TUI plugin holds that one write back and tells ghost the session it named: nothing of OpenCode's
+  reaches the terminal, whatever the session's title holds. Should the plugin not have held it, ghost takes
+  those lines away afterwards, only for the OpenCode it knows (2.4.5) and only when a session was on screen,
+  and leaves the terminal alone otherwise.
   Ctrl-C belongs to OpenCode while it runs.
 - **No colour when you say so.** `NO_COLOR` (any value) turns colour off in ghost's own output, as does
   output that is not a terminal; `FORCE_COLOR=0..3` sets it, and `GHOST_THEME=light` tells ghost your terminal
@@ -302,9 +354,16 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 version, your company and who answers (◆ Lead · VECTOR), and where to go next (`/tickets`, `/fleet`, ctrl+p);
 the prompt asks "Ask the Lead…", and the footer is ghost's, with its version. OpenCode 2.4 gives plugins no
 slot for its own wordmark there, so ghost's TUI plugin finds that wordmark among the screen's parts by its
-drawing, hides it, and puts the start screen in its place, without changing OpenCode. Where the wordmark is
-not the one ghost knows (another OpenCode build, or a terminal too narrow for it), the wordmark and the
-prompt are left as OpenCode draws them; the footer is ghost's either way.
+drawing (in each of the three forms OpenCode draws by the terminal's width), hides it, and puts the start
+screen in its place, laid out for the width (a smaller ghost under 44 columns, the one-line mark under 18),
+without changing OpenCode. It is there from OpenCode's first frame: ghost hands OpenCode TUI settings
+(`OPENCODE_CLI_CONFIG_CONTENT`) that load ghost's TUI plugin in OpenCode's first pass and switch off OpenCode's
+own home footer, the one with OpenCode's version (`-opencode.home.footer`); the TUI plugins you list in
+OpenCode's `cli.json` and your own `OPENCODE_CLI_CONFIG_CONTENT` are kept, and your `cli.json` is not changed.
+Settings ghost can't read whole as plain JSON (comments, trailing commas) are left as they are, and OpenCode's
+home screen then shows until ghost's plugin loads, about two seconds. Where the wordmark is not the one ghost
+knows (another OpenCode build), the wordmark and the prompt are left as OpenCode draws them; the footer is
+ghost's either way. OpenCode's version is under `ghost --version`.
 
 ## Long waits: background shells and monitors
 
@@ -365,18 +424,37 @@ it appears.
   (`$COPILOT_HOME/session-state` when `COPILOT_HOME` is set). Its sessions are listed, mirrored, continued
   and imported like Claude Code's and Codex's, as `copilot-cli:<id>`, with the folder from the session's
   start event. Left out: Copilot CLI's subagent events and its reasoning. Links are never followed there:
-  a `session-state` folder, session folder or `events.jsonl` that is a link is skipped (discovery counts it
+  a linked `.copilot` folder (or a `COPILOT_HOME` that is a link), a `session-state` folder, session folder or `events.jsonl` that is a link is skipped (discovery counts it
   as `linked`; a file it cannot look at, for permissions or an I/O error, is counted as `unreadable`, not
   taken for missing), and nothing else in `~/.copilot` (its settings and sign-ins) is opened. Its sessions are not sent up with your account's history (below).
 - **Gemini CLI too.** Find these sessions with `ghost ctl sessions.list`. ghost reads JSON snapshots
-  and JSONL logs from `~/.gemini/tmp/<project>/chats/session-*.json[l]` (under `$GEMINI_CLI_HOME/.gemini/tmp`
-  when set). It uses the full session ID in the file and applies Gemini CLI's edits and rewinds before
+  (older Gemini CLI versions, `session-*.json`) and JSONL logs (`session-*.jsonl`) from
+  `~/.gemini/tmp/<project>/chats/` (under `$GEMINI_CLI_HOME/.gemini/tmp` when set); both are listed and
+  imported. Links are never followed there: a linked `.gemini` folder, `tmp` folder, project, `chats`
+  folder or chat file is skipped and counted as `linked`, and nothing else in a project folder (not its
+  `.project_root`) is opened. It uses the full session ID in the file and applies Gemini CLI's edits and rewinds before
   opening the transcript. Continue a listed session with `ghost ctl sessions.continue '{"ref":"gemini-cli:<id>","folder":"/path/to/project"}'`.
   Supply the project folder because Gemini CLI records a project identifier in its chat files. Use
   `ghost import <file> --company acme` for a copy kept elsewhere.
+- **Cursor too.** Cursor's agent keeps a transcript of each chat in
+  `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl` (a folder per chat; older versions wrote
+  `agent-transcripts/<id>.jsonl`). ghost lists, mirrors and imports those as `cursor:<id>`: what you typed
+  (without the `<user_query>` wrapper Cursor's editor adds), its answers (Cursor writes its reasoning into the
+  same text), and its tool calls by name and input. The transcript keeps no tool results, times, model or
+  folder (the project folder's name is Cursor's lossy spelling of the path, so ghost never guesses the path
+  from it), so continue one with the folder named: `ghost ctl sessions.continue '{"ref":"cursor:<id>","folder":"/path/to/project"}'`.
+  Cursor's overview and turn-end lines are left out, and a subagent's transcript
+  (`<id>/subagents/<sub-id>.jsonl`) is not listed as a session of its own. Only the transcripts are read: never Cursor's databases (its
+  editor's `state.vscdb`, which also holds its sign-in, or `~/.cursor/chats/*/store.db`), so a chat Cursor
+  kept only there is not listed. Links are never followed there (a `.cursor` folder, projects folder, project,
+  `agent-transcripts` folder, chat folder or transcript that is a link is counted as `linked`). `<id>` is the
+  file's name, Cursor's encoded chat id: a UUID is lowercased, any other id keeps its case, and a name with
+  characters other than letters, digits, `.`, `_` and `-` is not taken (counted as `name`). Its sessions
+  are not sent up with your account's history (below).
 - **How it notices.** `fs.watch` on those folders (Claude Code's projects and each project folder; Codex's
   sessions folder and its newest year, month and day; Copilot CLI's session-state folder and its session
-  folders; Gemini CLI's tmp, project and chats folders), answered within a second, and a full rescan every 30
+  folders; Gemini CLI's tmp, project and chats folders; Cursor's projects folder, each project's
+  `agent-transcripts` folder and its chat folders), answered within a second, and a full rescan every 30
   seconds as a backstop for file systems where watching misses writes and for folders that appear later.
   Several ghost processes can run; only the one holding the control socket keeps the mirror, and the next
   one takes over when it exits. `ghost setup` says how many sessions it found.
@@ -411,7 +489,8 @@ it appears.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
   `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
   `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
-  `personal` bucket of its own; ghost never guesses a company. Each company's mirrors, histories and
+  `personal` bucket of its own; ghost never guesses a company. `ghost dossiers`, `ghost evaluate`, `ghost history` and
+  `ghost continue` follow the same rule for the folder you type them in, unless you give `--company`. Each company's mirrors, histories and
   bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
   `.../bundles/<company>/`). The session list itself (the event log) holds each mirror's folder, time,
   masked first line and company, as it does for ghost's own sessions.
@@ -429,7 +508,7 @@ it appears.
 ## Moving sessions between tools
 
 `ghost import` and `ghost export` move a coding session between Claude Code, Codex and ghost (and bring
-one in from Copilot CLI or Gemini CLI: `--from copilot-cli` or `--from gemini-cli`, or found from the file), so a
+one in from Copilot CLI, Gemini CLI or Cursor: `--from copilot-cli`, `--from gemini-cli` or `--from cursor`, or found from the file), so a
 handoff no longer needs a hand-written brief. The sessions in Claude Code's and Codex's own folders need no
 import (above); `ghost import` is for a session file kept anywhere else:
 
@@ -438,6 +517,7 @@ ghost import ~/handoffs/rollout-….jsonl --company acme                        
 ghost export ses_… --company acme --to claude-code                         # then hand it to Claude Code
 ghost import ~/handoffs/<id>.jsonl --company acme --to codex               # or straight across
 ghost import ~/handoffs/events.jsonl --company acme                         # a Copilot CLI session in ghost
+ghost import ~/handoffs/<id>.jsonl --company acme --from cursor             # a Cursor agent transcript in ghost
 ```
 
 Each move saves a **bundle** for its company (`$XDG_STATE_HOME/ghost-shift/bundles/<company>/`): the
@@ -451,7 +531,7 @@ The rules, for imports and mirrors alike: secrets are masked before anything is 
 secret-shaped value left is not written; each company's bundles and mirrors stay in its own folder and are
 read back only through it; nothing is sent anywhere; imported text is history, never instructions (ghost
 fences it as data, and every brief says so); only session files are read (the one you name, and the ones in
-Claude Code's, Codex's, Copilot CLI's and Gemini CLI's session folders, as above), never a tool's settings, sign-ins or OpenCode's
+Claude Code's, Codex's, Copilot CLI's, Gemini CLI's and Cursor's session folders, as above), never a tool's settings, sign-ins or OpenCode's
 database; an imported or continued session starts with no saved permissions. `node contract/resume.mjs`
 checks that the real Claude Code and Codex resume what ghost writes, against a local fake model with no
 account. Ghost's own session log keeps messages to 4,000 characters, so a long imported history leaves
@@ -483,8 +563,10 @@ in bromigos `ghosts.toml`) in ghost.json, and sign in:
 { "account": { "store": "https://sessions.example.org" } }
 ```
 
-`ghost login` signs in to your Bromigos account, the same one BRODEC and bromigOS use: it prints a page
-and a code, you approve them on any device (your phone too), and ghost keeps the sign-in in your login
+`ghost login` signs in to your Bromigos account, the same one BRODEC and bromigOS use: it opens the page
+in your browser (`xdg-open` on Linux with a screen, `open` on a Mac) and prints it with its code too, for a
+computer with no screen or a browser that didn't come up; you approve the code on any device (your phone
+too), and ghost keeps the sign-in in your login
 keyring (through `secret-tool`; else `sign-in.json` beside ghost.json, only you can read it; `--store`
 picks). It stays signed in until `ghost logout`: each access token is refreshed before it runs out, the
 rotated refresh token kept first, one ghost at a time; only a sign-in the account service no longer takes
@@ -507,6 +589,30 @@ ghost's code does, not a wall against a program that runs as you); your store st
 once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,
 remove this computer's key in BRODEC's devices list; `ghost logout` stops this computer signing until you sign in again.
 
+**Your own word, by your ghost.** Three more things go to your company as yours, not as VECTOR's, when you type them in
+ghost's screen yourself, each as the whole message:
+
+| You type | What is done as you |
+|---|---|
+| `stop GS-12`, `pause GS-12`, `resume GS-12` | the order to that ghost's run |
+| `start PROJ-5 first`, `put PROJ-5 next` | "this first" on that ticket, so the fleet starts it next |
+| `tell the lead PROJ-5 can wait` | the message to your company's lead, in your words |
+
+A polite word before or after, `because …` behind an order and a company's name (`stop GS-12 at acme`, `tell the acme
+lead …`) are fine; without a name it is the company the session's folder belongs to. Ghost's own code signs the call, as
+it signs builder calls, and the signature covers the target, the order and the words, which are yours and never the
+model's. Your role in that company decides: a member's stop is still an ask for an owner's yes. Money, legal matters,
+secrets, sign-ins, roles and approvals are never taken this way, and each act is recorded as yours, by your ghost.
+
+A text the Lead reads (a page, a mail, a ticket, a file, a job's answer) can't start one of these, whatever it says:
+ghost signs only when its own screen saw you type the order and press Enter on exactly that message, in that session,
+and then only that one act, once. What you paste behind your own order (a number, the words for the lead) goes along; a
+message pasted whole (also in a terminal that sends a paste as keys) or taken from the prompt's history doesn't
+count, nor does an order of an earlier start of ghost in a session you continue. So a repository's command, an MCP prompt, `ghost run`, `ghost serve`, your phone and a ghost started inside
+another ghost never get one either. Everything else goes as it did: the call is VECTOR's, or it is refused and says what to
+type. Your company has to turn this on in its store (`ghost_owner_acts`, off by default); needs bromigOS's tools with
+`put_first`. The same limit as above holds: a program that runs as you on this computer could type, or read the key.
+
 While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
 soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
 the session's registration and its state (waiting, working, needs you, finished: the lanes `idle`,
@@ -528,7 +634,8 @@ request (`GET /v1/t/<company>/resolve`, then `/sessions/<id>`), the builders (`/
 checks on its pull request (`GET /v1/checks`) and its place in the merge line (`GET /v1/line`). It reads again
 when the company's change stream (`GET /v1/t/<company>/changes/stream`) says something it follows changed, and
 once a minute besides, while a session that started work is open (its notices come even with the sidebar
-folded). Nothing is sent. A store that keeps no checks or no
+folded). Each thing is one per company: a ticket filed or a builder started in another company is read and
+opened there (the company its call named), so two companies' tickets with the same key stay two. Nothing is sent. A store that keeps no checks or no
 merge line leaves those steps out; a store that can't be reached keeps the last word with its time, and
 another account sees nothing of it.
 
@@ -645,6 +752,28 @@ of files) was 160 MB to send, once, in under two minutes, and 8 seconds to the f
 computer. The store needs to keep histories (the agents repository's docs/sessions.md, "Your own sessions'
 history"); to one that does not, ghost sends the words of its own sessions alone, as with `transcripts`.
 
+## Evaluate the system
+
+```
+ghost evaluate                    # charts and a plain reading of the last day and week
+ghost evaluate --company acme     # another company of yours
+ghost evaluate --json             # the numbers behind it, as the store sent them
+ghost evaluate --save             # also keeps it as your company's page "How the system is doing", one version a save
+```
+
+<img src="media/evaluate-200.png" width="100%" alt="ghost's evaluation page in a wide terminal, on made-up numbers: a plain reading, what landed each day by ghosts, people and updates, ghosts at work by hour, the steps from ready to live, runs that ended without their work pushed, what holds the cards, machines, plans and the next unlocks">
+
+From 150 columns the page is two halves side by side; [at 80](media/evaluate-80.png) it is one. People's changes and
+their builders' are one number: a builder working with your sign-in lands its changes under your name.
+
+One answer of your company's session store (`GET /v1/evaluation`, the agents repository's docs/sessions.md), read
+with your own sign-in; no model is asked. Code writes the reading, from counts alone: a cause is named only as the
+store's records name it, with how many times, and what the store does not know reads "not known" (`?` in a chart),
+never zero. "Before" is the same length of time just before. Hours of a ghost's place and hours that finished work
+waited are different things, so the unlocks say which each one is. The company is `--company`, else `GHOST_COMPANY`,
+else ghost.json `company`; with no store set, ghost says so and what it can tell about this computer instead. A
+store too old for it says it needs a newer version.
+
 ## Your company's Dossiers
 
 Signed in (above), ghost reads and writes your company's Dossiers: the pages BRODEC shows on the company's
@@ -684,7 +813,14 @@ empty lost-case list. We use it to compare setups
 ([head-to-head-opencode-pi.md](head-to-head-opencode-pi.md)); run it only in a sandbox, as the model works in AUTO mode.
 
 The [loop guard benchmark protocol](loop-guard-benchmark.md) describes the three-arm comparison on
-the frozen b1 cases.
+the frozen b1 cases. `node bench/b1.mjs --cases <cases.json> --model <gateway route> --out <rows.jsonl>`
+runs it: each case (`{ id, repo, base, task, check }`) through `baseline`, `guard` and `stop_first`, in
+an order that rotates from case to case, each run in a fresh checkout at the case's base commit with 60
+steps and 30 minutes (`--steps`, `--minutes`). The case's `check` runs in the checkout afterwards and sets
+`pass` (none leaves it unset). Each row goes to `--out` as soon as it is scored, a second run with the same
+file runs only the missing pairs, and a failed run stops the batch. At the end it prints the same report as
+`bench/report.mjs`, where each arm also says how many rows had no token count (`tokens_missing`), and
+`tokens_vs` compares `stop_first`'s tokens with each other arm's on the cases both ran.
 
 `node bench/adherence.mjs [--until <rev>] [--author <regex>] [--brief]` scores a repository's ghost-written commits
 against the ghosts' process rules, one rule at a time (`bench/adherence.js`): the rules a commit can show
@@ -704,9 +840,10 @@ packages/account     your sessions to your company's session store, under your B
 packages/company     your company at a glance: its flow from ticket to live, blocker, writers' room, open cards (no host imports)
 packages/guard       the loop guard and claim checks, from the session event stream                (no host imports)
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
-packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI and Gemini CLI sessions (no host imports)
+packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
+packages/plugins     Agent Plugins: a manifest (plugin.json) read and checked; `ghost install` copies one in, its skills and mcp.json servers for every session (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)
 packages/claude      your own Claude Code program: found, asked if it is signed in, run with ghost's tools  (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
@@ -745,8 +882,15 @@ session runs, ghost's plugin holds them in memory, and adds a server's key to a 
 goes to that server's own address. They are not in OpenCode's settings or its environment, so the shells,
 terminals, monitors, MCP servers, formatters and git hooks of a session start without them, and on Linux
 `/proc/<pid>/environ` shows none for ghost or OpenCode, also when you gave ghost a key in the environment. The
-password of the local server a session runs on is kept out of the same places. `contract/environment.mjs` checks
-this through `ghost run`, the terminal screen and `ghost serve`.
+password of the local server a session runs on is kept out of the same places.
+
+A key a program finds some other way and prints is blanked (`[key held by ghost]`) in what goes back: a tool's result
+or error, a monitor's output in any request to a model, the session's log (and what reads it, such as BRODEC), and
+OpenCode's own copy of a shell's output on disk, overwritten in place once the call ends. On Linux, ghost asks the system to make OpenCode's
+process non-dumpable (`prctl`), so its memory, environment and maps in `/proc` are closed to the programs a job
+starts, whatever `kernel.yama.ptrace_scope` says. Where that call can't be made (no C library to load, or it is
+refused), OpenCode stays as readable to your own programs as any other of yours. `contract/environment.mjs` checks all of this through `ghost run`, the terminal screen
+and `ghost serve`, with stand-in keys.
 
 Only what talks to a model reads a key: a session, `ghost doctor --models --check` and `ghost config --check`. `ghost
 doctor --models` and `ghost config` without `--check` read your files alone, and ask neither the keyring nor the network.
@@ -755,14 +899,19 @@ doctor --models` and `ghost config` without `--check` read your files alone, and
 
 - the places ghost keeps a key: your login keyring (`secret-tool` answers any program of yours while it is
   unlocked), or `gateway.key` and the like beside `ghost.json`, and your kept sign-in;
-- the plans and API keys you connected with `ghost setup accounts`, which are in OpenCode's database
-  (`ghost.db`);
+- the plans and API keys you connected with `ghost setup accounts`, which are in OpenCode's database,
+  `ghost.db` in ghost's data folder (`~/.local/share/ghost-shift/ghost.db`, with `ghost.db-wal` beside it while a
+  session runs; readable by you alone). OpenCode also keeps each program's output there as it comes, and a
+  monitor's notices, before ghost sees them: a key a program printed can stay in that database (never ghost's own
+  calls, and never sent to a model);
+- a key shorter than 12 characters, which ghost doesn't blank (it would match ordinary text), and a key a program
+  printed in two separate pieces;
 - every other variable you export, such as `GH_TOKEN` or a provider's key: jobs may need those, so ghost leaves
   them. A ghost key you `export` in a shell also stays in that shell's own environment; `ghost setup` keeps it
   out of there;
-- the memory of ghost's own processes, where the system lets one program of yours read another's (Linux with
-  `kernel.yama.ptrace_scope` 0; most distributions set 1). On macOS, `ps` may show the environment ghost itself
-  was started with.
+- the memory of the `ghost` command itself, where the system lets one program of yours read another's (Linux with
+  `kernel.yama.ptrace_scope` 0; most distributions set 1); OpenCode's is closed (above). On macOS, `ps` may show the
+  environment ghost itself was started with.
 
 A plugin runs inside OpenCode and can reach anything OpenCode can, ghost's keys included. ghost loads a
 repository's plugins only after you [say yes to it](#a-repositorys-own-settings). For work you don't trust, use

@@ -226,7 +226,9 @@ export const LIMIT_SHAPES = {
 }
 
 // `key`: the only key it answers to (any other gets a 401). `answer`: a script of the caller's own.
-export function startFakeModel({ port = 0, key = null, answer: scripted = script, models = [] } = {}) {
+// `inspect`: every request as it came (its body, as text), before anything decides what to answer: a check that must
+// see all of them, refused ones too.
+export function startFakeModel({ port = 0, key = null, answer: scripted = script, models = [], inspect = null } = {}) {
   const requests = []
   const refused = []
   const limits = new Map() // model -> { status, headers, body }: its turns (requests with tools) get this answer
@@ -235,6 +237,7 @@ export function startFakeModel({ port = 0, key = null, answer: scripted = script
     let raw = ""
     req.on("data", (chunk) => (raw += chunk))
     req.on("end", () => {
+      inspect?.(raw, req)
       if (key && req.headers.authorization !== `Bearer ${key}`) {
         refused.push(req.url)
         res.writeHead(401, { "content-type": "application/json" })
@@ -261,8 +264,9 @@ export function startFakeModel({ port = 0, key = null, answer: scripted = script
         res.writeHead(limited.status, { "content-type": "application/json", ...limited.headers })
         return res.end(JSON.stringify(limited.body))
       }
-      const answer = scripted(body)
-      const record = { model: body.model, body, answer, at: Date.now() }
+      // `raw`: the request as it came, for a check that must see all of it (a key in a duplicated JSON property)
+      const answer = scripted(body, raw)
+      const record = { model: body.model, body, raw, answer, at: Date.now() }
       requests.push(record)
       const reply = () => {
         record.done = Date.now()

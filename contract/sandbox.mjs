@@ -339,7 +339,7 @@ if (REFUSES) {
     const other = await refreshWithOpenCode({ binary: host.binary, db, integration: "openai", credential: "cred_other", env, also: also(false) })
     check(!other && !fs.existsSync(at("asked")) && stored().access === "old-access", "a refresh for a sign-in that is no longer the active one refreshes nothing")
     check(fs.readdirSync(at("data/ghost-shift")).every((name) => !name.startsWith(".refresh-")), "the refresh's folder is gone afterwards")
-    if (!KEEP) fs.rmSync(dir, { recursive: true, force: true })
+    if (!KEEP) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 
   // ---- the outside is killed half way

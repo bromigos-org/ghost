@@ -49,14 +49,46 @@ function parse(args, valued = []) {
   return { positional, flags }
 }
 
-// env: { cwd, user, homes: { home, configHome, codexHome, claudeHome }, log, error }
+// Where the company's rules a session reads came from, in a line or two: the company's central rules pages, read
+// with your sign-in, and how fresh the copy is. `rules` is what reading them just now did (ghost.mjs companyRulesNow:
+// { file, company, state, why, learned }), `row` the rules file listed, if any.
+export function rulesLines(rules, row, now = Date.now()) {
+  const learned = rules?.learned
+  const several = learned && !learned.company && learned.companies?.length > 1 ? ` Your sign-in belongs to ${learned.companies.join(", ")}: name this folder's company in ghost.json "companyFolders" or "company" to have its rules here.` : ""
+  if (!row) {
+    if (!rules) return []
+    if (rules.why === "not signed in") return ["  Your company's rules: not signed in, so none are read (ghost login)."]
+    if (several) return [`  Your company's rules: none for this folder.${several}`]
+    if (rules.state === "none") return [`  Your company's rules: ${rules.company} keeps no rules pages.`]
+    if (learned && !learned.company) return [`  Your company's rules: none for this folder (${learned.why ?? "your sign-in belongs to no company"}).`]
+    return []
+  }
+  let mtime = 0
+  try {
+    mtime = fs.statSync(row.path).mtimeMs
+  } catch {}
+  const company = rules?.company ?? path.basename(row.path, ".md")
+  const from = `${company}'s central rules pages (company-rules), read with your sign-in`
+  const why = rules?.why ? ` (${rules.why})` : ""
+  const by = learned?.company ? `; this folder names no company, so it follows your sign-in's, ${learned.company}` : ""
+  if (rules?.state === "none") return [`      ${company} keeps no rules pages (company-rules) yet${by}`]
+  if (mtime <= 0) return [`      not read yet${why}: ghost reads them from ${from}${by}`]
+  const minutes = Math.max(0, Math.round((now - mtime) / 60_000))
+  const age = minutes < 1 ? "just now" : minutes < 120 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`
+  if (rules?.state === "stale") return [`      from ${from}, ${age}; could not read them again now${why}${by}`]
+  return [`      from ${from}, ${age}${by}`]
+}
+
+// env: { cwd, user, homes: { home, configHome, codexHome, claudeHome }, rules?, log, error }
 export function contextCommand(args, env) {
   const { positional, flags } = parse(args)
   const folder = path.resolve(env.cwd, positional[0] ?? ".")
   const context = contextFor({ folder, user: env.user, env: env.homes })
   const skills = listSkills(context)
+  const rulesRow = context.instructions.find((row) => row.from === "company") ?? null
   if (flags.json) {
-    env.log(JSON.stringify({ folder, root: context.root, instructions: context.instructions, skills, added: context.add }, null, 2))
+    const rules = env.rules ? { company: env.rules.company ?? null, file: rulesRow?.path ?? null, state: env.rules.state, ...(env.rules.why ? { why: env.rules.why } : {}), ...(env.rules.learned ? { signedIn: { company: env.rules.learned.company, companies: env.rules.learned.companies } } : {}) } : null
+    env.log(JSON.stringify({ folder, root: context.root, instructions: context.instructions, skills, added: context.add, ...(rules ? { rules } : {}) }, null, 2))
     return 0
   }
   const shown = shower(env.homes.home)
@@ -65,8 +97,10 @@ export function contextCommand(args, env) {
   for (const row of context.instructions) {
     env.log(`  ${shown(row.path)}  (${TOOLS[row.from] ?? row.from}${row.memory ? " memory" : ""}${row.by === "ghost" ? ", added by ghost" : ""})`)
     if (row.memory) env.log("      the project's memory index; the topic files it links sit beside it and are read when they apply")
+    if (row === rulesRow) for (const line of rulesLines(env.rules, row)) env.log(line)
     if (row.twice) env.log("      this folder has an AGENTS.md too, so both are read; make one a link to the other to read it once")
   }
+  if (!rulesRow) for (const line of rulesLines(env.rules, null)) env.log(line)
   env.log("")
   printSkills(skills, env, shown)
   return 0

@@ -1,0 +1,98 @@
+name: Contract
+
+# The contract rig on the pinned OpenCode and on the nightly `dev`: our plugins in a real OpenCode against a scripted
+# fake model, Anthropic's Claude Code program against a stand-in model service, and ghost --sandbox inside a
+# bubblewrap box. Upstream `latest` runs in ci.yml, beside the pin bump it feeds.
+#
+# Apart from ci.yml because ci.yml also runs on the lab forge (.forgejo/workflows/lab-checks.yml), whose runners are
+# containers: no user namespaces for the sandbox, and Forgejo's parser takes no expression in a step's
+# continue-on-error. The jobs and their names are as they were in ci.yml.
+#
+# GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: Contract on OpenCode ${{ matrix.channel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [pin, dev]
+    # The nightly build may break: that is the early warning, not a red pull request. On dev each check may fail
+    # without failing the job, and the last step says which did; the pinned OpenCode's checks block as ever.
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Run the contract in a real opencode serve
+        id: serve
+        continue-on-error: ${{ matrix.channel == 'dev' }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: node contract/run.mjs "$CHANNEL"
+      - name: Keys, models and a repository's settings, through the ghost command
+        id: keys
+        continue-on-error: ${{ matrix.channel == 'dev' }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: node contract/environment.mjs "$CHANNEL" && node contract/connected.mjs "$CHANNEL" && node contract/trust.mjs "$CHANNEL"
+      - name: OpenCode's exit lines, as recorded, and held back by ghost
+        id: epilogue
+        continue-on-error: ${{ matrix.channel == 'dev' }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        # A version with no recording of its own (the nightly) is held to the pin's: a changed epilogue fails.
+        run: node contract/epilogue.mjs "$CHANNEL"
+      - name: Your own Claude Code program gets ghost's text as text
+        if: ${{ matrix.channel == 'pin' }}
+        # Anthropic's published program, against a stand-in model service on the runner with a made-up key.
+        run: |
+          npm install -g --ignore-scripts=false @anthropic-ai/claude-code >/dev/null
+          claude --version
+          node contract/claude-text.mjs --require
+      - name: ghost --sandbox, inside and outside
+        id: sandbox
+        continue-on-error: ${{ matrix.channel == 'dev' }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        # Ubuntu lets only programs with an AppArmor profile make user namespaces: the profile docs/sandbox.md gives.
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          head -2 /etc/os-release; bwrap --version; ls /etc/apparmor.d | grep -i bwrap || true
+          box() { bwrap --unshare-user --unshare-net --ro-bind /usr /usr --symlink usr/lib64 /lib64 --symlink usr/lib /lib -- /usr/bin/true; }
+          # As docs/sandbox.md says: the profile only where a box can't be made without it (Ubuntu 24.04, not 26.04).
+          if ! box && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap-ghost /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap-ghost
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-ghost
+            # Said, not hidden: on this runner the profile alone may not be enough.
+            box || { echo "::warning::the AppArmor profile was not enough on this runner; the check runs with kernel.apparmor_restrict_unprivileged_userns=0"; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; }
+          fi
+          box
+          node contract/sandbox.mjs "$CHANNEL"
+      - name: Say what OpenCode's nightly broke
+        if: ${{ matrix.channel == 'dev' && (steps.serve.outcome == 'failure' || steps.keys.outcome == 'failure' || steps.epilogue.outcome == 'failure' || steps.sandbox.outcome == 'failure') }}
+        env:
+          SERVE: ${{ steps.serve.outcome }}
+          KEYS: ${{ steps.keys.outcome }}
+          EPILOGUE: ${{ steps.epilogue.outcome }}
+          SANDBOX: ${{ steps.sandbox.outcome }}
+        run: echo "::warning title=OpenCode nightly::a contract check fails on OpenCode's nightly build (serve $SERVE, keys $KEYS, epilogue $EPILOGUE, sandbox $SANDBOX); the pinned OpenCode is what ghost ships, and this is the early warning before a release of OpenCode"

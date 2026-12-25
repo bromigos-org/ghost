@@ -1,0 +1,21 @@
+# The lab forge's checks: this repository's own CI (.github/workflows/ci.yml), as it is, on a branch pushed to a
+# self-hosted Forgejo before it reaches GitHub, on that forge's own runners.
+#
+# Forgejo reads this directory and, once it exists, never .github/workflows; GitHub never reads this one. So the
+# forge runs only what this file calls, and GitHub runs only its own.
+#
+# On a push of an agent's branch (agent/**), of a commit going to review (candidate/**) and on a pull request on
+# the forge. Not on work in progress (wip/**).
+name: Lab checks
+
+on:
+  push:
+    branches: ["agent/**", "candidate/**"]
+  pull_request:
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    # A label of the forge's own runners. GitHub's runner names are not answered there.
+    with:
+      runner: lab-ubuntu-amd64

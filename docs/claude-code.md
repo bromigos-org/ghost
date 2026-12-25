@@ -13,7 +13,7 @@ plan.
 
    ```sh
    ghost setup --claude          # the jobs whose chains name it
-   ghost setup --claude --lead   # the Lead too: the session you talk to runs on Claude
+   ghost setup --claude --lead   # the Lead on it first: the session you talk to runs on Claude
    ```
 
 3. `ghost doctor --models --check` says `Claude Code: 2.1.350, signed in; the CC: rungs run on it`, and shows the jobs
@@ -59,7 +59,11 @@ never used. Use plans that are yours: each counts against its own account's limi
 
 ## The Lead on Claude
 
-With `--lead`, the Lead's chain is `CC:opus-5.5 > chatgpt-main > chatgpt-previous > copilot-claude-main > local`:
+Once Claude Code is connected, the Lead goes to it when your ChatGPT plan runs out, before your own model
+(`chatgpt-main > CC:opus-5.5 > local`), and back when that resets. The Lead's chain holds one
+model of a plan: a second runs out with the first. While Claude isn't connected or signed in, ghost says once what to run.
+
+With `--lead`, the Lead's chain is `CC:opus-5.5 > chatgpt-main > copilot-claude-main > local`:
 your Claude plan first, then ChatGPT, Copilot and your own model as each runs out, and back when it resets.
 Delegating, the task list, monitors, tickets and your MCP servers all work there. `--no-lead` gives the Lead its
 usual chain back, and a `fallover.chains.lead` you wrote yourself is always the one used. A Lead on Claude

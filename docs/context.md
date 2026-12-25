@@ -49,18 +49,30 @@ project you worked on in Claude Code starts in ghost with the same rules. ghost 
 
 Nothing is sent anywhere. The files are read on your computer, as the tool they came from reads them.
 
-**Your company's rules.** A company that keeps its rules on its pages (its Dossiers in BRODEC: the pages named
-`company-rules-<topic>`, or the index `company-rules` alone) has them in every ghost session in its folders. With
-your sign-in (`ghost login`) and your session store in ghost.json (`"account"`), ghost reads those pages before a
-session starts, when the copy it has is an hour old, and keeps their words in
-`$XDG_STATE_HOME/ghost-shift/rules/<company>.md` (readable by you only), which OpenCode reads like your own
-instructions. The company is the folder's (`"companyFolders"`, else `GHOST_COMPANY`, else `"company"`); a folder of
-your own has none. A ghost that serves sessions in several folders (`ghost serve`) gives them the rules of the folder
-it started in, as it does your project's memory. No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts
-anyway. Only pages a person of the company made and last changed count: while one a ghost or another agent made or
-last edited is among them, ghost keeps the copy it has rather than read part of the rules, so an agent's own text
-never becomes its rules. The rules are information: they never
-widen what a job may do.
+**Your company's rules.** A company keeps its standing rules in one central place: its pages (its Dossiers in
+BRODEC: the pages named `company-rules-<topic>`, or the index `company-rules` alone). With your sign-in
+(`ghost login`) and your session store in ghost.json (`"account"`), every ghost session has them, in any folder and
+on any computer you sign in on: ghost reads those pages before a session starts, and before `ghost context` lists
+them, when the copy it has is an hour old, and keeps their words in
+`$XDG_STATE_HOME/ghost-shift/rules/<store>/<company>.md` (readable by you only), which OpenCode reads like your own
+instructions. They come from the central pages, not from a tool's memory index on this computer: a folder that
+never ran a session, on a computer that never saw the company, has them as soon as you are signed in.
+
+Whose rules: the folder's company when ghost.json names one (`"companyFolders"`, else `GHOST_COMPANY`, else
+`"company"`; `"personal"` named there means none). A folder nothing names follows the company of your sign-in, as
+the store says (its `/v1/me`): one company, that one; several, none, and `ghost context` says to name the folder's
+company in `"companyFolders"` or `"company"`. ghost keeps what the store said beside the rules for an hour, and
+keeps it when the store does not answer. A ghost that serves sessions in several folders (`ghost serve`) gives them
+the rules of the folder it started in, as it does your project's memory.
+
+`ghost context` shows the rules file and where its words came from: the company's central rules pages, read with
+your sign-in, how long ago, and why a read just now did not happen (not signed in, no answer, a company that keeps
+no rules pages yet). `ghost context --json` has the same under `"rules"`.
+
+No sign-in, no store, or no answer within 5 seconds: the copy stays as it was, and ghost starts anyway. Only pages
+a person of the company made and last changed count: while one a ghost or another agent made or last edited is
+among them, ghost keeps the copy it has rather than read part of the rules, so an agent's own text never becomes
+its rules. The rules are information: they never widen what a job may do.
 
 ## Turn parts off, or add more
 
@@ -100,6 +112,54 @@ The checks follow the specification: `name` is 1 to 64 lowercase letters, digits
 same as its folder's name; `description` is 1 to 1024 characters; `compatibility` at most 500; `metadata` is
 a map. Other fields are a warning, since some tools refuse them. A `SKILL.md` over 500 lines is a warning too:
 move the detail into `references/`.
+
+## Install an Agent Plugin
+
+An [Agent Plugin](https://agent-plugins.org/) is a folder that carries skills and MCP servers together: a
+`plugin.json` at its top (its `name` and `version`), a `skills/` folder and an `mcp.json`. One command installs it
+for every session:
+
+```sh
+ghost install ./review-tools              # the plugin's folder, the one with plugin.json in it
+ghost install ./review-tools --force      # install it again (a newer version), replacing the one installed
+```
+
+What happens:
+
+1. **Everything is checked first.** The manifest's name and version, every skill in `skills/` (the same checks as
+   `ghost skills check`), and every server in `mcp.json`. A link inside the plugin, a server type ghost does not know,
+   a program outside the plugin's folder or a server name you use already refuses the whole plugin, and nothing is
+   written.
+2. **The plugin is copied** into ghost's own folder, `~/.local/share/ghost-shift/plugins/<name>`, so the folder you
+   installed from may move or go. Its data folder is `~/.local/share/ghost-shift/plugin-data/<name>`.
+3. **Its skills are read by every session**: ghost adds the installed `skills/` folder to the settings it writes,
+   and `ghost context` lists each skill as coming from an Agent Plugin. `"context": { "skills": false }` turns them
+   off with the rest.
+4. **Its MCP servers go into ghost.json** `mcp.servers`, each marked with the plugin's name. `ghost mcp list` shows
+   them, `ghost mcp remove <name>` takes one out. They run as you in every session, as any server you add does: read a
+   plugin's `mcp.json` before you install it.
+
+How `mcp.json` is read:
+
+| In mcp.json | In ghost.json |
+|---|---|
+| `"type": "stdio"`, `command`, `args`, `env`, `cwd` | `"type": "local"`, `command` (with the arguments), `environment`, `cwd` |
+| `"type": "http"` or `"sse"`, `url`, `headers` | `"type": "remote"`, `url`, `headers` |
+| `"command": "./bin/tool"` (a relative path) | the program in the installed plugin's folder; it must stay inside it. A bare name (`npx`) is found on PATH |
+| `${PLUGIN_ROOT}`, `${PLUGIN_DATA}` | the installed plugin's folder, its data folder |
+| `${API_TOKEN}` (any other name) | `{env:API_TOKEN}`, filled from your environment when a session starts, so the secret never lands in ghost.json |
+| a `cwd` | must stay inside the plugin's folder or its data folder; with none the server runs where the session does |
+
+`ghost install` takes a folder on this computer: it downloads nothing and runs nothing the plugin carries.
+
+### Power users
+
+- The code: [`packages/plugins/src/install.js`](../packages/plugins/src/install.js) (the install),
+  [`packages/mcp/src/plugin.js`](../packages/mcp/src/plugin.js) (mcp.json to ghost.json) and `pluginSkillFolders` in
+  [`packages/context/src/index.js`](../packages/context/src/index.js) (the skills).
+- The folders follow `XDG_DATA_HOME`; ghost.json is `$XDG_CONFIG_HOME/ghost-shift/ghost.json`.
+- To uninstall by hand: `ghost mcp remove <name>` for each of its servers, then remove
+  `~/.local/share/ghost-shift/plugins/<name>`.
 
 ## Skills from public repositories, pinned and checked
 

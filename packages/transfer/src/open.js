@@ -5,6 +5,7 @@
 
 import path from "node:path"
 import { leftoverSecrets, makeBundle } from "./bundle.js"
+import { CURSOR, cursorId } from "./cursor.js"
 import { idOfFile, refOf, TOOL_NAMES } from "./discover.js"
 import { detectTool, readSession } from "./read.js"
 import { toClaudeCode, toCodex, toGhostText } from "./write.js"
@@ -30,7 +31,9 @@ export function importedAny(imports, ref) {
 //      started?, written? }
 export async function openSession({ file, tool, company, store, to = "ghost", folder, ask, again = false, codexProvider, startSession }) {
   const from = tool ?? detectTool(file)
-  const fileId = idOfFile(file)
+  // A Cursor transcript's whole name is its id (cursor.js), which need not be a UUID.
+  const name = path.basename(file)
+  const fileId = from === CURSOR ? (name.endsWith(".jsonl") ? cursorId(name.slice(0, -6)) : null) : idOfFile(file)
   let ref = fileId && from ? refOf(from, fileId) : null
   if (!again) {
     const already = importedTo(store, company, ref, to)
@@ -38,7 +41,7 @@ export async function openSession({ file, tool, company, store, to = "ghost", fo
   }
   const history = readSession(file, from)
   if (!ref && history.source.id) {
-    ref = refOf(from, String(history.source.id).toLowerCase())
+    ref = refOf(from, from === CURSOR ? String(history.source.id) : String(history.source.id).toLowerCase())
     const already = again ? null : importedTo(store, company, ref, to)
     if (already) return { already, ref }
   }

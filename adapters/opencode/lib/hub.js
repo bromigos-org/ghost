@@ -2,6 +2,7 @@
 // the event stream, the session log and the control socket belong to the process: the hub subscribes to
 // the event stream once, through one attached instance, and serves the control socket once.
 
+import { blankKeys } from "../../../packages/keys/src/index.js"
 import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
@@ -14,6 +15,7 @@ import { createRelay } from "./relay.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
+import { createCutOff } from "./cutoff.js"
 import { permissionRules } from "./permissions.js"
 import { fromAgentId, policyOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
@@ -21,6 +23,7 @@ import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
 import { createAccountSync } from "../../../packages/account/src/index.js"
+import { createSaid, TYPED } from "../../../packages/account/src/said.js"
 import { keyFor } from "../../../packages/keys/src/index.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
@@ -42,7 +45,9 @@ function createHub(options, { applySteer, tool, forget }) {
   const provider = options.provider ?? "lab"
   const servers = serverMap(options, provider)
   const serverListeners = new Set()
-  const log = createEventLog({ sinks: [...(options.events ? [jsonlSink(options.events)] : []), ...(options.sinks ?? [])] })
+  // No key ghost holds goes into a session's log, or out to what reads it (BRODEC, the desktop): a tool's output with a
+  // key in it is blanked there too.
+  const log = createEventLog({ sinks: [...(options.events ? [jsonlSink(options.events)] : []), ...(options.sinks ?? [])], scrub: (data) => blankKeys(data) })
   let control = null
   let subscription = null
   const hub = {
@@ -51,7 +56,7 @@ function createHub(options, { applySteer, tool, forget }) {
     servers,
     tool,
     jobs: options.jobs ?? {},
-    // Called when a named server goes down or answers again, so each instance can re-pick its agents' models.
+    // Called when a named server goes down or answers again, or a remembered plan is no longer held, so each instance can re-pick its agents' models.
     onServers(listener) {
       serverListeners.add(listener)
       return () => serverListeners.delete(listener)
@@ -78,8 +83,11 @@ function createHub(options, { applySteer, tool, forget }) {
   let accountWatch = null
   let offAccount = () => {}
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
+  // What the person typed in ghost's screen that may go to their company as theirs (packages/account said.js).
+  hub.said = createSaid({ file: () => process.env[TYPED] || null })
   hub.translator = createTranslator({
     log,
+    onMessage: (message) => hub.said.heard(message),
     sessionInfo: async (sessionID) => {
       const info = await hub.ctx()?.session.get({ sessionID })
       return info?.data ?? info
@@ -157,6 +165,15 @@ function createHub(options, { applySteer, tool, forget }) {
       })
       .catch((error) => console.error(`ghost: monitors could not be started again: ${error.message}`))
 
+  // Sessions a ghost that is gone left in the middle of a turn say so (lib/cutoff.js), at the same moments.
+  const cutOff = options.events ? createCutOff({ events: options.events, own: hub.engineSocket, may: () => primary() && monitorResume !== null, onCut: () => accountWatch?.nudge() }) : null
+  const sayCutOff = () =>
+    void (primary() && cutOff ? cutOff.look() : Promise.resolve([]))
+      .then((cut) => {
+        if (cut.length) console.error(`ghost: ${cut.length} session${cut.length === 1 ? " was" : "s were"} cut off when ghost ended; send ${cut.length === 1 ? "it" : "them"} on with a message`)
+      })
+      .catch((error) => console.error(`ghost: sessions cut off could not be marked: ${error.message}`))
+
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
   const offReviews = log.subscribe((event) => hub.reviews.seen(event))
@@ -177,6 +194,7 @@ function createHub(options, { applySteer, tool, forget }) {
         servers,
         down: Array.isArray(options.serversDown) ? options.serversDown : [],
         modelError: (session) => hub.claude?.errorOf(session),
+        spentFile: options.spentFile ?? null,
         onServers: (change) => {
           for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})
         },
@@ -209,9 +227,14 @@ function createHub(options, { applySteer, tool, forget }) {
     ;(async () => {
       for await (const event of first.ctx.event.subscribe({ types, signal: controller.signal })) {
         if (SUBSCRIBED.includes(event.type)) await hub.translator.handle(event).catch(() => {})
-        if (ENDED.includes(event.type)) {
+        // An interruption fallover asked for only to move a job to another model is not its end: the job goes on, keeps
+        // its slot, and its answer is still brought back when it really ends. Only that one interruption is passed over.
+        const moving = event.type === "session.execution.interrupted" && Boolean(hub.fallover?.tookOver(event.data?.sessionID))
+        if (ENDED.includes(event.type) && !moving) {
           await hub.relay.ended(event.data?.sessionID, event.type.split(".").at(-1)).catch((error) => console.error(`ghost: a job's answer did not reach its caller: ${error.message}`))
-          hub.runWait?.ended(hub.children.finished(event.data?.sessionID))
+          // The slot is freed in every mode; `ghost run` also learns an answer is on its way.
+          const caller = hub.children.finished(event.data?.sessionID)
+          hub.runWait?.ended(caller)
         }
         if (hub.fallover) await hub.fallover.handle(event).catch((error) => console.error(`ghost: plan fallover: ${error.message}`))
       }
@@ -248,9 +271,13 @@ function createHub(options, { applySteer, tool, forget }) {
       controlStarted ??= startControl()
       await controlStarted
       if (!monitorResume && options.events) {
-        monitorResume = setInterval(resumeMonitors, 60_000)
+        monitorResume = setInterval(() => {
+          resumeMonitors()
+          sayCutOff()
+        }, 60_000)
         monitorResume.unref?.()
         resumeMonitors()
+        sayCutOff()
       }
       // Watched once the control socket is settled: only the process holding it keeps the mirror.
       if (hub.mirror && !mirrorWatch) {

@@ -7,10 +7,14 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { JOBS, resolve, validateRegistry } from "../../jobs/src/index.js"
-import { claudeArgs } from "../src/child.js"
-import { childEnv, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, LEAD_CHAIN, systemText, validateClaude, withLead } from "../src/index.js"
+import { boxEnds, claudeArgs } from "../src/child.js"
+import { childEnv, claudeBehindLead, claudeConfig, claudeModel, claudeStatus, createClaudeChild, findClaude, LEAD_CHAIN, systemText, validateClaude, withLead } from "../src/index.js"
 import { claudeProvider } from "../src/opencode.js"
 import { tempDir } from "../../../test/temp.js"
+import { requireSealed } from "../../../test/sealed.js"
+
+// It starts and signals processes: only in CI or a pid namespace of its own.
+requireSealed(import.meta.url)
 
 const FAKE = fileURLToPath(new URL("./fake-claude.mjs", import.meta.url))
 const env = (more = {}) => ({ PATH: process.env.PATH, ...more })
@@ -76,13 +80,32 @@ test("no Fable on Claude Code: not in any job's chain, not from a chain of your 
   assert.ok(!claudeArgs({ model: "claude-opus-5-5", mcpFile: "m", systemFile: "s" }).some((arg) => /fallback/.test(arg)))
 })
 
-test("the Lead runs on Claude only when you say so, and never over a chain you wrote", () => {
+test("the Lead runs on Claude first only when you say so, and never over a chain you wrote", () => {
   assert.ok(LEAD_CHAIN.every((rung) => !rung.startsWith("CC:") || claudeModel(rung.slice(3))))
   for (const config of [{}, { claude: true }, { claude: false, fallover: {} }]) assert.equal(withLead(config), config)
   assert.deepEqual(withLead({ claude: { lead: true }, fallover: { holdMs: 5, chains: { scout: ["local"] } } }).fallover, { holdMs: 5, chains: { scout: ["local"], lead: LEAD_CHAIN } })
   assert.deepEqual(withLead({ claude: { lead: true }, fallover: false }).fallover, { enabled: false, chains: { lead: LEAD_CHAIN } })
   const own = { claude: { lead: true }, fallover: { chains: { lead: ["local"] } } }
   assert.equal(withLead(own), own)
+  assert.equal(LEAD_CHAIN.filter((rung) => rung.startsWith("chatgpt-")).length, 1, "one model of a plan: a second runs out with it")
+})
+
+test("a Lead on ChatGPT with no other plan behind it is told how Claude takes over, and nobody else is", () => {
+  const chain = ["chatgpt-main", "CC:opus-5.5", "local"]
+  const say = (more) => claudeBehindLead({ chain, model: "lab/chatgpt-main", ...more })
+  assert.match(say(), /no other plan takes over.*: ghost setup --claude$/)
+  assert.match(say({ user: { models: { "chatgpt-main": "gpt-6.2-sol" } }, model: "lab/gpt-6.2-sol" }), /ghost setup --claude$/)
+  assert.match(say({ claude: { ready: false, why: "Claude Code is not signed in: run claude and sign in there (/login)" } }), /not signed in: run claude and sign in there/)
+  const account = { models: { "chatgpt-main": "openai/gpt-6.2-sol" }, servers: { openai: { account: "openai" }, copilot: { account: "github-copilot" } } }
+  assert.match(say({ user: account, model: "openai/gpt-6.2-sol", chain: [...chain, "openai/gpt-6.2-sol"] }), /ghost setup --claude$/)
+  for (const [why, more] of Object.entries({
+    "Claude is signed in": { claude: { ready: true } },
+    "no model plays the Lead": { model: null },
+    "it runs on your own model": { model: "lab/hive" },
+    "the role is on a server of yours": { user: { models: { "chatgpt-main": "desk/qwen3:8b" }, servers: { desk: { url: "http://desk" } } }, model: "desk/qwen3:8b" },
+    "you wrote a chain without Claude": { chain: ["chatgpt-main", "local"] },
+    "Copilot takes over": { user: account, model: "openai/gpt-6.2-sol", chain: [...chain, "copilot/gpt-6.2-sol"] },
+  })) assert.equal(say(more), null, why)
 })
 
 test("the program is found on PATH or by its path", () => {
@@ -565,4 +588,162 @@ test("folders are placed one way on both sides of each check: links first, then 
   const io = { readConfig: () => saved, writeConfig: (next) => (saved = next), env: env({ HOME: home }), log: (line) => lines.push(line), error: (line) => lines.push(`E ${line}`), repository: null }
   assert.equal(await claudeSetup(["--claude", "--account", "~/plans-link/work"], io), 1)
   assert.match(lines.at(-1), /it is the sandbox's sign-in folder/)
+})
+
+// A process's start time (/proc stat field 22), or null.
+function startOf(pid) {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+    return Number(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[19])
+  } catch {
+    return null
+  }
+}
+
+// Whether a process has ended (gone, or a zombie not yet reaped), within `looks` × 50 ms.
+async function ended(pid, looks = 40) {
+  for (let i = 0; i < looks; i++) {
+    let state = null
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+      state = raw.slice(raw.lastIndexOf(")") + 2).split(" ")[0]
+    } catch {
+      return true
+    }
+    if (state === "Z" || state === "X") return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return false
+}
+
+test("a stop ends a box whole, also what in it no longer follows bubblewrap, so the program's end is said and its place freed", { skip: process.platform !== "linux" && "Linux only" }, async () => {
+  const base = tempDir("cc-box-stop-")
+  const env = { PATH: process.env.PATH, XDG_RUNTIME_DIR: base }
+  const status = await claudeStatus({ command: FAKE }, { env })
+  assert.equal(status.ready, true, status.why)
+  // A stand-in for bubblewrap: the box's first process runs in a session of its own (as a box set up when bubblewrap
+  // was killed would be left), holds the program's output open, and bubblewrap names it on descriptor 3.
+  const marker = path.join(base, "inner.pid")
+  const box = {
+    paths: (here) => here,
+    command: ({ env: given }) => ({
+      command: "/bin/sh",
+      args: ["-c", `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & printf '{"child-pid": %s}\\n' $! >&3; exec 3>&-; wait`],
+      env: given,
+      infoFd: 3,
+    }),
+  }
+  const events = []
+  const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push(event) })
+  for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 20))
+  const inner = Number(fs.readFileSync(marker, "utf8"))
+  assert.ok(Number.isInteger(inner) && inner > 1 && inner !== process.pid, `a pid of its own: ${inner}`)
+  await new Promise((resolve) => setTimeout(resolve, 200))     // bubblewrap's word on descriptor 3 has been read
+  child.stop()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.equal(await ended(inner, 1), false, "not signalled at once: bubblewrap and its group first, the named process only if still needed")
+  for (let i = 0; i < 100 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(events.some((event) => event.type === "exit"), "its end was said: the relay frees its place")
+  assert.ok(await ended(inner), "the box's first process was ended too, not left holding the output")
+})
+
+test("a box is ended only by signals that can't reach anything else: never pid 0 or 1, ghost or its group, a reused pid", () => {
+  const sent = []
+  // every pid has a start time that matches: only the pid rules can refuse the forbidden ones
+  const starts = new Proxy({ 500: 7, 600: 9 }, { get: (known, pid) => known[pid] ?? 7 })
+  const ends = (leader, inner, more = {}) =>
+    boxEnds({ leader, inner: () => inner, start: (pid) => starts[pid], kill: (target, sig) => (sent.push([target, sig]), true), self: 100, group: () => 90, ...more })
+  for (const pid of [0, 1, -5, 100, 90, 1.5, null, undefined]) {
+    assert.equal(ends({ pid, start: 7 }, { pid, start: 7 }).group(), false, `group of ${pid}`)
+    assert.equal(ends({ pid, start: 7 }, { pid, start: 7 }).inner(), false, `inner ${pid}`)
+  }
+  assert.deepEqual(sent, [], "none of those signalled")
+  assert.equal(ends({ pid: 500, start: 8 }, null).group(), false, "the leader's start time changed: another process now")
+  assert.equal(ends({ pid: 500, start: 7 }, null, { reaped: () => true }).group(), false, "bubblewrap reaped: its group isn't ours to name")
+  assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: 8 }).inner(), false, "the inner pid is another process now")
+  assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: null }).inner(), false, "no start time known: not signalled")
+  assert.equal(boxEnds({ leader: { pid: 500, start: 7 }, inner: () => ({ pid: 600, start: 9 }), start: () => null, kill: () => true, self: 100, group: () => 90 }).inner(), false, "a start time that can't be read now: not signalled")
+  assert.equal(ends({ pid: 500, start: 7 }, null).inner(), false, "bubblewrap named none")
+  assert.deepEqual(sent, [])
+  assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: 9 }).group(), true)
+  assert.equal(ends({ pid: 500, start: 7 }, { pid: 600, start: 9 }).inner(), true)
+  assert.deepEqual(sent, [[-500, "SIGKILL"], [600, "SIGKILL"]], "the group bubblewrap leads, and the process it named")
+})
+
+test("with no word from bubblewrap (killed too early, an older one), its group and the 2 s release still free the place", { skip: process.platform !== "linux" && "Linux only" }, async () => {
+  const base = tempDir("cc-box-noinfo-")
+  const env = { PATH: process.env.PATH, XDG_RUNTIME_DIR: base }
+  const status = await claudeStatus({ command: FAKE }, { env })
+  assert.equal(status.ready, true, status.why)
+  const run = async (script, { held = false } = {}) => {
+    const marker = path.join(base, `${Math.random().toString(36).slice(2)}.pid`)
+    const box = { paths: (here) => here, command: ({ env: given }) => ({ command: "/bin/sh", args: ["-c", script(marker)], env: given, infoFd: 3 }) }
+    const events = []
+    const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push(event) })
+    for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 20))
+    const holdBack = held
+    const pid = Number(fs.readFileSync(marker, "utf8"))
+    assert.ok(Number.isInteger(pid) && pid > 1 && pid !== process.pid, `a pid of its own: ${pid}`)
+    if (holdBack) child.pause()      // ghost's reader can't take more just then (the relay's backpressure)
+    child.stop()
+    for (let i = 0; i < 160 && !events.some((event) => event.type === "exit"); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    return { exit: events.find((event) => event.type === "exit"), held: pid, start: startOf(pid), letGo: child.streamsLetGo() }
+  }
+  // In bubblewrap's group (a box still being set up): ended with the group, its end said.
+  const grouped = await run((marker) => `sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
+  assert.ok(grouped.exit, "its end was said")
+  assert.equal(grouped.exit.leftover, undefined, "the program was seen to end")
+  assert.ok(await ended(grouped.held), "the group's member was ended")
+  // In a session of its own and never named, holding descriptor 3 too: the place is freed 2 s after bubblewrap ends,
+  // said as a leftover.
+  const away = await run((marker) => `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`)
+  assert.ok(away.exit, "its end was said")
+  assert.equal(away.exit.leftover, true, "said as a leftover: the program may still be running")
+  assert.equal(away.letGo, true, "its output and descriptor 3 were let go, though the leftover still holds them")
+  // Held back by ghost when it was stopped: a stop reads the output again, so the place is still freed.
+  const heldBack = await run((marker) => `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & wait`, { held: true })
+  assert.equal(heldBack.exit?.leftover, true, "freed though its output was held back when it was stopped")
+  // The test's own leftovers, named by their own markers, and only while each is still that process (its start time).
+  for (const left of [away, heldBack]) {
+    if (Number.isInteger(left.held) && left.held > 1 && left.held !== process.pid && left.start !== null && startOf(left.held) === left.start) {
+      try {
+        process.kill(left.held, "SIGKILL")
+      } catch {}
+    }
+  }
+})
+
+test("while ghost holds a box's output back, the 2 s release waits, and counts its 2 s from when the output is read again", { skip: process.platform !== "linux" && "Linux only" }, async () => {
+  const base = tempDir("cc-box-held-")
+  const env = { PATH: process.env.PATH, XDG_RUNTIME_DIR: base }
+  const status = await claudeStatus({ command: FAKE }, { env })
+  assert.equal(status.ready, true, status.why)
+  const marker = path.join(base, "holder.pid")
+  // bubblewrap's stand-in leaves a holder of the output in a session of its own and ends by itself, unasked
+  const box = { paths: (here) => here, command: ({ env: given }) => ({ command: "/bin/sh", args: ["-c", `setsid sh -c 'echo $$ > "${marker}.part"; mv "${marker}.part" "${marker}"; exec sleep 60' & sleep 0.3; exit 0`], env: given, infoFd: 3 }) }
+  const events = []
+  const child = await createClaudeChild({ file: status.file, identity: status.identity, model: "haiku-4.5", system: "s", tools: [], env, box, on: (event) => events.push({ ...event, at: Date.now() }) })
+  child.pause()                                  // ghost's reader can't take more
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  try {
+    await wait(3500)                             // bubblewrap ended long since; held back all along
+    assert.equal(events.some((event) => event.type === "exit"), false, "never let go while held back")
+    const resumed = Date.now()
+    child.resume()
+    for (let i = 0; i < 80 && !events.some((event) => event.type === "exit"); i++) await wait(50)
+    const exit = events.find((event) => event.type === "exit")
+    assert.equal(exit?.leftover, true, "then let go, said as a leftover")
+    assert.ok(exit.at - resumed >= 2000, `2 s from the read, not from bubblewrap's end: ${exit.at - resumed} ms`)
+  } finally {
+    const pid = fs.existsSync(marker) ? Number(fs.readFileSync(marker, "utf8")) : 0
+    let mine = false
+    try {
+      mine = fs.readFileSync(`/proc/${pid}/cmdline`, "latin1") === "sleep\u000060\u0000"   // still the test's own holder
+    } catch {}
+    if (mine && Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {}
+    }
+  }
 })

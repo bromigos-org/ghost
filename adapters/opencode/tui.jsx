@@ -12,14 +12,21 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
-import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS } from "../../packages/company/src/index.js"
+import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
+import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
+import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
+import { TextRenderable } from "@opentui/core"
+import { barLines } from "../../packages/company/src/index.js"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
+import { createKeys, noteTyped, TYPED } from "../../packages/account/src/said.js"
 import fs from "node:fs"
 import path from "node:path"
-import { findNode, findWordmark } from "../../packages/brand/src/screen.js"
+import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
+import { startScreen as startLayout } from "../../packages/brand/src/start.js"
+import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
 function whoOf(session) {
@@ -76,7 +83,9 @@ function HomeLine(props) {
 }
 
 // prompt.footer.status: "◆ VECTOR · ChatGPT plan", and the dollars once a key billed by the token has cost
-// some. The prompt itself already names the job and the model.
+// some. The prompt itself already names the job and the model. Always one row, cut where the status row ends: from
+// 60 to about 75 columns it no longer fits beside OpenCode's own parts, and a second row would sit where the home
+// footer is drawn (seen at 60x16: the footer's words mixed with "ChatGPT plan").
 function PromptLine(props) {
   const dims = useTerminalDimensions()
   const c = () => colours(props.context)
@@ -89,7 +98,7 @@ function PromptLine(props) {
   const cost = createMemo(() => costWords(props.sessionID ? props.context.data.session.cost(props.sessionID) : 0))
   return (
     <Show when={dims().width >= 60}>
-      <text fg={c().ink3}>
+      <text fg={c().ink3} wrapMode="none">
         <Mark context={props.context} mark={who().mark} />
         <span style={{ fg: c().ink2 }}>{` ${getJob(who().job)?.character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
@@ -363,6 +372,22 @@ function Writers(props) {
   )
 }
 
+const NO_ROUND = "VECTOR hasn't gone a round yet"
+// What VECTOR last did, in its own words, whole sentences, about three lines of the 36; a click opens the whole record.
+function VectorLine(props) {
+  const newest = () => props.vector?.lines[0]
+  return (
+    <Show when={props.vector}>
+      <HoverRow c={props.c} visit={props.visit} hint={`${newest()?.at ? `${clock(newest().at)} · ` : ""}Click, or /vector, for all of it and why`}>
+        <text fg={props.c.ink} wrapMode="none"><b>VECTOR</b></text>
+        <text fg={props.c.ink2} wrapMode="word">{fit(wholeSentences(newest()?.text ?? NO_ROUND, 104), 240)}</text>
+      </HoverRow>
+    </Show>
+  )
+}
+
+const showVector = (context, folder, sessionID) => context.ui.router.navigate({ type: "plugin", name: "ghost.vector", data: { folder, sessionID } })
+
 function Company(props) {
   const c = () => colours(props.context)
   // The folder's feed reads the store only while this block is on screen; it keeps its last answer for the next time.
@@ -399,7 +424,7 @@ function Company(props) {
             <Show when={state().at}>{(at) => <text fg={c().amberText} wrapMode="none">{`As of ${clock(at())}`}</text>}</Show>
           </Show>
           <Show when={state().view}>
-            {(view) => <box><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
+            {(view) => <box><VectorLine c={c()} vector={view().vector} visit={() => showVector(props.context, folder(), props.sessionID)} /><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
           </Show>
         </Show>
       </box>
@@ -1050,11 +1075,9 @@ function registerFleet(context, feedFor, useWork, update) {
   } })
 }
 
-// The schedules board for a folder's company, with the place and account it was read for: { board, store, company, who }.
-// `alive()` is asked after every wait, so a view closed meanwhile sends nothing more.
-// Exactly the same store, company and account as the Company feed shows (an unknown one is not the same).
-
-async function turnBoard(folder, alive) {
+// A page's way to the store for a folder's company: { store, company, who, get } with the sign-in, read in the
+// background. `alive()` is asked after every wait, so a page closed meanwhile sends nothing more.
+async function pageStore(folder, alive) {
   const configFile = userConfigFile()
   const placeNow = async () => {
     let config = {}
@@ -1064,6 +1087,7 @@ async function turnBoard(folder, alive) {
     return folder ? placeOf({ config, folder }) : null
   }
   const place = await placeNow()
+  if (!alive()) return null
   if (!place) throw new Error("no company configured for this folder")
   const { store, company } = place
   const { token, why, who } = await readToken({ configFile })
@@ -1072,7 +1096,17 @@ async function turnBoard(folder, alive) {
   const still = await placeNow()
   if (!alive() || still?.store !== store || still?.company !== company) return null
   if (!token) throw new Error(why === "expired" ? "sign-in expired" : "sign-in required")
-  const board = await readBoard({ company, get: (route) => get({ store, token, route }) })
+  return { store, company, who, get: async (route) => {
+    if (!alive()) throw new Error("page closed")
+    return get({ store, token, route })
+  } }
+}
+
+async function turnBoard(folder, alive) {
+  const source = await pageStore(folder, alive)
+  if (!source || !alive()) return null
+  const { store, company, who, get } = source
+  const board = await readBoard({ company, get })
   return { board, store, company, who }
 }
 
@@ -1225,9 +1259,623 @@ function NextTurn(props) {
   )
 }
 
-function registerNextTurn(context, feedFor) {
+// Keep the minute grid fixed. A change takes only the last few dots of the preceding
+// dwell, never the entire interval between events. Retain the owner for hit testing.
+const stageIndex = new Map(LINE_STAGES.map(({ key }, i) => [key, i]))
+const dotBits = [[1, 2, 4, 64], [8, 16, 32, 128]]
+function stageTracks(graph, stride, blocks, selected) {
+  const rows = Array.from({ length: 1 + stride * (LINE_STAGES.length - 1) }, () => Array(61))
+  for (const line of graph.lines) {
+    function segment(x, y, end, target) {
+      const steps = Math.max(1, end - x, Math.abs(target - y))
+      const glyph = target === y ? "━" : target > y ? "╲" : "╱"
+      for (let i = 0; i <= steps; i++) {
+        const dx = Math.round(x + (end - x) * i / steps)
+        const dy = Math.round(y + (target - y) * i / steps)
+        const row = rows[dy >> 2], col = dx >> 1
+        const cell = row[col] ??= { bits: 0, glyph, line }
+        cell.bits |= dotBits[dx % 2][dy % 4]
+        if (cell.line !== line && cell.glyph !== glyph) cell.glyph = "╳"
+        else if (glyph !== "━" && cell.glyph !== "╳") cell.glyph = glyph
+        if (line === selected || (cell.line !== selected && line.mine)) cell.line = line
+        cell.text = blocks ? cell.glyph : String.fromCharCode(0x2800 + cell.bits)
+      }
+    }
+    let x, y
+    for (const point of line.points) {
+      const end = Math.floor((point.at - graph.from) / 30000)
+      const target = stageIndex.get(point.stage) * stride * 4 + 1
+      if (x != null) {
+        const bend = Math.max(x, end - Math.min(6, Math.abs(target - y) / 2))
+        segment(x, y, bend, y)
+        segment(bend, y, end, target)
+      }
+      x = end
+      y = target
+    }
+    segment(x, y, 121, y)
+  }
+  return rows
+}
+
+function stagePage(graph, width, height, blocks, selected) {
+  const { now, lines, company, stages, notice } = graph
+  // Rows between stages: as many as fit, one stage interval fewer than there are stages.
+  const stride = Math.max(1, Math.min(3, Math.floor((height - 10) / (LINE_STAGES.length - 1))))
+  const tracks = stageTracks(graph, stride, blocks, selected)
+  const left = 12 + Math.floor((width - 80) / 2)
+  const right = width - left - 62
+  const span = (text, tone = "ink3", line) => ({ text, tone, line })
+  const frame = (...parts) => [span("│"), ...parts, span("│")]
+  const rule = (title) => [span("├─ "), span(title, "ink2"), span(" " + "─".repeat(width - 5 - Bun.stringWidth(title)) + "┤")]
+  const title = " STAGE LINES  /  LAST HOUR"
+  const stamp = `${turnDate.format(now)}  ${turnTime.format(now)} `
+  const room = width - 2 - title.length - Bun.stringWidth(stamp)
+  const times = Array.from({ length: 5 }, (_, i) => turnTime.format(graph.from + i * 900000)).join("          ")
+  const rows = [
+    [span("╭" + "─".repeat(width - 2) + "╮")],
+    frame(span(title, "accentText"), span(centred(fit(graph.name ?? company, room - 2), room), "ink2"), span(stamp, "ink")),
+    rule(`SESSION SAMPLE  /  1 col = 1 min    ${blocks ? "━ dwell  ╲ advance  ╱ retry  ╳ cross" : "⠒ dwell  ⠢ advance  ⠔ retry"}`),
+    frame(span(" ".repeat(left - 3) + times, "ink2"), span(" NOW".padEnd(right - 2), "accentText")),
+  ]
+  // Each stage's count from the Company block's own stages: the queue at Ticket, ghosts at work at Writing; nothing at
+  // PR and CI, which the store doesn't count.
+  const holds = { ticket: "queued", writing: "working", review: "review", line: "merge", pin: "pin", roll: "roll", publish: "publish", check: "check", live: "live" }
+  tracks.forEach((track, y) => {
+    const stage = LINE_STAGES[y / stride]
+    const hold = stages?.find((s) => s.key === holds[stage?.key])
+    const count = number(hold?.count)
+    const words = hold ? `${count} ${hold.key === "live" ? "today" : hold.key === "working" ? "at work" : hold.key === "queued" ? "queued" : "held"}` : ""
+    const edge = Bun.stringWidth(words) <= right ? words : hold ? count : ""
+    const runs = []
+    for (let x = 0; x <= 60; x++) {
+      const cell = track[x], line = cell?.line
+      const text = cell?.text ?? (x % 15 ? " " : "┊")
+      if (runs.length && runs.at(-1).line === line) runs.at(-1).text += text
+      else runs.push(span(text, line ? markOf(line.ghost).tone : "ink3", line))
+    }
+    rows.push(frame(span((stage?.label ?? "").padStart(left - 2) + " ", "ink2"), ...runs,
+      span(edge.length === right ? edge : " " + field(edge, right - 1), hold?.key === "live" ? "done" : "ink")))
+  })
+  rows.push(rule("DISPATCH  /  hold totals include sessions off plot"))
+  const detail = (text, tone) => frame(span(" " + field(text, width - 4) + " ", tone))
+  if (selected) {
+    const { ghost, points, mine } = selected
+    const job = ghost && getJob(ghost) ? displayName(ghost) : "Ticket"
+    const path = points.map(({ stage }, i) => {
+      const index = stageIndex.get(stage)
+      const retry = i && index < stageIndex.get(points[i - 1].stage)
+      return LINE_STAGES[index].label + (retry ? " (retry)" : "")
+    }).join(" → ")
+    const elapsed = `, ${Math.floor((now - points[0].at) / 60000)} min`
+    rows.push(detail(`${lines.indexOf(selected) + 1}/${lines.length}  ${job}${mine ? " · started here" : ""}  /  ${selected.title || "Untitled ticket"}`, markOf(ghost).tone),
+      detail(fit(path, width - 4 - elapsed.length) + elapsed, "ink"))
+  } else {
+    rows.push(detail(notice || "No stage events in the last hour", "amberText"), detail(""))
+  }
+  rows.push(detail(`↑↓ pick line  ·  Enter open  ·  b ${blocks ? "Braille" : "lines"}  ·  Esc back`, "ink2"), [span("╰" + "─".repeat(width - 2) + "╯")])
+  return { rows, left, tracks }
+}
+
+function StageLines(props) {
+  const dims = useTerminalDimensions()
+  const c = () => colours(props.context)
+  const [state, setState] = createSignal({ state: "off" })
+  if (props.folder) onCleanup(untrack(() => props.feedFor(props.folder).subscribe(setState)))
+  const work = props.useWork(() => props.sessionID)
+  const same = (a, b) => a.store === b.store && a.company === b.company && a.who === b.who
+  const empty = (notice, now = Date.now()) => ({ notice, now, from: now - 3600000, lines: [], company: state().view?.name ?? state().company ?? "Company" })
+  const [graph, draw] = createSignal(empty("Reading stages…"))
+  const [minute, tick] = createSignal(Date.now())
+  const timer = setInterval(() => tick(Date.now()), 60000)
+  onCleanup(() => clearInterval(timer))
+  // React immediately to identity changes and initial feed arrival, not every feed update.
+  const identity = createMemo(() => {
+    const shown = state(), own = work()
+    return JSON.stringify([shown.store, shown.company, shown.who, shown.view ? "ready" : shown.state, same(own, shown) && !!own.items.length])
+  })
+  createEffect(() => {
+    identity()
+    const now = minute(), shown = untrack(state), own = untrack(work)
+    let closed = false
+    onCleanup(() => { closed = true })
+    const alive = () => !closed && props.isOpen() && same(shown, untrack(state))
+    const blank = untrack(() => empty("Reading stages…", now))
+    // Not known whose yet, signed out or refused: nothing drawn (boardFor's "wait").
+    if (boardFor(shown, shown) === "wait" || !shown.view) {
+      const notice = shown.state === "off" ? "No company configured for this folder" : shown.why || blank.notice
+      return draw({ ...blank, notice })
+    }
+    if (!same(shown, untrack(graph))) draw(blank)
+    async function refresh() {
+      const source = await pageStore(props.folder, alive)
+      if (!source || !alive()) return
+      if (boardFor(shown, source) !== "show") return draw(blank)
+      const items = same(own, shown) ? own.items : []
+      const sample = stageSampleOf({ work: items, tickets: shown.tickets })
+      const result = await readStageLines({ get: source.get, company: source.company, sample, now })
+      if (!alive()) return
+      const cards = shown.tickets?.groups?.find((group) => group.key === "now")?.cards ?? []
+      for (const line of result.lines) {
+        line.mine = sample.find((s) => s.id === line.key)?.mine
+        const route = `/c/${shown.company}/s/${line.key}`
+        line.card = items.find((item) => item.sessionId === line.key || item.open?.route === route)?.open
+          ?? cards.find((card) => card.route === route) ?? { route }
+      }
+      draw({ ...result, store: shown.store, who: shown.who, company: shown.company, name: blank.company, stages: shown.view.stages })
+    }
+    refresh().catch((error) => {
+      if (alive()) draw({ ...blank, notice: `Stages unavailable: ${error.message || error}` })
+    })
+  })
+  // Lines drawn with box glyphs by default (dwell, advance, retry and crossings read apart in every font); Braille's
+  // finer slopes on `b`, where the terminal's font draws its dots apart.
+  const [blocks, toggle] = createSignal(true)
+  const [key, select] = createSignal()
+  const selected = createMemo(() => graph().lines.find((line) => line.key === key()) ?? graph().lines[0])
+  const page = createMemo(() => stagePage(graph(), Math.max(80, dims().width), dims().height, blocks(), selected()))
+  function move(by) {
+    const { lines } = graph()
+    if (lines.length) select(lines[(lines.indexOf(selected()) + by + lines.length) % lines.length].key)
+  }
+  const open = ticketVisitor(props.context)
+  const keys = { up: () => move(-1), down: () => move(1), return: () => selected() && open(selected().card), b: () => toggle(!blocks()), escape: props.close }
+  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  return (
+    <box width="100%" height="100%" backgroundColor={c().s1} overflow="hidden">
+      <For each={page().rows}>{(parts, index) => {
+        let row
+        function hover(event) {
+          const cell = page().tracks[index() - 4]?.[event.x - row.x - page().left]
+          if (cell) select(cell.line.key)
+        }
+        return <text ref={row} height={1} flexShrink={0} wrapMode="none" onMouseOver={hover} onMouseMove={hover}>
+          <For each={parts}>{(part) => <span style={{ fg: c()[part.tone], bold: !!part.line?.mine, dim: !!part.line && !part.line.mine && part.line !== selected(), bg: part.line && part.line === selected() ? c().s3 : undefined }}>{part.text}</span>}</For>
+        </text>
+      }}</For>
+    </box>
+  )
+}
+
+// The board for the page: its reasons come with each gate, from the same answers as its counts.
+const pollGates = ({ company, get }, now) => readHolds({ company, now, get })
+
+function useInstrument(props, read, interval) {
+  const [state, update] = createSignal({ state: "off" })
+  if (props.folder) onCleanup(untrack(() => props.feedFor(props.folder).subscribe(update)))
+  const [result, publish] = createSignal()
+  const [now, tick] = createSignal(Date.now())
+  const timer = setInterval(() => tick(Date.now()), interval)
+  onCleanup(() => clearInterval(timer))
+  const ready = (shown) => shown.view && boardFor(shown, shown) === "show"
+  const identity = createMemo(() => {
+    const shown = state()
+    return JSON.stringify([shown.store, shown.company, shown.who, !!ready(shown)])
+  })
+  createEffect(() => {
+    const id = identity(), time = now(), shown = untrack(state)
+    if (!ready(shown)) return publish(undefined)
+    let closed = false
+    onCleanup(() => { closed = true })
+    const alive = () => !closed && props.isOpen() && untrack(identity) === id
+    async function refresh() {
+      const source = await pageStore(props.folder, alive)
+      if (!alive()) return
+      if (boardFor(shown, source) !== "show") return publish(undefined)
+      const data = await read(source, time)
+      if (alive()) publish({ id, data, company: source.company })
+    }
+    refresh().catch(() => { if (alive()) publish({ id, notice: "Store unavailable · will retry" }) })
+  })
+  return () => {
+    const shown = state(), current = result()?.id === identity() ? result() : null
+    return { now: now(), company: shown.view?.name || "Company", slug: current?.company, data: current?.data,
+      notice: current?.notice || (shown.state === "off" ? "No company configured for this folder" : shown.why || "Reading…") }
+  }
+}
+
+const partOf = (text, tone = "ink3", action) => ({ text, tone, action })
+
+function instrumentFrame(width, title, reading) {
+  const size = width - 6, rows = []
+  const line = (...parts) => {
+    const used = parts.reduce((n, p) => n + Bun.stringWidth(p.text), 0)
+    rows.push([partOf("│  "), ...parts, partOf(" ".repeat(Math.max(0, size - used)) + "  │")])
+  }
+  // A section rule; `right` is a heading of its own set at column `at` (or 3 spaces after the label, if that is further).
+  const rule = (label, right = null, at = 0) => {
+    let text = fit(label, size)
+    if (right) {
+      const tail = fit(right, size)
+      text += " ".repeat(Math.max(3, at - Bun.stringWidth(text))) + tail
+      if (Bun.stringWidth(text) > size) text = fit(text, size)
+    }
+    rows.push([partOf("├─ "), partOf(text, "ink2"), partOf(" " + "─".repeat(Math.max(0, width - 5 - Bun.stringWidth(text))) + "┤")])
+  }
+  const finish = (keys) => {
+    line(partOf(keys, "ink2"))
+    rows.push([partOf("╰" + "─".repeat(width - 2) + "╯")])
+    return rows
+  }
+  const date = turnDate.formatToParts(reading.now)
+  const value = (type) => date.find((p) => p.type === type)?.value
+  const stamp = `${value("day")} ${value("month").toUpperCase()}  ${turnTime.format(reading.now)} ${value("timeZoneName")}`
+  const left = `▐>_▌  ${title}`
+  const space = size - Bun.stringWidth(left + stamp) - 4
+  const name = fit(reading.company, space)
+  rows.push([partOf("╭" + "─".repeat(width - 2) + "╮")])
+  line(partOf(left, "accentText"), partOf(" ".repeat(space - Bun.stringWidth(name) + 2) + name + "  ", "ink2"), partOf(stamp, "ink"))
+  if (!reading.data) line(partOf(fit(reading.notice, size), "amberText"))
+  return { size, rows, line, rule, finish }
+}
+
+function gateRail(used, of) {
+  if (of == null) return "????????  "
+  const filled = used ? Math.max(1, Math.min(8, Math.round(8 * used / of))) : 0
+  return "▰".repeat(filled) + "▱".repeat(8 - filled) + (used > of ? "+ " : "  ")
+}
+
+function holdPage(reading, width, picked) {
+  const { size, rows, line, rule, finish } = instrumentFrame(width, "HOLD BOARD  /  WHY IT WAITS", reading)
+  const board = reading.data
+  if (!board) return finish("Esc back")
+  const { gates, top, held, moving } = board
+  const github = gates[0]
+  const release = (g) => g.frees ? g.frees.words + (g.frees.at == null ? "" : ` ${turnTime.format(g.frees.at)}`) : ""
+  const selected = gates.find((g) => g.key === picked) ?? top ?? github
+  // The cause first when the board can name it (free slots, starts held by GitHub's hourly limit), else the biggest pile.
+  const count = (gate) => (gate.jobs ? `${gate.floor ? "at least " : ""}${gate.cards} jobs` : `${gate.cards} ${gate.key === "runners" ? "runs" : "cards"}`)
+  const pile = top ? `Most waiting: ${top.key === "builders" ? "a builder" : top.label} · ${count(top)}` : "No known holds"
+  // The cause on the first line, whole where it fits; the biggest pile (and GitHub's starts) on a line of their own,
+  // never cut off behind it.
+  const extra = github.cards && top !== github ? `GitHub holds ${github.cards} starts${github.frees?.at ? ` until ${turnTime.format(github.frees.at)}` : ""}` : ""
+  // Words that don't fit go on to the next line at a space, never cut off.
+  // Onto further lines at a space, never cut off, and always moving on (wrapLines takes a character a line at least).
+  const wrapped = (text, tone) => wrapLines(fit(text, Infinity), size, Bun.stringWidth).forEach((chunk) => line(partOf(chunk, tone)))
+  // Shown with single spaces (fit keeps one), so measured that way.
+  const joined = `${pile} / ${extra}`
+  if (board.cause) {
+    wrapped(`${board.cause.words}${board.cause.at ? `, back ${turnTime.format(board.cause.at)}` : ""}`, "ink")
+    wrapped(pile, "ink2")
+  } else if (extra && Bun.stringWidth(joined) > size) {
+    wrapped(pile, "ink")
+    wrapped(extra, "ink2")
+  } else wrapped(extra ? joined : pile, "ink")
+  rule(`GATES  /  ${held ?? "?"} held  ·  ${moving ?? "?"} moving     ▪ 1+   ■ 10+   ◆ 100+`)
+  for (const gate of gates) {
+    const { key, state, cards, gauge, pools } = gate
+    const active = selected.key === key, unknown = state === "unknown"
+    const start = rows.length
+    const glyph = cards >= 100 ? "◆" : cards >= 10 ? "■" : cards ? "▪" : "·"
+    const parts = [partOf((active ? "▸ " : "  ") + field(gate.label, 18), active ? "accentText" : "ink"),
+      partOf(field(unknown ? "?" : state.toUpperCase(), 6), unknown ? "ink2" : state === "hold" ? "amberText" : "done"),
+      partOf(unknown ? "?      " : `${glyph} ${number(cards).padStart(3)}  `, active ? "accentText" : "ink2")]
+    let why = unknown ? "not read" : gate.why || (cards ? "Waiting" : "Clear")
+    if (gauge && !pools) {
+      const unit = key === "github" ? "left" : key === "slots" ? "started" : "testing"
+      parts.push(partOf(`${gateRail(gauge.used, gauge.of)}${gauge.used}/${gauge.of} ${unit}  `, "info"))
+      if (key === "github") why = why.replace(/^Not started · GitHub's allowance is /, "")
+      if (key === "slots" && why.includes("GitHub")) why = `${gauge.of - gauge.used} free; GitHub holds starts`
+    }
+    const frees = release(gate)
+    const tail = frees ? ` → ${frees}` : ""
+    const room = size - parts.reduce((n, p) => n + Bun.stringWidth(p.text), 0)
+    if (room < tail.length + 9) {
+      line(...parts)
+      line(partOf("    " + fit(why, size - 4 - tail.length), "ink2"), partOf(tail, "done"))
+    } else line(...parts, partOf(fit(why, room - tail.length), "ink2"), partOf(tail, "done"))
+    for (const pool of pools ?? []) {
+      const { running, max, queued } = pool
+      // A size the lab's files give can be older than the runs, or count something else: more running than it says is
+      // "size not known", never a full or broken rail. The lab's pools are jobs: running, and waiting for a machine
+      // ("at least" while the pool is at its most). A number not read is "?".
+      const sized = max != null && running != null && running <= max
+      const n = (value) => (value == null ? "?" : value)
+      const meter = pool.jobs
+        ? `${sized ? gateRail(running, max) : ""}${n(running)}${sized ? `/${max}` : ""} jobs running · ${pool.atMost ? "at least " : ""}${n(queued)} waiting${pool.atMost ? " · at its most" : ""}`
+        : sized ? `${gateRail(running, max)}${running}/${max} running · ${queued} queued` : `${running} running · ${queued} queued · size not known`
+      line(partOf("    " + field(pool.label, Math.min(29, size - meter.length - 4)), "ink2"), partOf(meter, "info"))
+    }
+    for (const row of rows.slice(start)) { row.gate = key; row.active = active }
+  }
+  const g = selected
+  rule(`${g.label.toUpperCase()}  /  ${g.state === "unknown" ? "? not read" : `${g.jobs && g.floor ? "at least " : ""}${g.cards} ${g.jobs ? "jobs " : ""}waiting`}`)
+  // Onto further lines at a space, never cut off, and always moving on (wrapLines takes a character a line at least).
+  const detail = (text, tone) => wrapLines(fit(text, Infinity), size, Bun.stringWidth).forEach((chunk) => line(partOf(chunk, tone)))
+  detail(g.hint, "ink2")
+  const reasons = g.reasons ?? []
+  if (g.why && !reasons.some((r) => r.words === g.why)) detail(g.why, "ink")
+  if (g.gauge || g.frees) detail([g.gauge?.words, release(g)].filter(Boolean).join(" → "), "info")
+  for (const reason of reasons) detail(`${reason.count ?? "?"}  ·  ${reason.words || "Reason not read"}`, "ink")
+  return finish("↑↓ pick gate  ·  PgUp/PgDn scroll  ·  Esc back")
+}
+
+const flowTones = { started: "accentText", merged: "info", live: "done", ready: "info" }
+const dailyKeys = ["started", "merged", "live"]
+
+// Daily counts as steps: each day a flat run across its own columns at its count, a vertical joint where the next day
+// starts; nothing between days is invented, and a day the store didn't measure is a gap. Two by four dots a cell in
+// Braille, box glyphs otherwise. `starts`: each day's first column, for the labels.
+function dailyPlot(days, keys, width, height, peak, blocks) {
+  const grid = Array.from({ length: height }, () => Array.from({ length: width }, () => partOf(" ")))
+  const dots = [[1, 2, 4, 64], [8, 16, 32, 128]]
+  const bottom = height * 4 - 1
+  const starts = days.map((_, i) => Math.floor((i * width) / days.length))
+  const mark = (x, y, key, glyph) => {
+    const cell = grid[y >> 2][x >> 1]
+    cell.bits = (cell.bits ?? 0) | dots[x % 2][y % 4]
+    cell.tone = flowTones[key]
+    cell.action = key
+    cell.text = blocks ? glyph : String.fromCharCode(0x2800 + cell.bits)
+  }
+  for (const key of keys) {
+    let before = null
+    days.forEach((day, i) => {
+      const n = day[key]
+      if (n == null) return (before = null)
+      const y = bottom - Math.round((bottom * n) / peak)
+      const from = starts[i] * 2
+      const to = (i + 1 < days.length ? starts[i + 1] : width) * 2
+      // The joint from the day before, at this day's first column.
+      if (before !== null && before !== y) for (let p = Math.min(y, before); p <= Math.max(y, before); p++) mark(from, p, key, "┃")
+      // In box glyphs a cell is two dot columns wide: the joint's cell keeps its joint.
+      const joint = before !== null && before !== y
+      for (let x = from; x < to; x++) if (!(blocks && joint && x >> 1 === from >> 1)) mark(x, y, key, ["▔", "━", "━", "▁"][y % 4])
+      before = y
+    })
+  }
+  return { grid, starts }
+}
+
+// Time labels under a chart: at each sample's own column when `at` gives them (the ticks' bars), else spread over the
+// width end to end (the days' lines), skipping a label that would overlap the one before.
+function flowAxis(samples, width, ticks, at = null) {
+  let axis = ""
+  samples.forEach((sample, i) => {
+    const last = i === samples.length - 1
+    const label = ticks ? turnTime.format(sample.at) : sample.at.slice(5, 10) + (sample.partial ? "*" : "")
+    const x = at
+      ? Math.max(0, Math.min(width - label.length, at[i] - 1))
+      : last ? width - label.length : Math.max(0, Math.round((i * (width - 1)) / Math.max(1, samples.length - 1)) - 2)
+    const fits = x + label.length <= width && (!i || !axis || x > axis.length)
+    if ((at ? fits : last || ((!i || x > axis.length + 1) && x + label.length < width - 6)) && (at || x >= axis.length)) axis = axis.padEnd(x) + label
+  })
+  return axis
+}
+
+function dailyChart(frame, view, height, hidden, blocks) {
+  const { size, line, rule } = frame
+  const { days, totals } = view
+  const keys = dailyKeys.filter((key) => !hidden.has(key))
+  const width = size - 27
+  const max = Math.max(1, ...days.flatMap((day) => keys.map((k) => day[k])))
+  const step = 10 ** Math.max(0, Math.floor(Math.log10(max)) - 1)
+  const peak = Math.ceil(max / step) * step
+  const { grid, starts } = dailyPlot(days, keys, width, height, peak, blocks)
+  // Per day: a ticket worked on several days counts on each, so the totals are day counts, not tickets.
+  rule("BY DAY  /  one step a day  ·  * today so far", "DAY COUNTS", width + 9)
+  const legend = []
+  for (const key of dailyKeys) {
+    const tone = hidden.has(key) ? "ink3" : flowTones[key]
+    const name = `${key[0]} ${key[0].toUpperCase()}${key.slice(1)}`
+    const total = totals[key] === null ? "?" : totals[key].toLocaleString("en-US")
+    legend.push(partOf(field(name, 10) + (hidden.has(key) ? "off" : total.length > 7 ? "…" : total).padStart(7), tone, key))
+    const values = days.map((d) => d[key]), high = Math.max(1, ...values)
+    const spark = values.map((v) => v == null ? "?" : v === 0 ? "·" : "▁▂▃▄▅▆▇█"[Math.ceil(8 * v / high) - 1]).join("")
+    for (let i = 0; i < spark.length; i += 14) legend.push(partOf("  " + spark.slice(i, i + 14), tone, key))
+    if (days.length <= 14) legend.push(partOf(""))
+  }
+  grid.forEach((cells, y) => {
+    const label = y % 2 && y !== height - 1 ? "" : number(Math.round(peak * (1 - y / (height - 1))))
+    line(partOf(label.padStart(5) + " ┊"), ...cells, partOf(" │ "), legend[y] ?? partOf(""))
+  })
+  line(partOf("       " + flowAxis(days, width, false, starts.map((x) => x + 1)), "ink2"))
+}
+
+// Each engine tick: how many tickets were ready (a number over its column) and how many it started (a bar, on its own
+// scale, since a tick starts a few of the hundred ready). ✕ marks a tick that started nothing with work ready, or failed.
+function tickChart({ size, rule, line }, ticks, height, hidden) {
+  rule("ENGINE TICKS  /  started (bars) of ready (numbers)   ·   ✕ stalled   ·   ? not read")
+  const width = size - 9
+  const limit = Math.max(1, Math.floor(width / 5))
+  for (let i = 0; i < ticks.length; i += limit) {
+    const group = ticks.slice(i, i + limit)
+    const edge = (j) => Math.floor(j * width / group.length)
+    const at = group.map((_, j) => edge(j) + Math.max(0, Math.floor((edge(j + 1) - edge(j) - 3) / 2)))
+    const peak = Math.max(1, ...group.map((t) => t.started ?? 0))
+    const row = () => Array.from({ length: width }, () => partOf(" "))
+    const ready = row()
+    group.forEach((tick, j) => {
+      const text = tick.ready == null ? "?" : number(tick.ready)
+      ;[...text].forEach((ch, k) => { if (at[j] + k < width) ready[at[j] + k] = partOf(ch, "info") })
+    })
+    line(partOf("Ready  ┊", "info"), ...ready)
+    if (!hidden.has("started")) {
+      for (let y = height - 1; y >= 0; y--) {
+        const bars = row()
+        group.forEach((tick, j) => {
+          const n = tick.started
+          const amount = n == null ? 0 : Math.ceil((n * height * 8) / peak) - y * 8
+          const ch = n == null ? (y ? " " : "?") : !n && !y ? "·" : " ▁▂▃▄▅▆▇█"[Math.max(0, Math.min(8, amount))]
+          for (let k = 0; k < 2; k++) bars[at[j] + k] = partOf(ch, "accentText", "started")
+        })
+        line(partOf(y === height - 1 ? `${String(peak).padStart(6)} ┊` : y ? "       ┊" : "Started┊", "accentText"), ...bars)
+      }
+    }
+    const marks = row()
+    group.forEach((t, j) => { marks[at[j]] = partOf(t.stalled ? "✕" : "·", t.stalled ? "amberText" : "ink2") })
+    line(partOf("       ┊"), ...marks)
+    line(partOf("        " + flowAxis(group, width, true, at), "ink2"))
+  }
+}
+
+function flowPage(reading, width, height, span, hidden, blocks) {
+  const frame = instrumentFrame(width, "THROUGHPUT  /  FLEET", reading)
+  frame.line(...SPANS.map(({ key }, i) => partOf(key === span ? `[${i + 1}  ${key}]    ` : ` ${i + 1}  ${key}     `, key === span ? "accentText" : "ink2", key)))
+  const view = reading.data
+  if (view) {
+    frame.line(partOf(fit(view.words, frame.size), "ink"))
+    const h = Math.max(10, Math.min(24, height - 8))
+    if (view.days?.length) dailyChart(frame, view, h, hidden, blocks)
+    if (view.ticks?.length) tickChart(frame, view.ticks, Math.max(4, Math.min(10, h - 8)), hidden)
+  }
+  return frame.finish(span === "2h" ? "←→ window  ·  s started  ·  PgUp/PgDn scroll  ·  Esc back" : `←→ window  ·  s m l toggle lines  ·  b ${blocks ? "Braille" : "lines"}  ·  Esc back`)
+}
+
+function Instrument(props) {
+  const dims = useTerminalDimensions()
+  const c = () => ({ ...colours(props.context), ink: props.context.theme?.text?.base ?? colours(props.context).ink })
+  const [offset, scroll] = createSignal(0)
+  const rows = createMemo(() => props.draw(Math.max(80, dims().width), dims().height))
+  const start = () => Math.min(offset(), Math.max(0, rows().length - dims().height))
+  const move = (by) => scroll(Math.max(0, start() + by))
+  const keys = { ...props.keys, escape: props.close, pageup: () => move(2 - dims().height), pagedown: () => move(dims().height - 2) }
+  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+    commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
+  }))
+  return <box width="100%" height="100%" backgroundColor={c().s1} overflow="hidden"
+    onMouseScroll={(e) => move(e.scroll?.direction === "up" ? -3 : 3)}>
+    <For each={rows().slice(start(), start() + dims().height)}>{(parts) => {
+      let row
+      function click(event) {
+        let x = event.x - row.x
+        for (const part of parts) {
+          x -= Bun.stringWidth(part.text)
+          if (x < 0) return part.action && props.activate?.(part.action)
+        }
+      }
+      return <text ref={row} height={1} flexShrink={0} wrapMode="none" onMouseUp={click}
+        onMouseOver={() => parts.gate && props.pick?.(parts.gate)}>
+        <For each={parts}>{(p) => <span style={{ fg: c()[p.tone], bg: parts.active ? c().s3 : undefined }}>{p.text}</span>}</For>
+      </text>
+    }}</For>
+  </box>
+}
+
+function HoldBoard(props) {
+  const reading = useInstrument(props, pollGates, 60000)
+  const [picked, pick] = createSignal()
+  function move(by) {
+    const board = reading().data
+    if (!board) return
+    const gates = board.gates
+    const i = gates.findIndex((g) => g.key === (picked() ?? board.top?.key ?? gates[0].key))
+    pick(gates[(i + by + gates.length) % gates.length].key)
+  }
+  return <Instrument {...props} pick={pick} keys={{ up: () => move(-1), down: () => move(1) }}
+    draw={(width) => holdPage(reading(), width, picked())} />
+}
+
+function Throughput(props) {
+  const reading = useInstrument(props, readThroughput, 300000)
+  const [span, choose] = createSignal("7d")
+  const [hidden, hide] = createSignal(new Set())
+  // Box-glyph lines by default (they read apart in every font); Braille's finer dots on `b`, as Stage Lines.
+  const [blocks, toggle] = createSignal(true)
+  function activate(key) {
+    if (SPANS.some((s) => s.key === key)) return choose(key)
+    const next = new Set(hidden())
+    if (!next.delete(key)) next.add(key)
+    hide(next)
+  }
+  const move = (by) => choose(SPANS[(SPANS.findIndex((s) => s.key === span()) + by + SPANS.length) % SPANS.length].key)
+  const keys = { left: () => move(-1), right: () => move(1), b: () => toggle(!blocks()) }
+  SPANS.forEach(({ key }, i) => { keys[i + 1] = () => choose(key) })
+  dailyKeys.forEach((key) => { keys[key[0]] = () => activate(key) })
+  const view = createMemo(() => {
+    const result = reading()
+    return { ...result, data: result.data && throughputOf({ stats: result.data, company: result.slug, span: span(), now: result.now }) }
+  })
+  return <Instrument {...props} keys={keys} activate={activate}
+    draw={(width, height) => flowPage(view(), width, height, span(), hidden(), blocks())} />
+}
+
+const evaluationTones = { brand: "accentText", accent: "info", muted: "ink2", ok: "done", warn: "amberText" }
+
+function evaluationPage(reading, width) {
+  const answer = reading.data?.unavailable ? null : reading.data
+  const frame = instrumentFrame(width, "EVALUATION  /  THE SYSTEM", { ...reading, data: answer, notice: reading.data?.unavailable ?? reading.notice })
+  if (answer) {
+    const wrap = (text, room) => wrapLines(text, room, Bun.stringWidth)
+    for (const row of evaluationRows({ answer, company: reading.slug, columns: frame.size, wrap, measure: Bun.stringWidth, ...evaluationTimes() })) {
+      frame.line(...row.map(({ text, role }) => partOf(text, role ? evaluationTones[role] : "ink")))
+    }
+    frame.line()
+  }
+  return frame.finish("PgUp/PgDn scroll  ·  Esc back")
+}
+
+function Evaluation(props) {
+  const reading = useInstrument(props, readEvaluation, 600000)
+  return <Instrument {...props} keys={{}} draw={(width) => evaluationPage(reading(), width)} />
+}
+
+const day = (at) => new Date(at).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })
+
+// VECTOR's record: every line it wrote for this company, newest first. Enter opens the ticket a line is about.
+function VectorRecord(props) {
+  const { context, close } = props
+  const c = () => colours(context)
+  const dims = useTerminalDimensions()
+  const width = () => Math.max(48, dims().width - 4)
+  const [state, setState] = createSignal({ state: "off" })
+  if (props.folder) onCleanup(props.feedFor(props.folder).subscribe(setState))
+  const vector = () => state().view?.vector
+  const lines = () => vector()?.lines ?? []
+  const [index, select] = createSignal(0)
+  let list
+  const move = (to) => {
+    if (!lines().length) return
+    select(Math.max(0, Math.min(lines().length - 1, to)))
+    list?.scrollChildIntoView(`vector-${index()}`, { inset: 1 })
+  }
+  const open = ticketVisitor(context)
+  const page = () => Math.max(1, Math.floor((list?.height || dims().height) / 3))
+  const visit = () => lines()[index()]?.url && open(lines()[index()])
+  const keys = {
+    up: () => move(index() - 1), k: () => move(index() - 1), down: () => move(index() + 1), j: () => move(index() + 1),
+    pageup: () => move(index() - page()), pagedown: () => move(index() + page()), home: () => move(0), end: () => move(Infinity),
+    return: visit, escape: close,
+  }
+  context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen, commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })) }))
+  const notice = () => {
+    if (state().state === "off") return "No company account configured or this is a personal folder."
+    if (state().state === "loading") return "Reading VECTOR's record…"
+    if (state().state === "unavailable" && !vector()) return `company view unavailable · ${state().why}`
+    if (!vector()) return "This company's store has no record of VECTOR's yet."
+    return lines().length ? null : NO_ROUND
+  }
+  return (
+    <box width="100%" height="100%" paddingX={1} backgroundColor={c().s1}>
+      <box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0}>
+        <text fg={c().ink}><span style={{ fg: c().accentText }}>{"▐>_▌"}</span><b>{" VECTOR"}</b>{` · ${fit(state().view?.name ?? state().company ?? "", width() - 42)}`}</text>
+        <text fg={state().state === "unavailable" ? c().amberText : c().ink2}>{state().at ? `${state().state === "unavailable" ? "~ As of" : "Updated"} ${clock(state().at)}` : ""}</text>
+      </box>
+      <Show when={vector()}><text fg={c().ink2} flexShrink={0} wrapMode="word">{vector().mode}</text></Show>
+      <Show when={notice()}><text fg={c().ink2} wrapMode="word">{notice()}</text></Show>
+      <scrollbox ref={list} flexGrow={1} flexBasis={0} marginY={1} scrollX={false}>
+        <For each={lines()}>{(line, i) => (
+          <box id={`vector-${i()}`} onMouseUp={() => (index() === i() ? visit() : select(i()))} backgroundColor={index() === i() ? c().s2 : undefined}>
+            <Show when={line.at && (i() === 0 || day(line.at) !== day(lines()[i() - 1].at))}><text fg={c().ink3} wrapMode="none">{day(line.at)}</text></Show>
+            <box flexDirection="row">
+              <text fg={c().ink3} width={10} flexShrink={0} wrapMode="none">{line.at ? clock(line.at) : ""}</text>
+              <text fg={line.kind === "not_moved" ? c().amberText : line.kind === "moved" ? c().done : c().ink} flexGrow={1} flexBasis={0} wrapMode="word">{line.text}</text>
+            </box>
+          </box>
+        )}</For>
+      </scrollbox>
+      <text fg={c().ink2} flexShrink={0} wrapMode="none">
+        <span style={{ fg: c().info }}>↑↓ j/k</span>{"  PgUp/Dn  Home/End  "}<span style={{ fg: c().info }}>Enter</span>{" open the ticket  Esc close"}
+      </text>
+    </box>
+  )
+}
+
+function registerTimeline(context, feedFor, useWork, Page, command, title) {
   const { router } = context.ui
-  const name = "ghost.next"
+  const name = `ghost.${command}`
   const isOpen = () => router.current().type === "plugin" && router.current().name === name
   function show() {
     if (isOpen()) return
@@ -1238,19 +1886,21 @@ function registerNextTurn(context, feedFor) {
     router.navigate({ type: "plugin", name, data: { folder, sessionID } })
   }
   context.keymap.layer(() => ({ mode: "global", commands: [
-    { id: name, title: "Next turn", group: "ghost", palette: true, slash: { name: "next" }, run: show },
+    { id: name, title, group: "ghost", palette: true, slash: { name: command }, run: show },
   ] }))
   return router.register({ name, render: ({ data }) => {
     const close = () => router.navigate(data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
-    return <NextTurn context={context} folder={data.folder} feedFor={feedFor} isOpen={isOpen} close={close} />
+    return <Page context={context} folder={data.folder} sessionID={data.sessionID} feedFor={feedFor} useWork={useWork} isOpen={isOpen} close={close} />
   } })
 }
 
 // ghost's own start screen. OpenCode's home screen draws its wordmark in no slot a plugin can claim, so on the home
-// screen ghost finds that wordmark among the screen's parts, by its own drawing (OpenCode 2.4.5's: four rows of
-// "█▀▀█ █▀▀█ ..."), hides it, and puts its start screen in the same place. Nothing is changed when the wordmark is not
-// found as expected (another OpenCode): the screen stays OpenCode's own. The prompt's sample question becomes
-// ghost's, and the footer (OpenCode's version) ghost's line.
+// screen ghost finds that wordmark among the screen's parts, by its own drawing (OpenCode 2.4.5's, in each of the three
+// forms it draws by the terminal's width), hides it, and puts its start screen in the same place, laid out for the
+// width (packages/brand start.js). Nothing is changed when the wordmark is not found as expected (another OpenCode):
+// the screen stays OpenCode's own. The prompt's sample question becomes ghost's, and the footer (OpenCode's version)
+// ghost's line. ghost loads in OpenCode's first plugin pass (bin/ghost.mjs, packages/brand tui-settings.js) and puts
+// the start screen in place as soon as the home screen is drawn, so OpenCode's wordmark is not seen first.
 const VERSION = (() => {
   try {
     return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version ?? null
@@ -1261,49 +1911,64 @@ const VERSION = (() => {
 const PLACEHOLDER = 'Ask the Lead… "What is in flight?"'
 
 function StartScreen(props) {
+  const dims = useTerminalDimensions()
   const c = () => colours(props.context)
-  const art = ART.medium.unicode
   const tone = (key) => ({ G: c().accentText, F: c().canvas, W: c().ink })[key] ?? c().ink3
   const lead = whoOf(null)
+  const layout = createMemo(() => startLayout({ columns: dims().width, rows: dims().height, version: VERSION, company: props.company(), lead: { glyph: lead.mark.glyph, tone: lead.mark.tone, name: lead.name } }))
+  const art = () => (layout().art ? ART[layout().art].unicode : { lines: [], map: [] })
+  // How many rows it takes, for the home footer to make room for (HomeFooter); none once it is gone.
+  createEffect(() => setStartRows(art().lines.length + layout().rows.length))
+  onCleanup(() => setStartRows(0))
   return (
     <box flexDirection="column" alignItems="center" flexShrink={0}>
-      <For each={art.lines}>
+      <For each={art().lines}>
         {(line, row) => (
           <text wrapMode="none">
             <For each={[...line]}>{(ch, col) => {
-              const key = art.map[row()][col()]
+              const key = art().map[row()]?.[col()]
               return <span style={{ fg: tone(key), bg: key === "F" ? c().accentText : undefined }}>{ch}</span>
             }}</For>
           </text>
         )}
       </For>
-      <text fg={c().ink3} wrapMode="none">
-        {`ghost ${VERSION ?? ""}`}
-        <Show when={props.company()}>{(name) => ` · ${name()}`}</Show>
-        {"  "}<Mark context={props.context} mark={lead.mark} /><span style={{ fg: c().ink2 }}>{` ${lead.name}`}</span>
-      </text>
-      <text fg={c().ink3} wrapMode="none">
-        <span style={{ fg: c().info }}>/tickets</span>{" open cards   "}
-        <span style={{ fg: c().info }}>/fleet</span>{" the fleet, live   "}
-        <span style={{ fg: c().info }}>ctrl+p</span>{" everything else"}
-      </text>
+      <For each={layout().rows}>
+        {(line) => (
+          <text fg={c().ink3} wrapMode="none">
+            <For each={line}>{(part) => <span style={{ fg: c()[part.tone] ?? c().ink3 }}>{part.text}</span>}</For>
+          </text>
+        )}
+      </For>
     </box>
   )
 }
+
+// When the home footer is drawn. OpenCode 2.4.5 draws its own only from 44 columns and 14 rows ("height>=14 &&
+// width>=44" in its home footer). Its home screen's column keeps the start screen and the prompt whole and squeezes
+// only the room around them, so on a terminal too short for all of it the footer is drawn over the rows above it:
+// the prompt's bottom border (seen at 20x16) or its status line. ghost's start screen is taller than OpenCode's
+// 4-row wordmark (6 to 8 rows), so the footer also waits until there is room for the start screen and the 9 rows
+// under it: OpenCode's gap row and the prompt's top padding, the prompt's 5 rows, its status line, and the footer.
+const FOOTER_MIN = { columns: 44, rows: 14 }
+const UNDER_START = 9
+const [startRows, setStartRows] = createSignal(0)
 
 // The home screen's footer, ghost's: its mark and who answers on the left, ghost's version on the right (in place
 // of OpenCode's own line and version).
 function HomeFooter(props) {
   const c = () => colours(props.context)
+  const dims = useTerminalDimensions()
   return (
-    <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
-      <HomeLine context={props.context} />
-      <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
-    </box>
+    <Show when={dims().width >= FOOTER_MIN.columns && dims().height >= FOOTER_MIN.rows && (!startRows() || dims().height >= startRows() + UNDER_START)}>
+      <box flexDirection="row" justifyContent="space-between" width="100%" paddingX={2} flexShrink={0}>
+        <HomeLine context={props.context} />
+        <text fg={c().ink3} wrapMode="none">{VERSION ? `ghost ${VERSION}` : "ghost"}</text>
+      </box>
+    </Show>
   )
 }
 
-const homeOwner = { current: null }
+const homeOwner = { current: null, drawn: null }
 
 function startScreen(context, feedFor) {
   let placed = null // { parent, logo, ours, dispose }
@@ -1350,7 +2015,7 @@ function startScreen(context, feedFor) {
     // Still in place: nothing to do.
     if (placed && placed.parent.getChildren?.().includes(placed.ours) && !placed.logo.visible) return
     restore()
-    const logo = findWordmark(context.renderer.root)
+    const logo = findHomeLogo(context.renderer.root)
     const parent = logo?.parent
     if (!logo || !parent?.add || !homeOwner.current) return
     const index = parent.getChildren().indexOf(logo)
@@ -1381,7 +2046,23 @@ function startScreen(context, feedFor) {
     } catch {}
   }, 500)
   timer.unref?.()
+  // And at once when the home screen is drawn (its footer, ghost's, says so): a look each frame until the wordmark has
+  // its size and is found, for up to a second, so it is never seen before ghost's start screen.
+  let soon = null
+  homeOwner.drawn = () => {
+    clearInterval(soon)
+    let tries = 60
+    soon = setInterval(() => {
+      try {
+        place()
+      } catch {}
+      if (placed || --tries <= 0 || context.ui.router.current().type !== "home") clearInterval(soon)
+    }, 16)
+    soon.unref?.()
+  }
   return () => {
+    homeOwner.drawn = null
+    clearInterval(soon)
     clearInterval(timer)
     follow(false)
     restore()
@@ -1390,36 +2071,85 @@ function startScreen(context, feedFor) {
 
 // The session on screen, for ghost to say how to go on with it once OpenCode has quit (bin/ghost.mjs, packages/brand
 // epilogue.js): { version, session, title } while a session is open, nothing on the home screen. Written only when it
-// changes, and only when ghost asked for it (GHOST_EXIT_NOTE).
+// changes, and only when ghost asked for it (GHOST_EXIT_NOTE). OpenCode's own epilogue is held back as it quits, and
+// the session it named is the last note, marked `held`, so ghost knows nothing of OpenCode's reached the terminal.
 function exitNote(context) {
   const file = process.env.GHOST_EXIT_NOTE
   if (!file) return () => {}
+  const nonce = process.env.GHOST_EXIT_NONCE ?? null
   let last = null
+  let held = false
+  const put = (text) => {
+    if (text === last) return
+    last = text
+    try {
+      // A new file of this process's own each time (never one already there, nor a link), then put in place.
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+      fs.writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+      fs.renameSync(temp, file)
+    } catch {
+      last = null
+      try {
+        fs.rmSync(file, { force: true })
+      } catch {}
+    }
+  }
+  // OpenCode writes its epilogue after the plugins' screens are gone, so the hold stays for the rest of the process.
+  holdEpilogue(process.stdout, (found) => {
+    held = true
+    put(JSON.stringify({ version: context.app.version, session: found.session, title: found.title, nonce, held: true }))
+  })
   return createRoot((dispose) => {
     createEffect(() => {
       const route = context.ui.router.current()
       const session = route.type === "session" ? context.data.session.get(route.sessionID) : null
       // The home screen is a note too ({ session: null }), written over the last one, so a session left earlier is
       // never taken for the one on screen; if it can't be written, the old note is removed instead.
-      const nonce = process.env.GHOST_EXIT_NONCE ?? null
       const text = JSON.stringify(session ? { version: context.app.version, session: session.id, title: session.title ?? "", nonce } : { version: context.app.version, session: null, nonce })
-      if (text === last) return
-      last = text
-      try {
-        // A new file of this process's own each time (never one already there, nor a link), then put in place.
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-        const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
-        fs.writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
-        fs.renameSync(temp, file)
-      } catch {
-        last = null
-        try {
-          fs.rmSync(file, { force: true })
-        } catch {}
-      }
+      if (!held) put(text)
     })
     return dispose
   })
+}
+
+// An order you type to your ghost yourself ("stop GS-12") may go to your company as yours: ghost's screen notes it as
+// you press Enter on it in the prompt, before OpenCode sends it (packages/account said.js says why only there).
+function typedNote(context) {
+  const file = process.env[TYPED]
+  if (!file) return () => {}
+  const keys = createKeys()
+  const input = context.renderer.keyInput
+  const heard = (key) => keys.pressed(key)
+  input?.on?.("keypress", heard)
+  const pressed = () => {
+    try {
+      const text = context.renderer.currentFocusedEditor?.plainText
+      const typed = keys.typed(text)
+      keys.sent()
+      if (!typed) return false
+      const route = context.ui.router.current()
+      noteTyped(file, { text, session: route.type === "session" ? route.sessionID : null })
+    } catch {}
+    return false // the key goes on to OpenCode, whose prompt sends the message
+  }
+  context.keymap.layer(() => ({ mode: "global", priority: 1000, commands: [{ bind: "return", run: pressed }] }))
+  return () => input?.off?.("keypress", heard)
+}
+
+// A code block marked `bars` in an answer, drawn as bars once it is whole (packages/company bars.js); OpenCode's own
+// block when it holds no chart, or when OpenCode's renderer is not there or not as we know it.
+function charts(context) {
+  try {
+    return context.markdown?.registerCodeBlockRenderer("bars", (block, { defaultRender }) => {
+      if (block.closed === false) return defaultRender()
+      try {
+        const lines = barLines(block.text, { columns: Math.max(40, (context.renderer.width ?? 80) - 12), measure: (text) => Bun.stringWidth(text) })
+        if (lines) return new TextRenderable(context.renderer, { content: lines.join("\n"), fg: context.theme.text.base, width: "100%", height: lines.length, wrapMode: "none", marginTop: 1, flexShrink: 0 })
+      } catch {}
+      return defaultRender()
+    })
+  } catch {}
 }
 
 export default {
@@ -1427,6 +2157,8 @@ export default {
   setup(context) {
     const [panel, update] = context.storage.store("ghost.company", { initial: { collapsed: false } })
     const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
+    const offTyped = typedNote(context)
+    charts(context)
     context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
 
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
@@ -1436,11 +2168,21 @@ export default {
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
-    const offs = [registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip), registerNextTurn(context, feedFor), startScreen(context, feedFor), exitNote(context)]
+    const offs = [
+      registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip),
+      registerTimeline(context, feedFor, useWork, NextTurn, "next", "Next turn"),
+      registerTimeline(context, feedFor, useWork, StageLines, "stages", "Stage lines"),
+      registerTimeline(context, feedFor, useWork, HoldBoard, "holds", "Why it waits"),
+      registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
+      registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
+      registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
+      startScreen(context, feedFor), exitNote(context), offTyped,
+    ]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {
         // The home screen's own owner: the start screen is drawn with it, so it has the screen's renderer.
         homeOwner.current = getOwner()
+        homeOwner.drawn?.()
         return <HomeFooter context={context} />
       } }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),

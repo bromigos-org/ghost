@@ -101,3 +101,56 @@ test("guard options turn parts off", async () => {
   assert.equal(r.events("claim.checked").length, 0)
   assert.match(r.events("note").at(-1).data.text, /, and changing approach did not help\./)
 })
+
+test("in `ghost run` the terminal says the loop guard stopped it, and why, before the run is interrupted", async () => {
+  const order = []
+  const write = process.stderr.write
+  const before = process.env.GHOST_RUN
+  process.env.GHOST_RUN = "1"
+  process.stderr.write = (text) => (order.push(["said", String(text)]), true)
+  try {
+    const r = rig()
+    const interrupt = r.calls.push.bind(r.calls)
+    r.calls.push = (entry) => (order.push(entry), interrupt(entry))
+    await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
+    await r.loop()
+  } finally {
+    process.stderr.write = write
+    if (before === undefined) delete process.env.GHOST_RUN
+    else process.env.GHOST_RUN = before
+  }
+  assert.deepEqual(order, [["said", "ghost: the loop guard stopped this run: Builder kept making the same shell call (3 times in a row).\n"], ["interrupt"]])
+})
+
+test("through the translator: reads of different parts of one file are no loop; the same part three times is", async () => {
+  const { createTranslator } = await import("../lib/translate.js")
+  const r = rig()
+  const translator = createTranslator({ log: { emit: (session, type, data, options) => r.emit(type, data, options?.actor ?? "engine") }, sessionInfo: async () => ({ agent: "reviewer" }) })
+  await r.emit("session.started", { job: "reviewer", model: "local" })
+  const read = async (id, input) => {
+    await translator.handle({ type: "session.tool.input.started", data: { sessionID: "s1", id, name: "read" } })
+    await translator.handle({ type: "session.tool.called", data: { sessionID: "s1", id, name: "read", input } })
+  }
+  for (const [n, offset] of [[1, 11489], [2, 11781], [3, 12000]]) await read(`r${n}`, { filePath: "planner.py", offset, limit: 135 })
+  await r.runner.idle()
+  assert.deepEqual(r.events("run.guarded"), [], "different lines: reading on")
+  assert.equal(new Set(r.events("tool.started").map((e) => e.data.key)).size, 3)
+  for (const n of [4, 5]) await read(`r${n}`, { filePath: "planner.py", offset: 13000, limit: 135 })
+  await r.runner.idle()
+  assert.deepEqual(r.events("run.guarded"), [], "the same lines twice: not yet")
+  await read("r6", { filePath: "planner.py", offset: 13000, limit: 135 })
+  await r.runner.idle()
+  assert.deepEqual(r.events("run.guarded").map((e) => [e.data.kind, e.data.tool]), [["repeat_call", "read"]], "the third time: a loop")
+})
+
+test("the same shell command with other words about itself is the same call", async () => {
+  const { inputKey } = await import("../lib/translate.js")
+  assert.equal(inputKey({ command: "npm test", description: "Run the tests" }, "shell"), inputKey({ command: "npm test", description: "Again" }, "shell"))
+  assert.notEqual(inputKey({ title: "One", description: "a" }, "file_ticket"), inputKey({ title: "Two", description: "a" }, "file_ticket"), "another title: another call")
+  assert.notEqual(inputKey({ title: "One", description: "a" }, "file_ticket"), inputKey({ title: "One", description: "b" }, "file_ticket"), "another description: another call")
+  assert.equal(inputKey({ command: "npm test", title: "x" }, "bash"), inputKey({ command: "npm test", title: "y" }, "bash"), "a shell's title is its own words too")
+  assert.notEqual(inputKey({ command: "npm test" }), inputKey({ command: "npm run lint" }))
+  assert.equal(inputKey({ limit: 135, offset: 1, filePath: "x" }), inputKey({ filePath: "x", offset: 1, limit: 135 }), "any key order")
+  assert.match(inputKey({ filePath: "x" }), /^[0-9a-f]{16}$/)
+  assert.notEqual(inputKey({ filePath: "x" }), (await import("node:crypto")).createHash("sha256").update('{"filePath":"x"}').digest("hex").slice(0, 16), "keyed: no guess can be checked against the record")
+})

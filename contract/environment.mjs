@@ -23,8 +23,34 @@ const PROBE = path.join(HERE, "environment-probe.mjs")
 const secret = (name) => `sk-${name}-${crypto.randomBytes(16).toString("hex")}`
 const text = (message) => (typeof message?.content === "string" ? message.content : (message?.content ?? []).map((part) => part?.text ?? "").join("\n"))
 
-// The Lead hands the probe to the Builder; the Builder runs it in a shell, then in a monitor.
-const script = (dir) => (body) => {
+// The Lead hands the probe to the Builder; the Builder runs it in a shell, then in a monitor. With the keys kept where
+// ghost keeps them, the probe also prints them at the end, as a program that found them would: every request to a
+// model is searched for them (a tool's result and a monitor's message reach it with them blanked). OpenCode's own
+// database keeps a running program's output as it comes, before any plugin sees it, so there the printed keys are
+// left to docs/reference.md ("What this can't do"); with the keys from the environment the probe prints nothing, and
+// the database is held to holding none.
+const toModel = []
+const monitorSeen = { blanked: false }
+// Every request either stand-in model got, refused ones too, as it came: each key, as it is or escaped any way JSON can
+// write it (its strings decoded), counts as sent.
+const inspector = (secrets) => (raw) => {
+  // Every JSON string literal on its own (a name, a value, a duplicated property's too), decoded.
+  const decoded = (raw.match(/"(?:[^"\\]|\\.)*"/g) ?? [])
+    .map((literal) => {
+      try {
+        return JSON.parse(literal)
+      } catch {
+        return ""
+      }
+    })
+    .join("\n")
+  for (const [name, value] of Object.entries(secrets)) if (raw.includes(value) || decoded.includes(value)) toModel.push(name)
+}
+const script = (dir, secrets = {}) => (body) => {
+  for (const message of body.messages ?? []) {
+    const said = typeof message?.content === "string" ? message.content : JSON.stringify(message?.content ?? "")
+    if (said.includes("<monitor") && said.includes("PROBED [key held by ghost]")) monitorSeen.blanked = true
+  }
   const system = (body.messages ?? []).filter((m) => m.role === "system").map(text).join("\n")
   const convo = (body.messages ?? []).filter((m) => m.role !== "system")
   const tools = (body.tools ?? []).map((tool) => tool.function?.name ?? tool.name)
@@ -54,8 +80,11 @@ async function wayIn(name, { binary, start, keyIn }) {
   for (const folder of [dir, project, path.join(home, "config", "ghost-shift")]) fs.mkdirSync(folder, { recursive: true })
   const secrets = { gateway: secret("gateway"), desk: secret("desk"), tickets: secret("tickets"), account: secret("account") }
   fs.writeFileSync(path.join(dir, "secrets.json"), JSON.stringify(secrets))
-  const gateway = await startFakeModel({ key: secrets.gateway, answer: script(dir), models: ["chatgpt-main"] })
-  const desk = await startFakeModel({ key: secrets.desk, answer: script(dir), models: ["desk-model"] })
+  toModel.length = 0
+  const lateLeak = []
+  monitorSeen.blanked = false
+  const gateway = await startFakeModel({ key: secrets.gateway, answer: script(dir, secrets), models: ["chatgpt-main"], inspect: inspector(secrets) })
+  const desk = await startFakeModel({ key: secrets.desk, answer: script(dir, secrets), models: ["desk-model"], inspect: inspector(secrets) })
   const kept = path.join(home, "config", "ghost-shift")
   fs.writeFileSync(path.join(kept, "ghost.json"), JSON.stringify({
     gateway: { url: gateway.url, key: "file" },
@@ -66,7 +95,7 @@ async function wayIn(name, { binary, start, keyIn }) {
     mirror: false,
   }))
   fs.writeFileSync(path.join(kept, "companies.json"), JSON.stringify({ companies: {} }))
-  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"), XDG_STATE_HOME: path.join(home, "state"), XDG_CACHE_HOME: path.join(home, "cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: binary, GHOST_MIRROR: "off", PROBE_KEPT: "yours", BROMIGOS_TOKEN: secrets.account }
+  const env = { PATH: process.env.PATH, HOME: home, TERM: "xterm-256color", LANG: "C.UTF-8", TMPDIR: os.tmpdir(), XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"), XDG_STATE_HOME: path.join(home, "state"), XDG_CACHE_HOME: path.join(home, "cache"), XDG_RUNTIME_DIR: runtime, GHOST_OPENCODE: binary, GHOST_MIRROR: "off", PROBE_KEPT: "yours", PROBE_PRINTS: keyIn === "file" ? "1" : "", BROMIGOS_TOKEN: secrets.account }
   if (keyIn === "file") for (const [file, value] of [["gateway.key", secrets.gateway], ["server-desk.key", secrets.desk], ["tickets.key", secrets.tickets]]) fs.writeFileSync(path.join(kept, file), value, { mode: 0o600 })
   else Object.assign(env, { GHOST_GATEWAY_KEY: secrets.gateway, GHOST_SERVER_DESK_KEY: secrets.desk, GHOST_TICKETS_KEY: secrets.tickets })
 
@@ -98,10 +127,20 @@ async function wayIn(name, { binary, start, keyIn }) {
         leak.push(...seen.found.map((entry) => `${where}: ${entry}`))
       }
     }
+    // The monitor's message did reach the model, blanked (so a key's absence below means something); then every
+    // request so far is judged, the late ones too.
+    if (keyIn === "file" && !(await until(() => monitorSeen.blanked, 30_000))) problems.push("the monitor's output never reached the model with the keys blanked")
     // Nothing ghost or OpenCode wrote holds a key either (the key files themselves aside).
     const walk = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : entry.isFile() ? [path.join(folder, entry.name)] : []))
     for (const file of walk(home)) {
       if (/\.key$|secrets\.json(\.env)?$/.test(file)) continue
+      // OpenCode's database, which holds a program's output and your plans: yours alone to read.
+      if (/\/ghost\.db(-wal|-shm|-journal)?$/.test(file) && process.platform !== "win32") {
+        try {
+          if (fs.statSync(file).mode & 0o077) problems.push(`${path.relative(home, file)} can be read by others (${(fs.statSync(file).mode & 0o777).toString(8)})`)
+        } catch {}
+      }
+      if (keyIn === "file" && /\/ghost\.db(-wal|-shm|-journal)?$/.test(file)) continue
       // The session still runs: the database's side files come and go under the scan.
       let body
       try {
@@ -112,7 +151,8 @@ async function wayIn(name, { binary, start, keyIn }) {
       }
       for (const [key, value] of Object.entries(secrets)) if (body.includes(value)) leak.push(`${key} in ${path.relative(home, file)}`)
     }
-    return { name, keyIn, ok: !problems.length && !leak.length, problems, leak }
+    // The model requests are judged in `finally`, after the models close (lateLeak): read when the result is used.
+    return { name, keyIn, problems, get leak() { return [...leak, ...lateLeak] }, get ok() { return !this.problems.length && !this.leak.length } }
   } finally {
     try {
       process.kill(-child.pid, "SIGTERM")
@@ -121,9 +161,13 @@ async function wayIn(name, { binary, start, keyIn }) {
     try {
       process.kill(-child.pid, "SIGKILL")
     } catch {}
+    // Ended, not only told to: its folders are deleted below.
+    await until(() => child.exitCode !== null || child.signalCode !== null, 5000)
     await Promise.all([gateway.close(), desk.close()])
+    // Every request the models got, the ones during teardown included, judged once nothing more can come.
+    for (const key of new Set(toModel)) lateLeak.push(`${key} reached the model in a tool's output`)
     fs.closeSync(log)
-    fs.rmSync(runtime, { recursive: true, force: true })
+    fs.rmSync(runtime, { recursive: true, force: true, maxRetries: 5 })
     if (process.argv.includes("--keep")) console.log(`kept ${home}`)
     else fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
@@ -153,7 +197,7 @@ for (const keyIn of ["file", "environment"])
   for (const [name, start] of ways.filter(([way]) => !only || way === only)) {
     const result = await wayIn(name, { binary, start, keyIn })
     if (!result.ok) failed++
-    console.log(`${result.ok ? "PASS" : "FAIL"}  ghost ${name}, keys from ${keyIn === "file" ? "where ghost keeps them" : "the environment"}: a job's shell, monitor and MCP server hold none of them${result.ok ? "" : `\n      ${[...result.problems, ...result.leak].join("\n      ")}`}`)
+    console.log(`${result.ok ? "PASS" : "FAIL"}  ghost ${name}, keys from ${keyIn === "file" ? "where ghost keeps them" : "the environment"}: a job's shell, monitor and MCP server hold none of them, OpenCode's /proc is closed to them, and the model never gets one back${result.ok ? "" : `\n      ${[...result.problems, ...result.leak].join("\n      ")}`}`)
   }
 console.log(`environment ${failed ? `FAILED (${failed} of ${ways.length * 2})` : "passed"} on OpenCode ${version}`)
 process.exitCode = failed ? 1 : 0

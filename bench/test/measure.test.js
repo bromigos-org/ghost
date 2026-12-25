@@ -107,3 +107,11 @@ test("every role plays the bench model, so the Builder's quick lane has a live a
   // Before the map, the same gateway left no job a live agent (b2's first run).
   assert.equal(liveRows(new Set(["hive"]), { provider: "bench" }).size, 0)
 })
+
+test("the bench compares calls as the guard does: by key where the event has one", () => {
+  const read = (key) => ev("tool.started", { tool: "read", summary: "planner.py", key })
+  const different = measure([...run(read("a"), read("b"), read("c"))])
+  assert.deepEqual([different.loops, different.stuck], [0, ["no_answer"]], "three parts of one file: no loop")
+  const same = measure([...run(read("a"), read("a"), read("a"))])
+  assert.deepEqual([same.loops, same.stuck], [1, ["repeat_call", "no_answer"]])
+})

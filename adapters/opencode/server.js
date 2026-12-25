@@ -35,7 +35,7 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
-import { authorize, heldEnv, keyFor, takeKeys } from "../../packages/keys/src/index.js"
+import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
 import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { instructionText } from "../../packages/trust/src/index.js"
@@ -48,6 +48,7 @@ import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
+import { companyResolver, PERSONAL } from "../../packages/transfer/src/mirror.js"
 import { liveSigner, ownerProofHook } from "./lib/ownerproof.js"
 
 export const id = "ghost-shift.harness"
@@ -71,6 +72,7 @@ export const TOOL = "delegate"
 //   fallover:  when a plan runs out, move the session to the next model of its job's chain (default on;
 //              false turns it off): { minRetryMs, holdMs, plans: { "<rung or prefix*>": plan }, chains:
 //              { "<job>" or "<job>:<lane>": [rungs] } } (lib/fallover.js, packages/jobs/src/plans.js)
+//   spentFile: where the plans that ran out are remembered between ghosts (packages/jobs/src/spent.js)
 //   mcpReadOnly: { "<server>": ["<tool>"] }: the MCP tools read-only jobs may call (ghost.json readOnlyTools);
 //              every other MCP tool is denied to them
 //   jobs:      { "<job>": { shell } }: ghost.json's changes to a job's shell (packages/jobs policyOf), such as
@@ -99,9 +101,9 @@ export const TOOL = "delegate"
 //              default 20; 0 for none)
 //   company, companyFolders: which company a mirrored session's project belongs to (ghost.json; else
 //              GHOST_COMPANY, else "personal"; packages/transfer/src/mirror.js)
-export function liveRows(available, options = {}, down = null) {
+export function liveRows(available, options = {}, down = null, spent = null) {
   const names = serverMap(options).names
-  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}) })
+  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}), ...(spent ? { spent } : {}) })
   return new Map(rows.filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
 }
 
@@ -197,21 +199,26 @@ async function leadAnswers(ctx, sessionID, jobsReady) {
 export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
-  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it.
+  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it, and its
+  // /proc entries that would show its memory close to those programs.
   await takeKeys()
+  await nonDumpable()
   let routes = Array.isArray(options.available) ? new Set(options.available) : null
   const registrations = []
   const hub = hubFor(options, { applySteer, tool: TOOL })
   const servers = hub.servers
   // Servers that are down now (at start, or since) are skipped for the agents' own picks too.
   const down = () => hub.fallover?.book.downServers() ?? new Set()
-  let live = liveRows(routes, options, down())
+  // So are the plans an earlier ghost saw run out.
+  const spent = () => hub.fallover?.spent() ?? null
+  let live = liveRows(routes, options, down(), spent())
   const log = hub.log
   const detach = await hub.attach({ ctx, live: () => live, routes: () => routes })
-  // A server went down or answers again: re-pick each agent's model, then reload the agent list.
-  const offServers = servers.on
+  // A server went down or answers again, or a remembered plan is no longer held: re-pick each agent's model, then
+  // reload the agent list.
+  const offServers = servers.on || spent()
     ? hub.onServers(async () => {
-        live = liveRows(routes, options, down())
+        live = liveRows(routes, options, down(), spent())
         await ctx.agent.reload()
       })
     : () => {}
@@ -314,10 +321,22 @@ export async function setup(ctx) {
             const info = await ctx.session.get({ sessionID })
             return (info?.data ?? info)?.agent ?? null
           },
+          // What the person typed in this session themselves, and the company its folder belongs to.
+          said: hub.said,
+          companyOf: async (sessionID) => {
+            const info = await ctx.session.get({ sessionID })
+            const folder = (info?.data ?? info)?.location?.directory
+            const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
+            return folder && own !== PERSONAL ? own : null
+          },
         }),
       ),
     )
   }
+
+  // What a tool gives back carries no key ghost holds, to the model or into the session's history.
+  // OpenCode's own copy of a shell's output on disk gets the same, in place.
+  if (typeof ctx.tool?.hook === "function") registrations.push(await ctx.tool.hook("execute.after", (event) => (blankToolOutput(event), blankShellFiles())))
 
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
   // With a repository's settings left out (packages/trust), OpenCode reads none of its AGENTS.md files either. They
@@ -352,8 +371,10 @@ export async function setup(ctx) {
     registrations.push(await ctx.session.hook("experimental.idle", (event) => hub.runWait.idle(event)))
   }
   // Each server's key, on its way out, for that server only (packages/keys).
-  for (const id of new Set([provider, ...Object.values(options.servers ?? {}).filter((entry) => entry?.url).map((entry) => entry.provider)]))
-    registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))
+  const ids = new Set([provider, ...Object.values(options.servers ?? {}).filter((entry) => entry?.url).map((entry) => entry.provider)])
+  for (const id of ids) registrations.push(await ctx.session.hook("http.request", (event) => authorize(event, id), { providerID: id }))
+  // And no key ghost holds goes to any model inside a request: a monitor's output reaches the model as a message.
+  registrations.push(await ctx.session.hook("http.request", (event) => blankRequest(event)))
   registrations.push(
     await ctx.session.hook("prompt", async (event) => {
       if (options.lead !== false && live.has("lead")) await leadAnswers(ctx, event.sessionID, jobsReady).catch((error) => console.error(`ghost: ${error.message}`))
@@ -377,7 +398,7 @@ export async function setup(ctx) {
         }
         if (closed || !found || found.size === 0) return
         routes = found
-        live = liveRows(routes, options, down())
+        live = liveRows(routes, options, down(), spent())
         await ctx.agent.reload()
       })().catch(() => {})
 
