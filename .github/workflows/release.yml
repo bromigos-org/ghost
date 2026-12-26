@@ -4,6 +4,8 @@ name: Release
 # that tag, after the tests pass and the packed package installs and runs. install.sh installs from the
 # latest release while the package isn't on npm, and checks it against that sha256.
 #
+# The notes are the merged pull requests' titles since the last tag, grouped (scripts/release.mjs notes).
+#
 # Never without a Mac: the macOS job (mac.yml) must have passed on this very commit. When main's run already
 # passed on it, that counts; else it runs here first. With no macOS runner free, the release waits and the job is
 # asked for again (macos-retry.yml).
@@ -11,6 +13,14 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # release-tag.yml and release-schedule.yml start it on the tag they pushed (a tag pushed with a workflow's own
+  # token starts nothing), naming the commit they checked
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "The commit the tag must name (the run refuses any other)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -18,6 +28,7 @@ permissions:
 jobs:
   before:
     name: Has this commit passed on a Mac?
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -58,17 +69,23 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the tags, for the notes
           persist-credentials: false
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: The tag matches package.json's version
+      # The version is the tag's: the release schedule tags main's head without a version commit, so
+      # package.json may say an older one. Never a newer one.
+      - name: The version, from the tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          node -e 'process.exit(/^v\d+\.\d+\.\d+$/.test(process.argv[1]) ? 0 : 1)' "$TAG" || { echo "::error::$TAG isn't a release version (vX.Y.Z)"; exit 1; }
           version=$(node -p 'require("./package.json").version')
-          [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG but package.json says $version"; exit 1; }
+          [ "$(printf '%s\n%s\n' "$version" "${TAG#v}" | sort -V | tail -n 1)" = "${TAG#v}" ] || { echo "::error::tag $TAG but package.json says $version, a newer version"; exit 1; }
+          npm pkg set version="${TAG#v}"
+          echo "version ${TAG#v} (package.json said $version)"
       - name: Run the unit tests
         run: npm test
       - name: Pack, and write the sha256
@@ -81,13 +98,33 @@ jobs:
         run: |
           npm install --global --prefix "$RUNNER_TEMP/try" --no-audit --no-fund ./bromigos-ghost.tgz
           "$RUNNER_TEMP/try/bin/ghost" --help > /dev/null
+      - name: The notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            node scripts/release.mjs notes --to "$TAG"
+            echo
+            echo "Install: curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --version ${TAG#v}"
+            echo
+            echo "bromigos-ghost.tgz is the npm package (npm pack of this tag); bromigos-ghost.tgz.sha256 is its checksum, which install.sh checks. On bromigOS, \`bromigos update\` brings it a few hours later."
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+      # the tag still names the commit built here: a tag moved meanwhile publishes nothing
+      - name: The tag hasn't moved
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          WANT: ${{ inputs.sha }}
+        run: |
+          [ -z "$WANT" ] || [ "$WANT" = "$SHA" ] || { echo "::error::$TAG names $SHA, not $WANT as checked: publishing nothing"; exit 1; }
+          remote=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" "refs/tags/$TAG^{}") || { echo "::error::the remote tag couldn't be read"; exit 1; }
+          at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG" '$2 == t || $2 == t"^{}" {c = $1} END {print c}')
+          [ "$at" = "$SHA" ] || { echo "::error::$TAG now names ${at:-nothing}, not $SHA: publishing nothing"; exit 1; }
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" bromigos-ghost.tgz bromigos-ghost.tgz.sha256 \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ghost $TAG" \
-            --notes "Install: curl -fsSL https://bromigos.org/ghost/install.sh | sh -s -- --version ${TAG#v}
-
-          bromigos-ghost.tgz is the npm package (npm pack of this tag); bromigos-ghost.tgz.sha256 is its checksum, which install.sh checks."
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ghost $TAG" --notes-file "$RUNNER_TEMP/notes.md"

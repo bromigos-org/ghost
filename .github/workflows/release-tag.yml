@@ -1,0 +1,86 @@
+name: release-tag
+
+# Tags a version made by hand: when a version pull request ("ghost X.Y.Z", package.json only) has merged,
+# its merge commit on main gets the tag vX.Y.Z, and the release (release.yml) and npm
+# (publish.yml) workflows are started on that tag. A tag pushed with the workflow's own token starts no
+# workflow by itself, so this starts them; a tag pushed by hand still starts them as before.
+# By hand: a dry run unless dry run is off, which says what it would tag. Run again by hand (dry run off) when a
+# version's release never came: a tag already on main's head with no GitHub Release starts the release again. A
+# GitHub Release that came without its npm publish is publish.yml run by hand on the tag.
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what it would tag, tag nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the tag
+      actions: write # start release.yml and publish.yml on it
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
+    steps:
+      # main as a branch; tag-due reads the commit a push run was for (even when main has moved on since), or
+      # main's head by hand, from git. Only a commit on main is tagged (tag-due checks it).
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Is this a version to tag?
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: node scripts/release.mjs tag-due ${SHA:+--sha "$SHA"}
+      - name: Tag, and start the release
+        if: steps.due.outputs.tag != ''
+        env:
+          TAG: ${{ steps.due.outputs.tag }}
+          SHA: ${{ steps.due.outputs.sha }}
+          EXISTING: ${{ steps.due.outputs.existing }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if [ -n "$DRY_RUN" ]; then echo "would: ${EXISTING:+(tagged already) }tag $TAG on ${SHA%"${SHA#???????}"}, then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # no newer release tagged since the check: an old version is never tagged or released again
+          remote=$(git ls-remote --tags origin 'v*') || { echo "::error::the remote's tags couldn't be read: not tagging"; exit 1; }
+          highest=$(printf '%s\n' "$remote" | grep -v '\^{}$' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ -n "$highest" ] && [ "$highest" != "$TAG" ] && [ "$(printf '%s\n%s\n' "$highest" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]; then
+            echo "$highest is newer than $TAG: not tagging or releasing it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          if [ -n "$EXISTING" ]; then  # a retry releases the tag only while it still names the commit checked
+            at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG" '$2 == t || $2 == t"^{}" {c = $1} END {print c}')
+            [ "$at" = "$SHA" ] || { echo "::error::$TAG now names ${at:-nothing}, not $SHA: not releasing it"; exit 1; }
+          fi
+          if [ -z "$EXISTING" ]; then
+            git config user.name "ghost release"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "ghost ${TAG#v}" "$SHA"
+            git push -q origin "refs/tags/$TAG"
+          fi
+          gh workflow run release.yml -R "$REPO" --ref "$TAG" -f sha="$SHA"
+          gh workflow run publish.yml -R "$REPO" --ref "$TAG" -f sha="$SHA"
+          echo "Tagged $TAG on ${SHA%"${SHA#???????}"}; release.yml and publish.yml started" | tee -a "$GITHUB_STEP_SUMMARY"
