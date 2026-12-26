@@ -12,21 +12,13 @@ name: CI
 # the manifest, platform checks), and keeps the issue "macOS CI is red" up to date; release.yml never releases a
 # commit that has not passed there.
 #
-# On GitHub, GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
+# GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
 
 on:
   push:
     branches: [main]
   pull_request:
   merge_group:
-  # The lab forge's checks call this file (.forgejo/workflows/lab-checks.yml), with a runner of its own, on a branch before it
-  # reaches GitHub. GitHub never starts it this way.
-  workflow_call:
-    inputs:
-      runner:
-        description: The runner every job asks for. Empty is each job's own, which GitHub has.
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -38,7 +30,7 @@ concurrency:
 jobs:
   privacy:
     name: Nothing private in the tree
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check out
@@ -54,7 +46,7 @@ jobs:
 
   unit:
     name: Unit tests (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ inputs.runner || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -77,7 +69,7 @@ jobs:
 
   install:
     name: Installer in a clean home (${{ matrix.os }})
-    runs-on: ${{ inputs.runner || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -93,24 +85,13 @@ jobs:
         with:
           node-version: 24
       - name: Shellcheck the installer and the macOS scripts
-        run: shellcheck install.sh scripts/macos-ci-issue.sh scripts/mac-runs.sh
+        run: shellcheck install.sh scripts/macos-ci-issue.sh scripts/mac-runs.sh scripts/install-check.sh .forgejo/ready.sh
       - name: Install this commit's package with install.sh, then uninstall it
-        run: |
-          set -eu
-          tarball="$PWD/$(npm pack --silent | tail -n 1)"
-          export HOME="$RUNNER_TEMP/home"
-          mkdir -p "$HOME"
-          GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
-          grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
-          "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
-          grep -q ' @lead$' "$RUNNER_TEMP/doctor.log"
-          ls "$HOME/.local/share/ghost-shift/hosts/"
-          sh install.sh --uninstall
-          test ! -e "$HOME/.local/bin/ghost"
+        run: sh scripts/install-check.sh
 
   latest:
     name: Contract on OpenCode latest
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       version: ${{ steps.contract.outputs.version }}
@@ -131,7 +112,7 @@ jobs:
     name: Say when the pin can move
     needs: latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check out

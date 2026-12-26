@@ -487,8 +487,8 @@ it appears.
   brief has the last words of the newest 10 (read from each file's last 64 KB), and any one can be read in
   full, read-only, from its session.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
-  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
-  `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
+  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project, each as it
+  really is when it is reached through a link; a job's own worktree counts as its repository), else `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
   `personal` bucket of its own; ghost never guesses a company. `ghost dossiers`, `ghost evaluate`, `ghost history` and
   `ghost continue` follow the same rule for the folder you type them in, unless you give `--company`. Each company's mirrors, histories and
   bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
@@ -930,8 +930,8 @@ may do without asking. OpenCode 2.4 loads them without a question. ghost leaves 
 - **`ghost trust`** shows them and your answer. `--yes` and `--no` answer, `--forget` has ghost ask again, and `--list`
   shows every answer. Answers are kept in `$XDG_STATE_HOME/ghost-shift/trusted.json`.
 
-A yes is for exactly what was shown. ghost keeps it with a digest of every settings file, everything in `.opencode/`
-and the files the settings name, so a later change, such as one from `git pull`, asks again. ghost doesn't read
+A yes is for exactly what was shown. ghost keeps it as a digest of each settings file, of everything in `.opencode/`
+and of the files the settings name, so a later change, such as one from `git pull`, asks again. ghost doesn't read
 settings again while it runs. It can't follow what those programs load or download themselves.
 
 **With no, ghost still works fully.** Your own models, jobs, MCP servers and permissions apply. The model still gets
@@ -941,13 +941,27 @@ wants to run as you would with any repository. One exception: a plugin made for 
 `ghost run` works.
 
 After a yes the repository's settings load as they do in OpenCode, with one limit: ghost's keys and your prompts go
-only to the addresses you connected, whatever the settings say. A session started over the control socket in
-another folder that has settings of its own needs a yes for that folder too. `contract/trust.mjs` checks all this.
+only to the addresses you connected, whatever the settings say. `contract/trust.mjs` checks all this.
+
+**In other folders**, a ghost that loads settings loads only what you allowed there too. Folders are compared as they
+really are: a link counts as where it leads, and a job's own worktree as the repository it was made from.
+
+- **A job for another repository or a subfolder** with settings you haven't allowed: ghost asks on its screen, once,
+  and shows what they would run. Only that job waits. With yes it gets them. With no, or with nobody at the screen
+  (`ghost run`, `ghost serve`, a session started over the control socket), it works in a worktree of its own without
+  them, and its report says so. If ghost can't make a worktree there, the job doesn't start and the Lead is told why.
+- **Settings a job changed in its own worktree** are not loaded there. A later message to that job, after a restart of
+  ghost, takes them out of the folder first; its commits keep them. If they are in no commit, the message is refused.
+- **A session started over the control socket** in such a folder is refused until you say yes with `ghost trust` there.
+- Settings that start nothing, change no address and no permission (a command that is only words, a model's name, a
+  theme) are not asked about.
+
+A ghost started where nothing has settings, or with a no, loads no project settings in any folder and asks nothing.
 
 Two things the question doesn't cover:
 
-- Moving to another folder inside an open terminal, in a ghost you started in a repository you said yes to. That
-  folder's settings load without a question. Start ghost in the other folder instead.
+- Moving to another folder, or opening a session from one, inside an open terminal, in a ghost you started in a
+  repository you said yes to. That folder's settings load without a question. Start ghost in the other folder instead.
 - A job runs as you, so it could write an answer into `trusted.json` itself. `ghost trust --list` shows what is there.
 
 ## Which models answer

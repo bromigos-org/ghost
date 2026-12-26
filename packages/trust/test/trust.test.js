@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { answer, decide, inspect, instructionText, parseSettings, rootOf, summary } from "../src/index.js"
+import { answer, decide, inspect, instructionText, parseSettings, rootOf, summary, unallowed } from "../src/index.js"
 import { ask, save, shown, trustCommand } from "../src/cli.js"
 
 function repository(t, files = {}) {
@@ -101,4 +101,46 @@ test("ghost trust shows, answers, lists and forgets", (t) => {
   assert.match(run("--list")[1], new RegExp(`^yes  ${root}`))
   assert.match(run("--forget")[1], /asks again next time/)
   assert.equal(run("--yes", "--no")[0], 2)
+})
+
+test("a yes is for each thing that was shown: in a subfolder, a copy, and below a folder that has one", (t) => {
+  const { root, dir, write, file } = repository(t, { "opencode.json": { plugins: ["./tools"] }, "tools/index.js": "one", "sub/.opencode/plugins/more/server.js": "x", "sub/deep/a.txt": "", ".opencode/commands/say.md": "Say it." })
+  const at = (...parts) => inspect(path.join(root, ...parts))
+  save(at(), file, true)
+  assert.equal(decide(at("tools"), file), "yes", "a subfolder that adds nothing")
+  assert.equal(decide(at("sub"), file), "changed")
+  assert.deepEqual(unallowed(at("sub"), file).does.map(({ text }) => text), ["runs a plugin inside OpenCode: more"], "only what is new is asked about")
+  save(at("sub"), file, false)
+  assert.deepEqual([decide(at("sub", "deep"), file), decide(at("sub"), file), decide(at(), file)], ["changed", "no", "yes"], "a no to a subfolder is about that alone")
+  save(at("sub"), file, true)
+  for (const parts of [[], ["sub"], ["sub", "deep"]]) assert.equal(decide(at(...parts), file), "yes")
+
+  const copy = path.join(dir, "copy")
+  fs.cpSync(root, copy, { recursive: true })
+  assert.equal(decide(inspect(copy), file), "new", "another folder needs its own")
+  assert.equal(decide(inspect(copy), file, { root }), "yes", "a worktree has its repository's")
+  fs.writeFileSync(path.join(copy, "tools", "index.js"), "two")
+  assert.equal(decide(inspect(copy), file, { root }), "changed")
+
+  // A repository in it that brings nothing, or only words, is not asked about because of the folder above it.
+  const inner = path.join(root, "inner")
+  fs.mkdirSync(path.join(inner, ".git"), { recursive: true })
+  assert.equal(decide(inspect(inner), file), "yes")
+  write("inner/opencode.json", { model: "lab/local", instructions: ["../tools/index.js"] })
+  assert.equal(unallowed(inspect(inner), file), null)
+  write("tools/index.js", "two")
+  assert.equal(unallowed(inspect(inner), file).does[0].text, "runs a plugin inside OpenCode: ./tools", "what is above it changed")
+  write("tools/index.js", "one")
+  write("inner/opencode.json", { shell: "./sh" })
+  assert.deepEqual(unallowed(inspect(inner), file).does.map(({ text }) => text), ["runs every command through: ./sh"])
+})
+
+test("an answer an older ghost kept, without a list, is good for the repository's copies and subfolders too", (t) => {
+  const { root, dir, write, file } = repository(t, { "opencode.json": { plugins: ["./tools"] }, "tools/index.js": "one", "sub/a.txt": "" })
+  answer(file, root, { answer: "yes", digest: inspect(root).digest, at: "2026-12-01T00:00:00.000Z" })
+  fs.cpSync(root, path.join(dir, "copy"), { recursive: true })
+  assert.equal(decide(inspect(path.join(dir, "copy")), file, { root }), "yes")
+  assert.equal(decide(inspect(path.join(root, "sub")), file), "yes")
+  write("tools/index.js", "two")
+  assert.equal(decide(inspect(path.join(root, "sub")), file), "changed")
 })

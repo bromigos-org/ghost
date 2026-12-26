@@ -173,7 +173,7 @@ import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.
 import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
 import { keptCompany, learnCompany, placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
-import { companyHere, companyResolver } from "../packages/transfer/src/mirror.js"
+import { companyHere, companyNamed, companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { installCommand } from "../packages/plugins/src/install.js"
@@ -426,17 +426,8 @@ function contextHomes(user = userConfig()) {
 // The company a folder belongs to: ghost.json "companyFolders", else GHOST_COMPANY, else "company", else personal.
 const companyOf = (user) => companyResolver({ company: user.company ?? null, folders: user.companyFolders ?? {} })
 
-// Whether ghost.json or GHOST_COMPANY names the company of `folder`: an entry of "companyFolders" holding it,
-// GHOST_COMPANY or "company" (as companyResolver reads them). "personal" named there is a choice, and stays.
-function namesCompany(user, folder) {
-  const named = (name) => typeof name === "string" && /^[a-z0-9][a-z0-9-]*$/.test(name)
-  if (named(process.env.GHOST_COMPANY) || named(user.company)) return true
-  const where = path.resolve(folder)
-  return Object.entries(user.companyFolders ?? {}).some(([prefix, name]) => {
-    const at = path.resolve(prefix === "~" || prefix.startsWith("~/") ? path.join(home, prefix.slice(1)) : prefix)
-    return named(name) && (where === at || where.startsWith(`${at}${path.sep}`))
-  })
-}
+// Whether ghost.json or GHOST_COMPANY names it: "personal" named there is a choice, and stays.
+const namesCompany = (user, folder) => companyNamed({ company: user.company ?? null, folders: user.companyFolders ?? {}, home })(folder) !== null
 
 // The company whose rules a session in `folder` reads: the folder's, else (a folder nothing names) the company of
 // your sign-in as ghost last learned it from the store (rules.js learnCompany), so any folder has its rules.
@@ -1069,7 +1060,7 @@ async function projectSettings(argv) {
     input.close()
     // What was shown is what was answered: settings that changed while the question was open are asked about next time.
     const now = inspect(folder, { own: ownSettings() })
-    if (found.digest && now.digest === found.digest) saveTrust(found, file, yes)
+    if (found.digest && now.digest === found.digest) saveTrust(found, file, yes, { own: ownSettings() })
     state = yes && now.digest === found.digest ? "yes" : "no"
   }
   if (state === "yes") return { load: true, folder, root: found.root }
@@ -1235,7 +1226,8 @@ async function runHost(all, { session = true } = {}) {
   if (runNote) fs.rmSync(runNote, { force: true })
   const env = { ...withoutKeys(), [TYPED]: typed, ...(runNote ? { GHOST_RUN_NOTE: runNote } : {}), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
-    OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
+    OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "", GHOST_PROJECT_FOLDER: project.load ? project.folder : "",
+    GHOST_SCREEN: session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) ? "1" : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
     // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
     // never shows a kept sign-in's company in its place.
