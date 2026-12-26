@@ -241,6 +241,7 @@ export function createFallover({
           const text = back
             ? `This session's server answers again, so it carries on ${home ? "on its first model" : `on ${to}`}. Carry on from where you stopped.`
             : CONTINUE_TEXT.replace("moved to another model", "is back on its first model")
+          translator?.expectMessage(sessionID, text, "ghost")
           await ctx().session.prompt({ sessionID, text })
         }
         if (home) done.push(sessionID)

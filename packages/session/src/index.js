@@ -44,7 +44,8 @@ export const EVENT_TYPES = [
   "claim.checked", // { claim, verdict: confirmed | unproven | contradicted, evidence: { command, exit_code, at } | null }
   "steer.received", // { steer }
   "note", // { text }
-  "message.user", // { text }
+  "message.user", // { text, by (the program that says it wrote it), inbox (its id while it waits) }
+  "message.taken", // { inbox, read }: the model has that message, or (read: false) it was taken back before
   "message.assistant", // { message, text }
   "tool.started", // { call, tool, summary, key?, destructive? }  key: a hash of the whole input, for the loop guard
   "tool.finished", // { call, tool, ok, summary, error? }
@@ -211,6 +212,12 @@ export function readEvents(dir, session, { after = 0, limit = 1000 } = {}) {
 //   model:   switch the session's model for the following turns
 export const STEER_KINDS = ["message", "stop", "model"]
 
+// A message from another program, which says so with `by`: it is shown, to the person and to the model, as that program's.
+const BY = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u
+export const BY_RULE = "by names the program a message is from: at most 40 letters, digits, spaces, dots, _ and -"
+export const isProgram = (by) => typeof by === "string" && BY.test(by)
+export const programsMessage = (by, text) => `From ${by}, a program on this computer. The person did not type this.\n\n${text}`
+
 export function validateSteer(steer) {
   const problems = []
   if (!steer || typeof steer !== "object") return ["a steer is an object"]
@@ -219,6 +226,7 @@ export function validateSteer(steer) {
   if (typeof steer.session !== "string" || !steer.session) problems.push("a steer names its session")
   if (!STEER_KINDS.includes(steer.kind)) problems.push(`kind is one of ${STEER_KINDS.join(", ")}`)
   if (steer.kind === "message" && !(typeof steer.text === "string" && steer.text.trim())) problems.push("a message steer has text")
+  if (steer.by !== undefined && !(steer.kind === "message" && isProgram(steer.by))) problems.push(BY_RULE)
   if (steer.kind === "model" && !(typeof steer.model === "string" && steer.model.trim())) problems.push("a model steer names the model")
   return problems
 }

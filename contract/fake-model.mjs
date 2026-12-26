@@ -92,10 +92,13 @@ export function script(body) {
   if (system.includes("You are the Lead")) {
     if (all.includes("FALLOVER-PROBE")) return { text: "FALLOVER-DONE" }
     if (all.includes("OWNER-PROBE")) {
-      const done = convo.filter((m) => m.role === "tool").length
+      // Each message asking for it gets both calls.
+      const asked = convo.findLastIndex((m) => m.role === "user")
+      const answers = convo.slice(asked + 1).filter((m) => m.role === "tool")
+      const done = answers.length
       if (done === 0) return { tool: { name: "bromigos_start_builder", args: { company: "contract", card: "EXA-1", kind: "engine", owner_proof: "made.up" } } }
       if (done === 1) return { tool: { name: "bromigos_act", args: { tool: "stop_builder", arguments: { company: "contract", builder: "bld_x" } } } }
-      return { text: `OWNER-DONE ${convo.filter((m) => m.role === "tool").map(text).join(" | ")}` }
+      return { text: `OWNER-DONE ${/EXA-\d/.exec(text(convo[asked]))?.[0]}: ${answers.map(text).join(" | ")}` }
     }
     if (all.includes("TICKET-PROBE")) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }

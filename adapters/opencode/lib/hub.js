@@ -3,7 +3,7 @@
 // the event stream once, through one attached instance, and serves the control socket once.
 
 import { blankKeys } from "../../../packages/keys/src/index.js"
-import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
+import { createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
 import { createClaudeModels } from "./claude.js"
@@ -87,7 +87,10 @@ function createHub(options, { applySteer, tool, forget }) {
   let offAccount = () => {}
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
   // What the person typed in ghost's screen that may go to their company as theirs (packages/account said.js).
-  hub.said = createSaid({ file: () => process.env[TYPED] || null })
+  hub.said = createSaid({
+    file: () => process.env[TYPED] || null,
+events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
+  })
   hub.translator = createTranslator({
     log,
     onMessage: (message) => hub.said.heard(message),
