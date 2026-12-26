@@ -62,8 +62,8 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 | `handoff.link` | `session`, `handoff` (its id), `ref` (the ticket, `ACME-12`), `url` (https) | `linked`: the session's row shows the ticket |
 
 <a id="a-programs-message"></a>**A program's message.** A script, a bot or another coding session that writes into a session names itself in
-`by` (at most 40 letters, digits, spaces, dots, `_` and `-`). A `steer` message then starts with a line that says so, for
-the person at the screen and for the model:
+`by` (at most 40 letters, digits, spaces, dots, `_` and `-`). Its message (`steer`, or the first one of
+`session.start`) then starts with a line that says so, for the person at the screen and for the model:
 `From night-script, a program on this computer. The person did not type this.` And while the Lead works on it, ghost signs no builder call as the person's own
 ([reference](reference.md)): from the moment the message arrives until the model has the person's next one. `ghost ctl`
 puts `by` in by itself (`ghost ctl`) when a script leaves it out. A message without `by`, sent straight to the socket,

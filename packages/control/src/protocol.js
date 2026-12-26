@@ -218,7 +218,11 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       // The loop guard for this session alone (packages/guard GUARD_MODES); the install's own when not given.
       need(params.guard === undefined || Object.hasOwn(GUARD_MODES, params.guard), `params.guard is one of ${Object.keys(GUARD_MODES).join(", ")}`)
       need(params.by === undefined || isProgram(params.by), BY_RULE)
-      return engine.startSession({ folder: params.folder, job, by: params.by, jobName: getJob(job).name, lane: params.lane, model: params.model, mode, text: params.text, title: params.title, hardDenies, guard: params.guard })
+      const jobName = getJob(job).name
+      const { by } = params
+      // The label is for whoever reads the message; the session's name stays about its work.
+      const [text, title] = by ? [programsMessage(by, params.text), params.title ?? `${jobName}: ${params.text}`] : [params.text, params.title]
+      return engine.startSession({ folder: params.folder, job, by, jobName, lane: params.lane, model: params.model, mode, text, title, hardDenies, guard: params.guard })
     },
 
     steer: async (params) => {

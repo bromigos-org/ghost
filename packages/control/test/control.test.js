@@ -141,6 +141,15 @@ test("the control socket: private, typed requests, events after a seq, follow, a
     assert.equal(started.result.session, "ses_new")
     assert.equal(engine.acts.find((a) => a[0] === "start")[1].mode, "ask", "remote sessions start in ASK mode by default")
     assert.equal(engine.acts.find((a) => a[0] === "start")[1].hardDenies, "deny", "hard denies stay denied unless asked")
+    const starts = () => engine.acts.filter((a) => a[0] === "start").at(-1)[1]
+    assert.deepEqual([starts().text, starts().by], ["add a test", undefined], "the person's own words stay as they are")
+    const programs = { folder: runtime, job: "builder", text: "add a test", by: "night-script" }
+    assert.equal((await request(paths.control, "session.start", programs)).ok, true)
+    assert.equal(starts().text, "From night-script, a program on this computer. The person did not type this.\n\nadd a test", "a started session shows whose words they are")
+    assert.equal(starts().title, "Builder: add a test", "its name comes from the words without the label")
+    await request(paths.control, "session.start", { ...programs, title: "Nightly" })
+    assert.equal(starts().title, "Nightly")
+    assert.equal((await request(paths.control, "session.start", { ...programs, by: "a\nb" })).error.code, "bad_request")
     assert.equal((await request(paths.control, "made.up")).error.code, "bad_request")
   } finally {
     await server.close()
