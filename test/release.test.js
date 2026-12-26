@@ -1,11 +1,11 @@
-// The scheduled release (scripts/release.mjs): when a weekday's run opens the version pull request and why
+// The scheduled release (scripts/release.mjs): when a weekday's run releases and why
 // not, the notes from merged pull requests' titles, the version bump, and the status issue's text.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, failureLine, flatPages, newestOf, versionPulls, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, statusBody, tagDecision } from "../scripts/release.mjs"
+import { bumpPatch, decide, failureLine, flatPages, newestOf, versionPulls, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, shipped, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -22,6 +22,14 @@ describe("the release decision", () => {
     assert.match(decide({ ...base, openPulls: [{ number: 160, title: "ghost 0.1.24" }] }).reason, /#160 is still open/)
     assert.match(decide({ ...base, pkgVersion: "0.1.24" }).reason, /package\.json says 0\.1\.24/)
     for (const d of [{ merges: [] }, { red: ["x"] }, { openPulls: [{ number: 1, title: "t" }] }]) assert.equal(decide({ ...base, ...d }).due, false)
+  })
+
+  it("isn't due when nothing people install has changed", () => {
+    const { files } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+    for (const file of ["bin/ghost.mjs", "packages/trust/src/index.js", "adapters/opencode/lib/yes.js", "install.sh", "docs/reference.md", "package.json"]) assert.ok(shipped(["test/x.test.js", file], files), file)
+    assert.ok(!shipped([".github/workflows/ci.yml", ".forgejo/workflows/lab-checks.yml", "test/x.test.js", "packages/trust/test/trust.test.js", "contract/trust.mjs", "README.md", "xbin/ghost.mjs"], files))
+    assert.match(decide({ ...base, ships: 0 }).reason, /^only checks, tests and pages have changed since v0\.1\.23/)
+    assert.equal(decide({ ...base, ships: 0 }).due, false)
   })
 
   it("skips weekends on the schedule, but not by hand", () => {

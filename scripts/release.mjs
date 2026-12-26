@@ -85,8 +85,15 @@ const newer = (a, b) => {
   return false
 }
 
-/** {due, reason, version} for a weekday's run. */
-export function decide({ now, event, tag, pkgVersion, merges, openPulls, red, tagOnMain = true }) {
+/** Whether a merge changes what people install: package.json's `files`, or package.json itself. Checks, tests and the
+ *  repository's own pages alone are no reason for a release; they are named in the next one's notes. */
+export function shipped(files, patterns) {
+  const globs = ["package.json", ...patterns].map((p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*")}$`))
+  return files.some((file) => globs.some((glob) => glob.test(file)))
+}
+
+/** {due, reason, version} for a weekday's run. `ships`: how many of the merges change what people install. */
+export function decide({ now, event, tag, pkgVersion, merges, openPulls, red, tagOnMain = true, ships = merges.length }) {
   // package.json on main may lag the tags: release.yml takes the version from the tag
   const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }).format(now)
   if (event === "schedule" && (day === "Sat" || day === "Sun")) return { due: false, reason: "it's the weekend in California: releases are cut on weekdays" }
@@ -95,6 +102,7 @@ export function decide({ now, event, tag, pkgVersion, merges, openPulls, red, ta
   const last = tag ? tag.slice(1) : "0.0.0"
   if (newer(pkgVersion, last)) return { due: false, reason: `package.json says ${pkgVersion} but ${tag || "no tag"} is the newest tag: release-tag tags it, or it needs a look` }
   if (!merges.length) return { due: false, reason: `nothing has merged since ${tag || "the start"}` }
+  if (!ships) return { due: false, reason: `only checks, tests and pages have changed since ${tag || "the start"}: nothing new to install` }
   if (red.length) return { due: false, reason: `main isn't green, and no release is cut from a red main: ${red.join("; ")}` }
   const version = bumpPatch(last)
   return { due: true, version, reason: `${merges.length} merged since ${tag}, and main is green: ghost ${version}` }
@@ -152,8 +160,8 @@ export function newestOf(tags) {
 export function statusBody(old, text) {
   if (!old || !old.includes("<!-- release -->"))
     old = "The release schedule keeps this issue up to date with its latest decision (README, \"Releases\").\n\n" +
-      "## Next release\n\nEvery weekday morning, when something merged since the last release and main is green: the version pull " +
-      "request; once it merges, the tag, the GitHub Release, and bromigOS's package pull request.\n\n<!-- release -->\nNot run yet.\n<!-- /release -->\n"
+      "## Next release\n\nEvery weekday morning, when something people install has changed since the last release and main " +
+      "is green: main's head gets the next version's tag, and the GitHub Release follows once the tests pass on it.\n\n<!-- release -->\nNot run yet.\n<!-- /release -->\n"
   return old.replace(/<!-- release -->[\s\S]*?<!-- \/release -->/, () => `<!-- release -->\n${text}\n<!-- /release -->`)
 }
 
@@ -267,10 +275,12 @@ function main(argv) {
       }
     }
     const merges = tagOnMain ? changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject)) : []
-    const pkgVersion = JSON.parse(git("show", "origin/main:package.json")).version
+    const pkg = JSON.parse(git("show", "origin/main:package.json"))
+    const pkgVersion = pkg.version
+    const ships = merges.filter(({ files }) => shipped(files, pkg.files ?? [])).length
     const openPulls = versionPulls(gh("api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github+json", `repos/${REPO}/pulls?state=open&per_page=100`))
-    const red = merges.length ? redOnMain() : []
-    const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red, tagOnMain })
+    const red = ships ? redOnMain() : []
+    const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red, tagOnMain, ships })
     // the very commit judged green is the one tagged, however far main moves meanwhile
     emit({ due: d.due ? "1" : "0", version: d.version ?? "", sha: d.due ? git("rev-parse", "origin/main") : "", base: tag ?? "", reason: d.reason })
   } else if (cmd === "tag-due") {

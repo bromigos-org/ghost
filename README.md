@@ -317,7 +317,10 @@ ghost releases itself, so a merged change doesn't wait for someone to remember:
 - **The notes** are the merged pull requests' titles since the last release, grouped by what they touched,
   each linked; a title the privacy check refuses is withheld.
 
-A day with nothing merged, a red main, or a version pull request still open means no release that day.
+A day with nothing merged, or only checks, tests and this page, means no release that day. So does a red main or a
+version pull request still open: to hold releases for a while, leave one open. To switch them off, and on again:
+`gh workflow disable release-schedule.yml -R bromigos-org/ghost` (`enable`).
+
 Nothing here needs a secret: the workflow's own token tags and starts the release.
 The reason is in the run's summary and on the open issue labelled `release-schedule`. The workflows are
 `.github/workflows/release-schedule.yml`, `release-tag.yml` and `release.yml`; the decisions and the notes
