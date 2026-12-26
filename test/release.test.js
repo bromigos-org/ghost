@@ -115,8 +115,12 @@ describe("the command line", () => {
     run("commit", "-q", "-m", "Docs: a page (#2)")
     run("commit", "-q", "--allow-empty", "-m", "ghost 0.1.2 (#3)")
     run("tag", "-a", "v0.1.2", "-m", "v0.1.2")
-    const out = execFileSync(process.execPath, [path.join(dir, "scripts", "release.mjs"), "notes", "--to", "v0.1.2"], { encoding: "utf8" })
-    assert.equal(out.trim(), "<!-- changes -->\n### Docs\n\n- Docs: a page ([#2](https://github.com/bromigos-org/ghost/pull/2))\n<!-- /changes -->")
+    const link = path.join(tempDir("rel-link-"), "checkout")
+    fs.symlinkSync(dir, link)
+    for (const at of [dir, link]) {
+      const out = execFileSync(process.execPath, [path.join(at, "scripts", "release.mjs"), "notes", "--to", "v0.1.2"], { encoding: "utf8" })
+      assert.equal(out.trim(), "<!-- changes -->\n### Docs\n\n- Docs: a page ([#2](https://github.com/bromigos-org/ghost/pull/2))\n<!-- /changes -->", at === link ? "started through a link" : "")
+    }
   })
 })
 
