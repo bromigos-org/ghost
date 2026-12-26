@@ -248,3 +248,21 @@ test("next_account: a session OpenCode no longer knows is still written down, wi
   await write({ session: "gone", model: "opus-5.5", from: null, to: "/srv/u/me/.claude-2", number: 2, of: 3, why: "limit", until: Date.parse("2026-12-24T00:00:00Z") })
   assert.deepEqual([sink.events[0].data.job, sink.events[0].data.account.to, sink.events[0].data.resets_at], [null, "~/.claude-2", "2026-12-24T00:00:00.000Z"])
 })
+
+test("next_account: a session lookup that fails is said, and the move is still written down, with no job or lane", async () => {
+  const sink = memorySink()
+  const log = createEventLog({ sinks: [sink] })
+  const said = []
+  const write = accountSwitched({
+    ctx: () => ({ session: { get: async () => { throw new Error("connect ECONNREFUSED") } } }),
+    log,
+    home: "/srv/u/me",
+    warn: (line) => said.push(line),
+  })
+  await write({ session: "ses_1", model: "opus-5.5", from: null, to: "/srv/u/me/.claude-2", number: 2, of: 3, why: "limit", until: Date.parse("2026-12-24T00:00:00Z") })
+  assert.equal(sink.events.length, 1)
+  const { data } = sink.events[0]
+  assert.deepEqual([data.reason, data.job, data.lane, data.account.to], ["next_account", null, null, "~/.claude-2"])
+  assert.equal(said.length, 1)
+  assert.match(said[0], /ECONNREFUSED/)
+})

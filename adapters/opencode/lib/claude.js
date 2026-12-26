@@ -491,10 +491,16 @@ export function accountLabel(folder, home = process.env.HOME) {
 // createClaudeModels' onAccount for the hub: the move to the next Claude sign-in as a `model.switched` event on
 // the session's stream, reason "next_account". The rung stays the same (CC:opus-5.5 to CC:opus-5.5); `account`
 // says which sign-in it left and which it goes on with. The session's job and lane come from its agent, read as
-// plan fallover reads it (OpenCode's session.get, lib/fallover.js sessionOf).
-export function accountSwitched({ ctx, log, home = process.env.HOME }) {
+// plan fallover reads it (OpenCode's session.get, lib/fallover.js sessionOf). A lookup that fails is said (warn)
+// and the move is still written down, with no job or lane: the sign-in has moved either way.
+export function accountSwitched({ ctx, log, home = process.env.HOME, warn = (line) => console.error(line) }) {
   return async ({ session, model, from, to, number, of, why, until }) => {
-    const info = await ctx()?.session.get({ sessionID: session })
+    let info = null
+    try {
+      info = await ctx()?.session.get({ sessionID: session })
+    } catch (failed) {
+      warn(`ghost: could not read session ${session} for the move to your next Claude sign-in; written down with no job: ${failed?.message ?? failed}`)
+    }
     const agent = fromAgentId(String((info?.data ?? info)?.agent ?? ""))
     const rung = `CC:${model}`
     await log.emit(
