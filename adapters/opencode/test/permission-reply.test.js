@@ -45,10 +45,12 @@ const invalid = (field, message) => Object.assign(new Error(message), { _tag: "I
 // OpenCode's side: the requests it holds, its plugin API's permission.get/reply, and its event feed.
 function standInOpenCode(translator) {
   const held = new Map() // request id -> PermissionRequest
-  const replies = []
+  const replies = [] // the replies OpenCode accepted
+  const calls = [] // every permission.reply call, recorded before any check, refused ones included
   const feed = (type, data) => translator.handle({ type, data })
   return {
     replies,
+    calls,
     async ask(data) {
       held.set(data.id, data)
       await feed("permission.asked", data)
@@ -64,7 +66,9 @@ function standInOpenCode(translator) {
           if (!found || found.sessionID !== sessionID) throw notFound(requestID)
           return found
         },
-        reply: async ({ sessionID, requestID, decision, message }) => {
+        reply: async (input) => {
+          calls.push(input)
+          const { sessionID, requestID, decision, message } = input ?? {}
           if (typeof sessionID !== "string" || typeof requestID !== "string") throw invalid(typeof sessionID !== "string" ? "sessionID" : "requestID", "sessionID and requestID are required")
           if (!DECISIONS.has(decision)) throw invalid("decision", `decision must be once, always or reject, not ${decision}`)
           if (message !== undefined && typeof message !== "string") throw invalid("message", "message is text")
@@ -139,13 +143,15 @@ test("a permission request over the control socket: its event, a valid reply, an
       assert.match(refused.error.message, /once, always, deny/)
     }
     assert.equal((await reply({ option: "once" })).error.code, "bad_request", "a reply names its request")
-    assert.deepEqual(opencode.replies, [], "nothing refused reaches OpenCode")
+    assert.deepEqual(opencode.calls, [], "nothing refused reaches OpenCode: permission.reply was never called")
+    assert.deepEqual(opencode.replies, [])
   })
 
   await t.test("a valid reply resolves the matching request", async () => {
     const good = await request(paths.control, "permission.reply", { session: S, request_id: "per_edit", option: "once" })
     assert.equal(good.ok, true, JSON.stringify(good.error))
     assert.deepEqual(good.result, { option: "once", reply: "once" })
+    assert.deepEqual(opencode.calls, [{ sessionID: S, requestID: "per_edit", decision: "once" }], "OpenCode is called once, for the matching request only")
     assert.deepEqual(opencode.replies, [{ sessionID: S, requestID: "per_edit", decision: "once" }], "only the matching request is answered")
 
     const answered = await until("permission.answered on the socket", () => seen.find((event) => event.type === "permission.answered"))
@@ -153,9 +159,11 @@ test("a permission request over the control socket: its event, a valid reply, an
 
     const again = await request(paths.control, "permission.reply", { session: S, request_id: "per_edit", option: "deny" })
     assert.deepEqual([again.ok, again.error.code], [false, "not_pending"], "a request is answered once")
+    assert.equal(opencode.calls.length, 1, "the second answer never reaches OpenCode")
     const theirs = await request(paths.control, "permission.reply", { session: OTHER, request_id: "per_theirs", option: "deny" })
     assert.equal(theirs.result.reply, "reject", "the other session's request is still waiting, and deny rejects it")
-    assert.deepEqual(opencode.replies.map((reply) => [reply.requestID, reply.decision]), [["per_edit", "once"], ["per_theirs", "reject"]], "ghost's deny reaches OpenCode as its own decision, reject")
+    assert.deepEqual(opencode.calls.map((call) => [call.sessionID, call.requestID, call.decision]), [[S, "per_edit", "once"], [OTHER, "per_theirs", "reject"]], "ghost's deny reaches OpenCode as its own decision, reject")
+    assert.deepEqual(opencode.replies.map((reply) => [reply.requestID, reply.decision]), [["per_edit", "once"], ["per_theirs", "reject"]])
   })
 
   await t.test("the stand-in refuses what OpenCode 2.4.5 refuses", async () => {
