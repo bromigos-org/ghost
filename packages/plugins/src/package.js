@@ -45,7 +45,7 @@ export function filesOf(root) {
   return files
 }
 
-// The skills the plugin carries: every folder right under skills/ with a SKILL.md, checked. [{ name, file,
+// The skills the plugin carries: every folder right under skills/ with a SKILL.md (but .git and .DS_Store), checked. [{ name, file,
 // problems }], problems as check() gives them. A plugin with no skills/ folder has none.
 export function readSkills(root) {
   const dir = path.join(root, SKILLS)
@@ -58,7 +58,8 @@ export function readSkills(root) {
     throw new PluginError(dir, `cannot be read (${error.code || error.message})`, { cause: error })
   }
   return entries
-    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, "SKILL.md")))
+    // A folder the walk skips (filesOf) was never checked for links, so it is never a skill either.
+    .filter((entry) => !SKIPPED.has(entry.name) && entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, "SKILL.md")))
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((entry) => {
       const file = path.join(dir, entry.name, "SKILL.md")

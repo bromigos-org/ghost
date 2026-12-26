@@ -160,3 +160,17 @@ test("brokenSkills keeps a skill that breaks the specification, its errors in wa
   assert.deepEqual(plugin.skills.map((skill) => skill.name), ["summarize"])
   assert.ok(plugin.warnings.some((line) => /^skill summarize: the name "other" is not its folder's name/.test(line)), plugin.warnings.join("\n"))
 })
+
+test("a folder the walk skips (.git, .DS_Store) is never read as a skill, so a link inside it is never followed", () => {
+  for (const skipped of [".git", ".DS_Store"]) {
+    const dir = broken((at, outside) => {
+      // Outside the plugin, a SKILL.md that breaks the specification: read through the link, it would refuse the
+      // package (or, with brokenSkills, show up as a skill).
+      write(path.join(outside, "SKILL.md"), "no frontmatter\n")
+      fs.mkdirSync(path.join(at, "skills", skipped))
+      fs.symlinkSync(path.join(outside, "SKILL.md"), path.join(at, "skills", skipped, "SKILL.md"))
+    })
+    assert.deepEqual(readPluginPackage(dir).skills.map((skill) => skill.name), ["summarize"], skipped)
+    assert.deepEqual(readPluginPackage(dir, { brokenSkills: true }).skills.map((skill) => skill.name), ["summarize"], skipped)
+  }
+})
