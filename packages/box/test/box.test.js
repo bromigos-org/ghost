@@ -508,6 +508,8 @@ test("--sandbox serve: requests in are the allowed ones, with folders in the rep
   assert.deepEqual(seen, [])
   await ask("session.start", { folder: "/home/runner/repo/sub", text: "go", provider: { apiKey: "sk-should-stay-out" }, extra: 1 })
   assert.deepEqual(seen.map((request) => request.params), [{ folder: "/work/r/sub", text: "go" }], "the box gets its own copy's folder, and nothing else")
+  await ask("session.start", { folder: "/home/runner/repo/sub", text: "go", by: "night-script" })
+  assert.equal(seen.at(-1).params.by, "night-script", "a program's name goes along, so its words are labelled in the box too")
 })
 
 test("--sandbox serve: a link where the box's socket should be is not followed", async (t) => {

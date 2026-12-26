@@ -10,6 +10,8 @@
 // said.js): order_session ("stop GS-12"), put_first ("start PROJ-5 first") and tell_lead ("tell the lead …"). The words
 // sent along are then yours, not the model's. Without that they go unsigned, as they did.
 //
+// While the Lead works on a message another program sent (the control socket's `by`), its builder calls go unsigned too.
+//
 // OpenCode copies `tool` and `input` back from an execute.before callback (packages/plugin/src/promise/adapter.ts).
 
 import { mcpAction } from "../../../packages/jobs/src/index.js"
@@ -87,7 +89,7 @@ export function ownerProofHook({ signer, server = "bromigos", servers = [], isLe
         }
         return proof
       })
-    } else if (me) {
+    } else if (me && !said?.program(event.sessionID)) {
       if (clean.key === undefined || clean.key === null) clean.key = newAskKey()
       const proof = signOwnerCall({ key: me.key, sub: me.sub, company: clean.company, op, args: clean, session: event.sessionID, turn, ...(now ? { now } : {}) })
       if (proof) {

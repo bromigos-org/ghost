@@ -47,19 +47,28 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 
 | Method | Params | Result |
 |---|---|---|
-| `hello` | | `protocol` (`ghost-shift.control/1`), `schema`, `steer`, `ghost`, `pid`, `engines` (name, version, `answers_questions`), `sessions` (count), `account` (null), `methods` |
+| `hello` | | `protocol` (`ghost-shift.control/1`), `schema`, `steer`, `by` (true: this ghost knows [a program's message](#a-programs-message); an older one, still running after an update, doesn't), `ghost`, `pid`, `engines` (name, version, `answers_questions`), `sessions` (count), `account` (null), `methods` |
 | `sessions.list` | | `sessions`: one row per session: `session`, `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `engine`, `state`, `last_seq`, `updated`, `pending` (`permissions`, `questions`); a Claude Code or Codex session ghost mirrors also has `mirror` (`from`, `ref`, `company`, `updated`, `turns`, `forks`, `behind`), a ghost session that continues one has `continues`, and one with monitors has `monitors` (`monitor`, `description`, `state`: `running` or `waiting` for the next ghost, `until`) |
 | `sessions.continue` | `session` (a mirrored session's id), `folder` (absolute; default its own), `again`, `bring` | continues it in ghost in ASK mode: `session`, `continued`, `mode`, `bundle`; one continued before answers with that `session` and `behind` (`added`, `note`); `bring: true` hands the source's newer turns to it as context: `brought`. The `session` it answers with is ready at once: `sessions.list` lists it (with `continues`), `events.read` and `events.follow` find it (its stream starts with `session.started`, written by the socket itself when the engine has not started it), and `steer` and `diff` reach it, also when it is the one in OpenCode's list that ghost imported and nothing has run in yet |
 | `events.read` | `session`, `after` (seq, default 0), `limit` (default 500, max 5000) | `events`, `last_seq`, `more` |
 | `events.follow` | `session`, `after` | `{following}`, then `{"id": <request id>, "event": {...}}` lines until the connection closes |
-| `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `guard` (the loop guard for this session: `stop_first`, `redirect` or `off`; the install's own when not given), `text`, `title` | `session`, `job`, `model`, `mode`, `hard_denies`, `guard` (the loop guard's mode in effect; `off` when the install has `guard: false`). A job with no live agent here is refused with `unavailable`, even when `model` is given, and the message names the job, the roles its chain needs and the ghost.json fix. In a ghost that loads its own repository's settings after a yes, a `folder` with settings of its own that nobody allowed is refused with `unavailable` too ([reference](reference.md#a-repositorys-own-settings)) |
-| `steer` | `session`, `kind` (`message`, `stop`, `model`), `text`, `model`, `id` | `steer` (its id) |
+| `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `guard` (the loop guard for this session: `stop_first`, `redirect` or `off`; the install's own when not given), `text`, `title`, `by` (the program that wrote `text`, which stays as it is; [below](#a-programs-message)) | `session`, `job`, `model`, `mode`, `hard_denies`, `guard` (the loop guard's mode in effect; `off` when the install has `guard: false`). A job with no live agent here is refused with `unavailable`, even when `model` is given, and the message names the job, the roles its chain needs and the ghost.json fix. In a ghost that loads its own repository's settings after a yes, a `folder` with settings of its own that nobody allowed is refused with `unavailable` too ([reference](reference.md#a-repositorys-own-settings)) |
+| `steer` | `session`, `kind` (`message`, `stop`, `model`), `text`, `model`, `id`, `by` (a message that a program wrote: [below](#a-programs-message)) | `steer` (its id) |
 | `permission.reply` | `session`, `request_id`, `option` (an `options[].id` from the request), `message` | `option`, `reply`, `saved` |
 | `question.reply` | `session`, `request_id`, `answers` (`{<key>: "label"}` or a list where `multiple`), or `cancel: true` | `answered` or `cancelled` |
 | `diff` | `session` | `folder`, `diff` (the working tree's diff, redacted) |
 | `attach.info` | `session` | `pid`, `folder`, `herdr` (pane, tab, workspace when ghost runs in a Herdr pane), `command` (open the session in a terminal) |
 | `session.handoff` | `session`, `company` (lower-case letters, digits, hyphens), `again` | HAND TO GHOSTS ([below](#handing-a-session-to-the-fleet)): `handoff` (the signed content to send), `id`, `fingerprint` (this machine's key), `bundle`, `stopped`; a session handed off before gives the same hand-off again with `again: true` (and `ref`, `url` once linked), unless `again` is asked |
 | `handoff.link` | `session`, `handoff` (its id), `ref` (the ticket, `ACME-12`), `url` (https) | `linked`: the session's row shows the ticket |
+
+<a id="a-programs-message"></a>**A program's message.** A script, a bot or another coding session that writes into a session names itself in
+`by` (at most 40 letters, digits, spaces, dots, `_` and `-`). Its message (`steer`, or the first one of
+`session.start`) then starts with a line that says so, for the person at the screen and for the model:
+`From night-script, a program on this computer. The person did not type this.` And while the Lead works on it, ghost signs no builder call as the person's own
+([reference](reference.md)): from the moment the message arrives until the model has the person's next one. `ghost ctl`
+puts `by` in by itself (`ghost ctl`) when a script leaves it out. A message without `by`, sent straight to the socket,
+is taken for the person's, from their phone. So this helps programs that say who they are; it is no wall against one
+that doesn't.
 
 **Modes.** `ask`: every file edit and shell command the job could run waits for an answer, and nothing the
 job's own rules deny becomes askable. `auto`: the job runs within its own rules without asking; the
@@ -141,7 +150,8 @@ machine), `remote` (came in over the socket), `agent` (the model), `ghost` (the 
 | `session.started` | `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `hard_denies` (only when `ask`), `engine` (`name`, `version`, `pid`, `socket`) |
 | `run.started`, `run.ended` | `outcome` (`succeeded`, `failed`, `interrupted`), `error`, `reason` (`cut_off`: the ghost that ran it ended in the middle of the turn, below) |
 | `state.changed` | `state`: `working`, `blocked` (waiting on a permission or question), `idle` (finished its turn), `done` (reserved for a session finished for good, such as handed off); `why` |
-| `message.user`, `message.assistant` | `text` (`message`: OpenCode's message id) |
+| `message.user`, `message.assistant` | `text` (`message`: OpenCode's message id; `by`: the program that says it wrote the message; `inbox`: its id until the model has it) |
+| `message.taken` | `inbox`, `read`: the model has that message now, or (`false`) it was taken back before |
 | `tool.started`, `tool.finished` | `call`, `tool`, `summary`; `key` on a `tool.started`: a hash of the call's whole input, what the loop guard compares (two reads of one file with different lines have one `summary` and two keys); `destructive: true` on a `tool.started` whose tool can change or remove something (an edit, a shell command that is not a plain search; [tool labels](tools.md)); `ok`, `error` |
 | `permission.asked`, `permission.answered` | see above; `option`, `reply` |
 | `question.asked`, `question.answered` | see above; `answers` or `cancelled` |
