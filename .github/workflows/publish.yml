@@ -9,6 +9,14 @@ name: Publish to npm
 on:
   push:
     tags: ["v*.*.*"]
+  # release-tag.yml and release-schedule.yml start it on the tag they pushed (a tag pushed with a workflow's own
+  # token starts nothing), naming the commit they checked
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "The commit the tag must name (the run refuses any other)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -16,7 +24,7 @@ permissions:
 jobs:
   publish:
     name: Publish ${{ github.ref_name }}
-    if: vars.NPM_PUBLISH == 'true'
+    if: vars.NPM_PUBLISH == 'true' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment: npm
@@ -34,12 +42,17 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: The tag matches package.json's version
+      # The version is the tag's: the release schedule tags main's head without a version commit, so
+      # package.json may say an older one. Never a newer one.
+      - name: The version, from the tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          node -e 'process.exit(/^v\d+\.\d+\.\d+$/.test(process.argv[1]) ? 0 : 1)' "$TAG" || { echo "::error::$TAG isn't a release version (vX.Y.Z)"; exit 1; }
           version=$(node -p 'require("./package.json").version')
-          [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG but package.json says $version"; exit 1; }
+          [ "$(printf '%s\n%s\n' "$version" "${TAG#v}" | sort -V | tail -n 1)" = "${TAG#v}" ] || { echo "::error::tag $TAG but package.json says $version, a newer version"; exit 1; }
+          npm pkg set version="${TAG#v}"
+          echo "version ${TAG#v} (package.json said $version)"
       - name: Wait for the macOS pass on this commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,6 +61,17 @@ jobs:
         run: sh scripts/mac-runs.sh wait "$SHA"
       - name: Run the unit tests
         run: npm test
+      # the tag still names the commit built here: a tag moved meanwhile publishes nothing
+      - name: The tag hasn't moved
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          WANT: ${{ inputs.sha }}
+        run: |
+          [ -z "$WANT" ] || [ "$WANT" = "$SHA" ] || { echo "::error::$TAG names $SHA, not $WANT as checked: publishing nothing"; exit 1; }
+          remote=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" "refs/tags/$TAG^{}") || { echo "::error::the remote tag couldn't be read"; exit 1; }
+          at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG" '$2 == t || $2 == t"^{}" {c = $1} END {print c}')
+          [ "$at" = "$SHA" ] || { echo "::error::$TAG now names ${at:-nothing}, not $SHA: publishing nothing"; exit 1; }
       - name: Publish with provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

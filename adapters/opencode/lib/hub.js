@@ -3,7 +3,7 @@
 // the event stream once, through one attached instance, and serves the control socket once.
 
 import { blankKeys } from "../../../packages/keys/src/index.js"
-import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
+import { createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
 import { accountSwitched, createClaudeModels } from "./claude.js"
@@ -12,6 +12,7 @@ import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
 import { createRelay } from "./relay.js"
+import { createPerson } from "./yes.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
@@ -23,6 +24,7 @@ import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
 import { createAccountSync } from "../../../packages/account/src/index.js"
+import { createSaid, TYPED } from "../../../packages/account/src/said.js"
 import { keyFor } from "../../../packages/keys/src/index.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
@@ -62,6 +64,8 @@ function createHub(options, { applySteer, tool, forget }) {
     },
     ctx: () => instances[0]?.ctx,
     live: () => instances[0]?.live() ?? new Map(),
+    // Whether this process has read that folder's settings already: it does not read them again.
+    loaded: (folder) => instances.some((instance) => instance.ctx.location?.directory === folder),
     ctxFor: (folder) => (instances.find((instance) => folder && instance.ctx.location?.directory === folder) ?? instances[0]).ctx,
     applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers }),
     engineSocket: () => control?.engineSocket ?? null,
@@ -82,8 +86,14 @@ function createHub(options, { applySteer, tool, forget }) {
   let accountWatch = null
   let offAccount = () => {}
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
+  // What the person typed in ghost's screen that may go to their company as theirs (packages/account said.js).
+  hub.said = createSaid({
+    file: () => process.env[TYPED] || null,
+events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
+  })
   hub.translator = createTranslator({
     log,
+    onMessage: (message) => hub.said.heard(message),
     sessionInfo: async (sessionID) => {
       const info = await hub.ctx()?.session.get({ sessionID })
       return info?.data ?? info
@@ -111,6 +121,7 @@ function createHub(options, { applySteer, tool, forget }) {
     : null
 
   // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
+  hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 

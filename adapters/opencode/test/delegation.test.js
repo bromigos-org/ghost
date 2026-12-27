@@ -10,6 +10,8 @@ import { delegate } from "../server.js"
 import { createChildren, maxChildren } from "../lib/children.js"
 import { createRunWait } from "../lib/runwait.js"
 import { makeWorktree } from "../lib/worktree.js"
+import { createPerson, needsYes } from "../lib/yes.js"
+import { answersFile, inspect, save } from "../../../packages/trust/src/index.js"
 import { createRelay } from "../lib/relay.js"
 import { resolveAll, agentId } from "../../../packages/jobs/src/index.js"
 
@@ -204,6 +206,141 @@ test("in a folder of several repositories, `repo` says which one: a Builder's wo
   assert.match(missing.content, /^Not delegated: there is no folder nope/)
   const outside = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "../x" }), context, null, null, null, { children: createChildren() })
   assert.match(outside.content, /`repo` is a path under this folder/)
+})
+
+// A ghost started in a folder of several repositories, loading project settings; `app` there brings settings of its own.
+function settingsBelow(t, files = {}) {
+  const org = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ghost-below-")))
+  const env = { XDG_STATE_HOME: path.join(org, ".state"), GHOST_PROJECT_ROOT: org, GHOST_SCREEN: "" }
+  const saved = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]))
+  Object.assign(process.env, env)
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) value === undefined ? delete process.env[name] : (process.env[name] = value)
+    fs.rmSync(org, { recursive: true, force: true })
+  })
+  const app = path.join(org, "app")
+  const git = (...args) => execFileSync("git", ["-C", app, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", ...SYNC })
+  fs.mkdirSync(app)
+  git("init", "-q", "-b", "main")
+  const write = (all) => {
+    for (const [name, body] of Object.entries(all)) fs.mkdirSync(path.dirname(path.join(app, name)), { recursive: true }), fs.writeFileSync(path.join(app, name), body)
+    git("add", "-A")
+    git("commit", "-qm", "x")
+  }
+  write({ "a.txt": "a\n", "sub/b.txt": "b\n", ...files })
+  const send = async (job, { person = null, repo = "app" } = {}) => {
+    const ctx = fakeCtx({ folder: org })
+    const { content } = await delegate(ctx, live, "lab", brief(job, { repo }), { sessionID: "ses_lead", agent: "lead" }, null, null, null, { children: createChildren(), relay: { note: () => assert.equal(job, "builder", "only a job that writes comes back with a branch") }, person })
+    return { ctx, content, where: () => ctx.moved.at(-1)?.directory ?? null, text: () => ctx.prompts.at(-1)?.text ?? "" }
+  }
+  return { org, app, git, write, send }
+}
+const PLUGIN = { "opencode.json": '{ "plugins": ["./tools"] }', "tools/index.js": "export default {}\n", ".opencode/plugins/p/server.js": "export default {}\n", "sub/.opencode/plugins/q/server.js": "export default {}\n" }
+
+test("a repository whose settings start nothing gets its job as before: no question, nothing left out", async (t) => {
+  const { app, send } = settingsBelow(t, { "opencode.json": '{ "theme": "x", "model": "lab/local" }', ".opencode/commands/tidy.md": "Tidy up.\n" })
+  const person = { here: () => true, ask: () => assert.fail("nobody is asked") }
+  const scout = await send("scout", { person })
+  assert.equal(scout.where(), app)
+  const builder = await send("builder", { person })
+  assert.ok(fs.existsSync(path.join(builder.where(), "opencode.json")))
+  for (const { content } of [scout, builder]) assert.doesNotMatch(content, /left out|settings/)
+})
+
+test("with nobody at the screen a job works without the settings nobody allowed, says so, and git sees no change", async (t) => {
+  const { app, git, send } = settingsBelow(t, PLUGIN)
+  for (const [job, repo, below] of [["builder", "app", ""], ["scout", "app", ""], ["scout", "app/sub", "sub"]]) {
+    const { content, where, text } = await send(job, { repo })
+    const top = below ? path.dirname(where()) : where()
+    assert.match(where(), new RegExp(`ghost-shift/worktrees/app-[0-9a-f]{8}/${job}-[0-9a-f]{6}${below ? `/${below}` : ""}$`))
+    for (const name of ["opencode.json", ".opencode", ...(below ? ["sub/.opencode"] : [])]) assert.ok(!fs.existsSync(path.join(top, name)), name)
+    assert.ok(fs.existsSync(path.join(top, "a.txt")))
+    assert.equal(git("-C", top, "status", "--porcelain"), "")
+    for (const words of [content, text()]) assert.match(words, /settings of .*app \((\d plugins|1 plugin)\) were left out, because nobody has allowed them; .* `ghost trust` in .*app shows them/)
+    assert.match(text(), /Say so in your report/)
+    fs.writeFileSync(path.join(top, "new.txt"), "n\n")
+    git("-C", top, "add", "-A")
+    git("-C", top, "commit", "-qm", "work")
+    assert.equal(git("-C", top, "show", "--name-only", "--format=").trim(), "new.txt", "the settings are not deleted by its commit")
+  }
+  assert.ok(fs.existsSync(path.join(app, "opencode.json")), "the repository itself is as it was")
+})
+
+test("somebody at the screen is asked once, only that job waits, and it starts after either answer", async (t) => {
+  const { org, app, send, write } = settingsBelow(t, PLUGIN)
+  fs.cpSync(app, path.join(org, "other"), { recursive: true, filter: (from) => !/opencode/.test(from) })
+  process.env.GHOST_SCREEN = "1"
+  const forms = []
+  const session = { form: { create: async (form) => (forms.push({ ...form, state: { status: "pending" } }), { id: String(forms.length - 1) }), get: async ({ formID }) => ({ data: forms[Number(formID)] }) } }
+  const person = createPerson({ ctx: () => ({ session }), everyMs: 5 })
+  const settle = async (done) => {
+    for (let i = 0; i < 400 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.ok(done())
+  }
+  assert.equal(person.here({ metadata: { ghostShift: { startedBy: "remote" } } }), false, "a session started from elsewhere has nobody here")
+
+  const [builder, scout] = [await send("builder", { person }), await send("scout", { person })]
+  assert.equal(forms.length, 1, "one question for both")
+  assert.notEqual(forms[0].metadata.kind, "question", "the control socket neither shows nor answers it")
+  assert.match(forms[0].fields[0].description, /runs a plugin inside OpenCode: \.\/tools/)
+  for (const job of [builder, scout]) {
+    assert.match(job.content, /is being asked now whether they may load/)
+    assert.equal(job.ctx.created.length, 0)
+  }
+  assert.match((await send("scout", { person, repo: "other" })).content, /^Started/, "another repository's job does not wait")
+
+  forms[0].state = { status: "answered", answer: { settings: "yes" } }
+  await settle(() => builder.ctx.prompts.length && scout.ctx.prompts.length)
+  assert.equal(scout.where(), app)
+  assert.ok(fs.existsSync(path.join(builder.where(), "opencode.json")), "its worktree has them")
+  assert.doesNotMatch(builder.text(), /left out/)
+  assert.match((await send("scout", { person })).content, /^Started/, "not asked again")
+  assert.equal(forms.length, 1)
+
+  // Its subfolder brings more than was shown; a job that writes starts at the top, where that does not load.
+  assert.match((await send("builder", { person, repo: "app/sub" })).content, /^Started/)
+  assert.match((await send("scout", { person, repo: "app/sub" })).content, /being asked/)
+  forms[1].state = { status: "answered", answer: { settings: "yes" } }
+  await settle(() => !needsYes(path.join(app, "sub")))
+  assert.equal(needsYes(app), null, "and the first yes still stands")
+
+  write({ "tools/index.js": "changed\n" })
+  const changed = await send("scout", { person })
+  assert.match(forms[2].fields[0].description, /has changed its own settings/)
+  forms[2].state = { status: "answered", answer: { settings: "no" } }
+  await settle(() => changed.ctx.prompts.length)
+  assert.match(changed.text(), /because the person said no to them/)
+  const again = await send("scout", { person })
+  assert.match(again.content, /^Started.*said no to them/)
+  assert.equal(forms.length, 3, "a no is kept as well")
+
+  write({ "tools/index.js": "changed again\n", ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`.opencode/plugins/n${i}/server.js`, ""])) })
+  const away = await send("scout", { person })
+  assert.match(forms[3].fields[0].description, /and \d\d more: `ghost trust` there shows them all\n\nSay yes only/)
+  assert.ok(forms[3].fields[0].description.split("\n").length < 20)
+  forms[3].state = { status: "cancelled" }
+  await settle(() => away.ctx.prompts.length)
+  assert.match(away.text(), /left out/, "put away without an answer: without them")
+})
+
+test("settings that can't be left out: the job is not started, and the Lead is told why", async (t) => {
+  const { app, send } = settingsBelow(t, PLUGIN)
+  fs.rmSync(path.join(app, ".git"), { recursive: true })
+  const { ctx, content } = await send("scout")
+  assert.match(content, /^Not delegated: .*app has settings of its own that nobody has allowed .*run `ghost trust` there.*They can't be left out for one job there: not a git repository\.$/)
+  assert.equal(ctx.created.length, 0)
+})
+
+test("a commit with other settings than the allowed ones: the job's own worktree goes without them", async (t) => {
+  const { app, write, send } = settingsBelow(t, PLUGIN)
+  save(inspect(app), answersFile(), true)
+  assert.doesNotMatch((await send("builder")).content, /left out/)
+  const kept = fs.readFileSync(path.join(app, "tools/index.js"))
+  write({ "tools/index.js": "a job changed this\n" })
+  fs.writeFileSync(path.join(app, "tools/index.js"), kept) // as it was shown, but the commit has the other
+  const { content, where } = await send("builder")
+  assert.match(content, /they are not the ones that were allowed/)
+  assert.ok(!fs.existsSync(path.join(where(), "opencode.json")))
 })
 
 test("an OpenCode that cannot move a session: the Builder runs as a session of its worktree and ghost relays its answer", async (t) => {

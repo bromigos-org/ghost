@@ -4,9 +4,8 @@ name: Contract
 # fake model, Anthropic's Claude Code program against a stand-in model service, and ghost --sandbox inside a
 # bubblewrap box. Upstream `latest` runs in ci.yml, beside the pin bump it feeds.
 #
-# Apart from ci.yml because ci.yml also runs on the lab forge (.forgejo/workflows/lab-checks.yml), whose runners are
-# containers: no user namespaces for the sandbox, and Forgejo's parser takes no expression in a step's
-# continue-on-error. The jobs and their names are as they were in ci.yml.
+# A self-hosted Forgejo asks the pinned OpenCode's checks of a change with a file of its own
+# (.forgejo/workflows/lab-checks.yml); test/lab-checks.test.js says so when one is added here and not there.
 #
 # GitHub-hosted runners only, a read-only token, no secrets: nothing here can write to the repository.
 

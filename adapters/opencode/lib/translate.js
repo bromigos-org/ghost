@@ -16,6 +16,8 @@ export const SUBSCRIBED = [
   "session.created",
   "session.permissions",
   "session.inbox.enqueued",
+  "session.inbox.delivered",
+  "session.inbox.cancelled",
   "session.execution.started",
   "session.execution.succeeded",
   "session.execution.failed",
@@ -111,7 +113,7 @@ export function backgroundShell(data) {
 
 // sessionInfo(id) -> OpenCode's Session.Info, used when a session's first event is not session.created
 // (plugins load per location, so the first session of a folder can be created before ghost listens).
-export function createTranslator({ log, sessionInfo = async () => null, engine = () => ({}) }) {
+export function createTranslator({ log, sessionInfo = async () => null, engine = () => ({}), onMessage = () => {} }) {
   const known = new Map() // session -> { job, ... }
   const states = new Map()
   const backgrounded = new Map() // shell id -> { session, command }: shell commands running in the background
@@ -122,11 +124,14 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
   const questions = new Map() // form id -> { session, sessions?, offered, values, machineOnly? }
   const calls = new Map() // tool call id -> { session, tool }, while the call runs
   const rules = new Map() // session -> the session's own permission rules
-  const expected = new Map() // session -> [{ text, actor }]
+  const expected = new Map() // session -> [{ text, actor, by }]
   const answeredBy = new Map() // request id -> { actor, option }
   const lastText = new Map() // session -> the last text it answered with
 
   const emit = (session, type, data, actor = "engine") => log.emit(session, type, data, { actor })
+
+  const notMessages = new Set() // the inbox ids of what is no message: a background result, a job's
+  const taken = ({ sessionID, inboxID }, read) => (!inboxID || notMessages.delete(inboxID) ? null : emit(sessionID, "message.taken", { inbox: inboxID, read }))
 
   async function ensure(session, created) {
     if (known.has(session)) return known.get(session)
@@ -174,15 +179,22 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
   const handlers = {
     "session.created": async (data) => ensure(data.sessionID, data),
     "session.permissions": async (data) => void rules.set(data.sessionID, data.permissions ?? []),
+    // A message waits in the session's inbox until the model gets it, or is taken back.
+    "session.inbox.delivered": async (data) => taken(data, true),
+    "session.inbox.cancelled": async (data) => taken(data, false),
     "session.inbox.enqueued": async (data) => {
       const item = data.item ?? {}
+      if (item.type !== "user" && data.inboxID) notMessages.add(data.inboxID)
       if (item.type === "synthetic") return backgroundEnded(data.sessionID, item.payload ?? {})
       if (item.type !== "user") return
       const text = String(item.payload?.text ?? "")
       const waiting = expected.get(data.sessionID) ?? []
-      const index = waiting.findIndex((entry) => text.startsWith(entry.text))
-      const actor = index >= 0 ? waiting.splice(index, 1)[0].actor : "person"
-      await emit(data.sessionID, "message.user", { text: redact(text) }, actor)
+      // A session that stands for a mirrored one gets its new turns in front of the message (server.js, the prompt hook).
+      const starts = waiting.findIndex((entry) => text.startsWith(entry.text))
+      const index = starts >= 0 ? starts : waiting.findIndex((entry) => text.endsWith(entry.text))
+      const { actor, by } = index >= 0 ? waiting.splice(index, 1)[0] : { actor: "person" }
+      onMessage({ session: data.sessionID, text, actor })
+      await emit(data.sessionID, "message.user", { text: redact(text), ...(by ? { by } : {}), ...(data.inboxID ? { inbox: data.inboxID } : {}) }, actor)
     },
     "session.execution.started": async (data) => {
       await emit(data.sessionID, "run.started", {})
@@ -385,9 +397,9 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       await handler(data)
     },
     // A message ghost or a remote client is about to send, so its message.user gets the right actor.
-    expectMessage(session, text, actor) {
+    expectMessage(session, text, actor, by) {
       if (!expected.has(session)) expected.set(session, [])
-      expected.get(session).push({ text: String(text), actor })
+      expected.get(session).push({ text: String(text), actor, by })
     },
     answering(requestId, actor, option) {
       answeredBy.set(requestId, { actor, option })

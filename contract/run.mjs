@@ -297,7 +297,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
 
     // 2e. Your Lead's builder calls, signed by ghost in a real OpenCode (lib/ownerproof.js).
-    await ownerProofChecks({ check, api, messagesText })
+    await ownerProofChecks({ check, api, messagesText, runtime })
 
     // 3. The layer's keep-going behaviour, from the event stream.
     const build = await api("POST", "/api/session", { agent: "build", title: "contract: keep going" })
@@ -682,7 +682,7 @@ async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
   check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
 }
 
-async function ownerProofChecks({ check, api, messagesText }) {
+async function ownerProofChecks({ check, api, messagesText, runtime }) {
   const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: owner proof" })
   const id = lead.data?.id ?? lead.id
   await api("POST", `/api/session/${id}/prompt`, { text: "OWNER-PROBE: start a builder on EXA-1, then stop one" })
@@ -693,6 +693,17 @@ async function ownerProofChecks({ check, api, messagesText }) {
     "the Lead's builder calls reach your companies' tools signed by ghost, directly and through act, never with the model's own",
     signed(parts[0], "start") && signed(parts[1], "stop"),
     said ?? "no answer from the Lead",
+  )
+  // The same session: a program's message over the socket, then the person's again.
+  const answer = async (card) => until(`the answer about ${card}`, async () => new RegExp(`OWNER-DONE ${card}: ([^"]*)`).exec((await messagesText(id)) ?? "")?.[1], { timeout: 60_000 }).catch(() => null)
+  const sent = await request(controlPaths({ XDG_RUNTIME_DIR: runtime }).control, "steer", { session: id, kind: "message", by: "a-script", text: "OWNER-PROBE: start a builder on EXA-2, then stop one" })
+  const programs = sent.ok ? await answer("EXA-2") : null
+  await api("POST", `/api/session/${id}/prompt`, { text: "OWNER-PROBE: start a builder on EXA-3, then stop one" })
+  const mine = programs === null ? null : ((await answer("EXA-3")) ?? "").split(" | ")
+  check(
+    "after another program's message the Lead's builder calls go unsigned, and signed again after the person's next one",
+    programs !== null && programs.trim() === "PROOF=none | PROOF=none" && /From a-script, a program on this computer/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop"),
+    programs === null ? `no answer (${JSON.stringify(sent.error ?? null)})` : `${programs} || ${mine?.join(" | ")}`,
   )
 }
 

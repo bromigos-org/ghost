@@ -136,6 +136,7 @@ fetch_node() {
   line=$(sed -n "/node-v[0-9.]*-$platform\\.tar\\.gz\$/p" "$tmp/sums")
   want=${line%% *}
   file=${line##* }
+  # shellcheck disable=SC2015 # fail ends the script, so the two may share it
   [ -n "$want" ] && [ -n "$file" ] || fail "nodejs.org lists no Node.js for $platform"
   download "$dist/$file" "$tmp/$file" || fail "could not download $dist/$file"
   got=$(sha256 "$tmp/$file") || fail "could not compute a sha256 (no sha256sum or shasum)"

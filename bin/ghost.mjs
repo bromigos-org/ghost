@@ -161,6 +161,7 @@ import { openHost } from "../adapters/opencode/lib/private.js"
 import { claudeSetup } from "../packages/claude/src/cli.js"
 import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
+import { TYPED } from "../packages/account/src/said.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand, historyClient, historyCommand } from "../packages/account/src/index.js"
@@ -171,8 +172,8 @@ import { createImporter, transcript as importBody } from "../adapters/opencode/l
 import { askRules, permissionRules } from "../adapters/opencode/lib/permissions.js"
 import { agentId, getJob } from "../packages/jobs/src/index.js"
 import { dossierCommand } from "../packages/account/src/dossiers-cli.js"
-import { placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
-import { companyHere, companyResolver } from "../packages/transfer/src/mirror.js"
+import { keptCompany, learnCompany, placeholderRules, refreshRules, rulesFile } from "../packages/account/src/rules.js"
+import { companyHere, companyNamed, companyResolver } from "../packages/transfer/src/mirror.js"
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { installCommand } from "../packages/plugins/src/install.js"
@@ -222,6 +223,8 @@ async function ctl(method, raw) {
     console.error("ghost: params are one JSON object")
     return 2
   }
+  // What a script sends this way is never taken for the person's own words, also when it doesn't say who it is.
+  if (params && typeof params === "object" && (method === "session.start" || (method === "steer" && params.kind === "message"))) params.by ??= "ghost ctl"
   const client = await connect(paths.control).catch(() => null)
   if (!client) {
     console.error(`ghost: no ghost is running (${paths.control})`)
@@ -419,29 +422,51 @@ export function contextAdds(folder, user = userConfig()) {
 }
 
 function contextHomes(user = userConfig()) {
-  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), plugins: PLUGINS, rulesFor: (folder) => rulesFile(stateHome, companyOf(user)(folder), accountConfig(user, { where: userConfigPath() })?.store) }
+  return { home, configHome, codexHome: process.env.CODEX_HOME || path.join(home, ".codex"), claudeHome: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), plugins: PLUGINS, rulesFor: (folder) => rulesFile(stateHome, rulesCompanyOf(user, folder), accountConfig(user, { where: userConfigPath() })?.store) }
 }
 
 // The company a folder belongs to: ghost.json "companyFolders", else GHOST_COMPANY, else "company", else personal.
 const companyOf = (user) => companyResolver({ company: user.company ?? null, folders: user.companyFolders ?? {} })
 
-// Your company's rules, read again from its pages when an hour old, before a session in one of its folders
-// starts (packages/account rules.js). Quiet and short: no sign-in, no store or no answer within 5 s leaves the
-// file as it was.
+// Whether ghost.json or GHOST_COMPANY names it: "personal" named there is a choice, and stays.
+const namesCompany = (user, folder) => companyNamed({ company: user.company ?? null, folders: user.companyFolders ?? {}, home })(folder) !== null
+
+// The company whose rules a session in `folder` reads: the folder's, else (a folder nothing names) the company of
+// your sign-in as ghost last learned it from the store (rules.js learnCompany), so any folder has its rules.
+function rulesCompanyOf(user, folder) {
+  const company = companyOf(user)(folder)
+  if (namesCompany(user, folder)) return company
+  const store = accountConfig(user, { where: userConfigPath() })?.store
+  return (store && keptCompany(stateHome, store)?.company) || company
+}
+
+// Your company's rules, read again from its central pages when an hour old, before a session starts and before
+// `ghost context` lists them (packages/account rules.js). A folder nothing names follows your sign-in's company.
+// Quiet and short: no sign-in, no store or no answer within 5 s leaves the file as it was. Answers what happened:
+// { file, company, state, why?, learned? } (`learned`: what the store said of your sign-in's companies), or null
+// when the rules are off or there is no session store.
 async function companyRulesNow(folder, user = userConfig()) {
   if (user.context?.instructions === false || user.context?.companyRules === false) return null
   const account = accountConfig(user, { where: userConfigPath() })
-  const company = companyOf(user)(folder)
-  const file = account ? rulesFile(stateHome, company, account.store) : null
-  if (!file) return null
+  if (!account) return null
   const deadline = Date.now() + 5000
-  const timeout = new Promise((resolve) => setTimeout(() => resolve({ file, state: "stale", why: "no answer within 5 s" }), 5000).unref())
+  const late = (value) => new Promise((resolve) => setTimeout(() => resolve(value), Math.max(0, deadline - Date.now())).unref())
   const token = () => accessToken({ configFile: userConfigPath() }).catch(() => null)
+  let company = companyOf(user)(folder)
+  let learned = null
+  if (!namesCompany(user, folder)) {
+    const kept = keptCompany(stateHome, account.store)
+    const asking = learnCompany({ stateHome, store: account.store, token }).catch((error) => ({ company: kept?.company ?? null, companies: kept?.companies ?? [], state: "stale", why: error.message }))
+    learned = await Promise.race([asking, late({ company: kept?.company ?? null, companies: kept?.companies ?? [], state: "stale", why: "no answer within 5 s" })])
+    company = learned.company ?? company
+  }
+  const file = rulesFile(stateHome, company, account.store)
+  if (!file) return { file: null, company, state: "off", why: learned?.why ?? "no company", learned }
   const work = refreshRules({ store: account.store, token, company, file, deadline }).catch((error) => ({ file, state: "stale", why: error.message }))
-  const done = await Promise.race([work, timeout])
+  const done = await Promise.race([work, late({ file, state: "stale", why: "no answer within 5 s" })])
   // A company folder always has the file, so a later read fills it for sessions already running.
   if (!fs.existsSync(file)) placeholderRules(file, company)
-  return done
+  return { ...done, company, learned }
 }
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
@@ -777,7 +802,12 @@ async function main(argv) {
   if (command === "logout") return logoutCommand(rest, { configFile: userConfigPath(), stateDir: path.join(stateHome, "ghost-shift") })
   if (command === "whoami") return whoamiCommand(rest, { config: userConfig(), configFile: userConfigPath() }).catch((error) => (console.error(`ghost: ${error.message}`), 1))
   if (command === "context" || command === "skills") {
-    const env = { cwd: process.cwd(), user: userConfig(), homes: contextHomes(), log: (line) => console.log(line), error: (line) => console.error(line) }
+    const user = userConfig()
+    // `ghost context` reads your company's rules from its central pages first, so a computer or folder that never
+    // ran a session here shows them too, with where they came from.
+    const folder = command === "context" ? path.resolve(rest.find((arg) => !arg.startsWith("--")) ?? ".") : null
+    const rules = folder ? await companyRulesNow(folder, user).catch((error) => ({ file: null, state: "stale", why: error.message })) : null
+    const env = { cwd: process.cwd(), user, homes: contextHomes(user), rules, log: (line) => console.log(line), error: (line) => console.error(line) }
     return (command === "context" ? contextCommand : skillsCommand)(rest, env)
   }
   if (command === "install") {
@@ -1032,7 +1062,7 @@ async function projectSettings(argv) {
     input.close()
     // What was shown is what was answered: settings that changed while the question was open are asked about next time.
     const now = inspect(folder, { own: ownSettings() })
-    if (found.digest && now.digest === found.digest) saveTrust(found, file, yes)
+    if (found.digest && now.digest === found.digest) saveTrust(found, file, yes, { own: ownSettings() })
     state = yes && now.digest === found.digest ? "yes" : "no"
   }
   if (state === "yes") return { load: true, folder, root: found.root }
@@ -1188,13 +1218,18 @@ async function runHost(all, { session = true } = {}) {
       exitNote = null
     }
   }
+  // Where ghost's screen notes an order you type yourself (packages/account said.js): only a screen of your own, never
+  // one started inside another ghost.
+  const typed = session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) && !(TYPED in process.env) ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `typed-${process.pid}.json`) : ""
+  if (typed) fs.rmSync(typed, { force: true })
   // OpenCode's run ends with an error once any turn failed, also when ghost moved the session past a spent plan and it
   // finished there; the plugin notes that it did (adapters/opencode/lib/fallover.js).
   const runNote = argv[0] === "run" ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `run-${process.pid}.json`) : null
   if (runNote) fs.rmSync(runNote, { force: true })
-  const env = { ...withoutKeys(), ...(runNote ? { GHOST_RUN_NOTE: runNote } : {}), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
+  const env = { ...withoutKeys(), [TYPED]: typed, ...(runNote ? { GHOST_RUN_NOTE: runNote } : {}), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
-    OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "",
+    OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "", GHOST_PROJECT_FOLDER: project.load ? project.folder : "",
+    GHOST_SCREEN: session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) ? "1" : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
     // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
     // never shows a kept sign-in's company in its place.
@@ -1243,6 +1278,7 @@ async function runHost(all, { session = true } = {}) {
   let code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
   process.off("SIGINT", keep)
   held?.close()
+  if (typed) fs.rmSync(typed, { force: true })
   if (runNote) {
     let ran = null
     try {

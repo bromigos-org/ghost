@@ -1,6 +1,6 @@
 // `ghost trust`: what a repository's own settings would do, and the person's answer to them.
 import path from "node:path"
-import { answer, answers, decide, inspect, summary } from "./index.js"
+import { answer, answers, decide, inspect, save, summary } from "./index.js"
 
 const USAGE = "usage: ghost trust [folder] [--yes | --no | --forget]   or   ghost trust --list"
 const short = (file, home) => (home && file.startsWith(`${home}${path.sep}`) ? `~${file.slice(home.length)}` : file)
@@ -14,11 +14,9 @@ export function shown(found, { home } = {}) {
 }
 
 // A repository chose these words: no control characters, so it cannot redraw the question, and no endless line.
-const clean = (text) => text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069]/g, "?").slice(0, 200)
+export const clean = (text) => text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069]/g, "?").slice(0, 200)
 
-export function save(found, file, yes) {
-  answer(file, found.root, { answer: yes ? "yes" : "no", digest: found.digest, at: new Date().toISOString() })
-}
+export { save }
 
 // The question on a terminal. Only "y" or "yes" is a yes; Enter, Ctrl-C and anything else are a no.
 export async function ask(found, { state, home, read, write }) {
@@ -37,12 +35,12 @@ export function trustCommand(args, { cwd, own, file, home, log, error }) {
   }
   const found = inspect(path.resolve(cwd, folders[0] ?? "."), { own })
   const where = short(found.root, home)
-  if (flags[0] === "--forget") return answer(file, found.root, null), log(`${where}: forgotten; ghost asks again next time.`), 0
+  if (flags[0] === "--forget") return answer(file, found.root, null), answer(file, found.folder, null), log(`${where}: forgotten; ghost asks again next time.`), 0
   const state = decide(found, file)
   if (state === "none") return log(`${where} has no settings of its own.`), 0
   if (flags[0]) {
     if (!found.digest) return error(`ghost: ${where} has more in its settings than ghost can check, so it can't keep an answer for it`), 1
-    save(found, file, flags[0] === "--yes")
+    save(found, file, flags[0] === "--yes", { own })
     log(`${where}: ${flags[0] === "--yes" ? `ghost loads its settings (${summary(found.does)}) from the next start. A change to them asks again.` : "ghost leaves its settings out."}`)
     return 0
   }

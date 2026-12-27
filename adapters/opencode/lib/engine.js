@@ -10,9 +10,7 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
-import path from "node:path"
-import { answersFile, decide, inspect, rootOf } from "../../../packages/trust/src/index.js"
-import { worktreesRoot } from "./worktree.js"
+import { beforeWaking, needsYes } from "./yes.js"
 import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
@@ -58,18 +56,15 @@ export function createOpenCodeEngine({ hub }) {
       return Boolean(await ctx().session.get({ sessionID: session }).catch(() => null))
     },
 
-    async startSession({ folder, job, lane, model, mode, text, title, jobName, hardDenies = "deny", guard }) {
+    async startSession({ folder, job, lane, model, mode, text, by, title, jobName, hardDenies = "deny", guard }) {
       const key = agentId(job, lane)
       // A plan that is out or a server that is down is skipped for a new session too.
       const row = hub.fallover ? hub.fallover.current(job, lane, hub.live().get(key)) : hub.live().get(key)
       // No live agent, no session: naming a model does not register the job's agent, and a session on an agent
       // OpenCode does not have runs a step or two and dies "Agent not found" (the bench's b2, 2026-12-11).
       if (!row) throw Object.assign(new Error(unavailableText({ job, lane, jobName, model, down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
-      // This ghost loads project settings, after a yes to the repository it was started in. Another folder has had no
-      // such question: a session there would load its settings too, so it needs a yes of its own first.
-      const trusted = process.env.GHOST_PROJECT_ROOT
-      if (trusted && folder && rootOf(folder) !== trusted && !path.resolve(folder).startsWith(worktreesRoot()) && !["none", "yes"].includes(decide(inspect(folder, { own: [process.env.XDG_CONFIG_HOME ?? ""].filter(Boolean) }), answersFile())))
-        throw Object.assign(new Error(`${folder} has settings of its own that nobody has allowed: run \`ghost trust\` there, or start ghost in that folder, which leaves them out`), { code: "unavailable" })
+      const need = needsYes(folder)
+      if (need) throw Object.assign(new Error(need.why), { code: "unavailable" })
       const policy = policyOf(job, hub.jobs ?? {})
       const asks = hardDenies === "ask" ? hardDenyAskRules(policy) : []
       const rules = [...(mode === "ask" ? askRules(permissionRules(policy, { delegateTool: hub.tool })) : []), ...asks]
@@ -86,7 +81,7 @@ export function createOpenCodeEngine({ hub }) {
       if (permissions) translator.rules.set(session, permissions)
       // The loop guard's mode for this session alone, before its first message (packages/guard GUARD_MODES).
       const guarding = hub.guard ? (guard ? hub.guard.setMode(session, guard) : hub.guard.guard.settings.mode) : "off"
-      translator.expectMessage(session, text, "remote")
+      translator.expectMessage(session, text, "remote", by)
       await ctx().session.prompt({ sessionID: session, text })
       return { session, job, model: model ?? pickId(row), mode, hard_denies: asks.length ? "ask" : "deny", guard: guarding }
     },
@@ -125,7 +120,13 @@ export function createOpenCodeEngine({ hub }) {
     async steer(steer) {
       // Its stream starts with session.started even when a steer is the first thing that happens in it.
       await translator.track(steer.session)
-      if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote")
+      if (steer.kind === "message") {
+        const info = await ctx().session.get?.({ sessionID: steer.session }).catch(() => null)
+        const folder = (info?.data ?? info)?.location?.directory
+        const line = folder && !hub.loaded?.(folder) ? await beforeWaking(folder) : null
+        if (line) steer = { ...steer, text: `${steer.text}\n\n${line}` }
+      }
+      if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote", steer.by)
       await hub.applySteer(steer)
     },
 

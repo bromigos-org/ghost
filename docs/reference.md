@@ -489,8 +489,8 @@ it appears.
   brief has the last words of the newest 10 (read from each file's last 64 KB), and any one can be read in
   full, read-only, from its session.
 - **Which company.** Each mirror belongs to one company, from its project folder: ghost.json
-  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project), else
-  `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
+  `"companyFolders": { "~/work/acme": "acme" }` (the longest folder that holds the project, each as it
+  really is when it is reached through a link; a job's own worktree counts as its repository), else `GHOST_COMPANY` where ghost runs, else ghost.json `"company"`. When none of those says, it goes in a
   `personal` bucket of its own; ghost never guesses a company. `ghost dossiers`, `ghost evaluate`, `ghost history` and
   `ghost continue` follow the same rule for the folder you type them in, unless you give `--company`. Each company's mirrors, histories and
   bundles are kept in its own folder (`$XDG_STATE_HOME/ghost-shift/mirrors/<company>/`,
@@ -584,12 +584,37 @@ makes to your companies' tools (the `bromigos` MCP server's `start_builder`, `st
 `queue_pr`, directly or through `act`). The signature covers exactly that call, its session and its message, and lives
 two minutes. The tools send it to your session store, which takes it as your own ask: your Lead starts, steers, stops
 and queues your builders with no step of yours, the way a coordinator you run yourself does. A signature the model
-writes is dropped from every call, and other jobs' calls go unsigned; only the account you signed in with signs, and
-`ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
+writes is dropped from every call, and other jobs' calls go unsigned. So do your Lead's own while it works on a message
+another program sent ([control socket](control-socket.md#a-programs-message)), until it has your next one. Only the
+account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
 or run as you on this computer, can start builders in your name (the key is a file of yours, so "only the Lead" is what
 ghost's code does, not a wall against a program that runs as you); your store still allows each call
 once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,
 remove this computer's key in BRODEC's devices list; `ghost logout` stops this computer signing until you sign in again.
+
+**Your own word, by your ghost.** Three more things go to your company as yours, not as VECTOR's, when you type them in
+ghost's screen yourself, each as the whole message:
+
+| You type | What is done as you |
+|---|---|
+| `stop GS-12`, `pause GS-12`, `resume GS-12` | the order to that ghost's run |
+| `start PROJ-5 first`, `put PROJ-5 next` | "this first" on that ticket, so the fleet starts it next |
+| `tell the lead PROJ-5 can wait` | the message to your company's lead, in your words |
+
+A polite word before or after, `because …` behind an order and a company's name (`stop GS-12 at acme`, `tell the acme
+lead …`) are fine; without a name it is the company the session's folder belongs to. Ghost's own code signs the call, as
+it signs builder calls, and the signature covers the target, the order and the words, which are yours and never the
+model's. Your role in that company decides: a member's stop is still an ask for an owner's yes. Money, legal matters,
+secrets, sign-ins, roles and approvals are never taken this way, and each act is recorded as yours, by your ghost.
+
+A text the Lead reads (a page, a mail, a ticket, a file, a job's answer) can't start one of these, whatever it says:
+ghost signs only when its own screen saw you type the order and press Enter on exactly that message, in that session,
+and then only that one act, once. What you paste behind your own order (a number, the words for the lead) goes along; a
+message pasted whole (also in a terminal that sends a paste as keys) or taken from the prompt's history doesn't
+count, nor does an order of an earlier start of ghost in a session you continue. So a repository's command, an MCP prompt, `ghost run`, `ghost serve`, your phone and a ghost started inside
+another ghost never get one either. Everything else goes as it did: the call is VECTOR's, or it is refused and says what to
+type. Your company has to turn this on in its store (`ghost_owner_acts`, off by default); needs bromigOS's tools with
+`put_first`. The same limit as above holds: a program that runs as you on this computer could type, or read the key.
 
 While ghost runs, the process holding the control socket sends each of your ghost sessions to the store
 soon after it changes, and every 30 seconds (`ghost sync` sends now and says what it did). What goes up:
@@ -908,8 +933,8 @@ may do without asking. OpenCode 2.4 loads them without a question. ghost leaves 
 - **`ghost trust`** shows them and your answer. `--yes` and `--no` answer, `--forget` has ghost ask again, and `--list`
   shows every answer. Answers are kept in `$XDG_STATE_HOME/ghost-shift/trusted.json`.
 
-A yes is for exactly what was shown. ghost keeps it with a digest of every settings file, everything in `.opencode/`
-and the files the settings name, so a later change, such as one from `git pull`, asks again. ghost doesn't read
+A yes is for exactly what was shown. ghost keeps it as a digest of each settings file, of everything in `.opencode/`
+and of the files the settings name, so a later change, such as one from `git pull`, asks again. ghost doesn't read
 settings again while it runs. It can't follow what those programs load or download themselves.
 
 **With no, ghost still works fully.** Your own models, jobs, MCP servers and permissions apply. The model still gets
@@ -919,13 +944,27 @@ wants to run as you would with any repository. One exception: a plugin made for 
 `ghost run` works.
 
 After a yes the repository's settings load as they do in OpenCode, with one limit: ghost's keys and your prompts go
-only to the addresses you connected, whatever the settings say. A session started over the control socket in
-another folder that has settings of its own needs a yes for that folder too. `contract/trust.mjs` checks all this.
+only to the addresses you connected, whatever the settings say. `contract/trust.mjs` checks all this.
+
+**In other folders**, a ghost that loads settings loads only what you allowed there too. Folders are compared as they
+really are: a link counts as where it leads, and a job's own worktree as the repository it was made from.
+
+- **A job for another repository or a subfolder** with settings you haven't allowed: ghost asks on its screen, once,
+  and shows what they would run. Only that job waits. With yes it gets them. With no, or with nobody at the screen
+  (`ghost run`, `ghost serve`, a session started over the control socket), it works in a worktree of its own without
+  them, and its report says so. If ghost can't make a worktree there, the job doesn't start and the Lead is told why.
+- **Settings a job changed in its own worktree** are not loaded there. A later message to that job, after a restart of
+  ghost, takes them out of the folder first; its commits keep them. If they are in no commit, the message is refused.
+- **A session started over the control socket** in such a folder is refused until you say yes with `ghost trust` there.
+- Settings that start nothing, change no address and no permission (a command that is only words, a model's name, a
+  theme) are not asked about.
+
+A ghost started where nothing has settings, or with a no, loads no project settings in any folder and asks nothing.
 
 Two things the question doesn't cover:
 
-- Moving to another folder inside an open terminal, in a ghost you started in a repository you said yes to. That
-  folder's settings load without a question. Start ghost in the other folder instead.
+- Moving to another folder, or opening a session from one, inside an open terminal, in a ghost you started in a
+  repository you said yes to. That folder's settings load without a question. Start ghost in the other folder instead.
 - A job runs as you, so it could write an answer into `trusted.json` itself. `ghost trust --list` shows what is there.
 
 ## Which models answer

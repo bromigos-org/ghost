@@ -44,18 +44,7 @@ jobs:
       - name: Install this commit's package with install.sh in a clean home, then uninstall it
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: |
-          set -eu
-          tarball="$PWD/$(npm pack --silent | tail -n 1)"
-          export HOME="$RUNNER_TEMP/home"
-          mkdir -p "$HOME"
-          GHOST_SOURCE="$tarball" sh install.sh | tee "$RUNNER_TEMP/install.log"
-          grep -q "ghost is installed: ~/.local/bin/ghost" "$RUNNER_TEMP/install.log"
-          "$HOME/.local/bin/ghost" doctor --models | tee "$RUNNER_TEMP/doctor.log"
-          grep -q ' @lead$' "$RUNNER_TEMP/doctor.log"
-          ls "$HOME/.local/share/ghost-shift/hosts/"
-          sh install.sh --uninstall
-          test ! -e "$HOME/.local/bin/ghost"
+        run: sh scripts/install-check.sh
       - name: install.sh --setup on a Mac with no Node.js, up to the sign-in, then --uninstall
         # What a new computer runs. The sign-in points at an address that answers nothing, so it stops there: no
         # account, no network and no lab is touched. Tailscale and everything after the sign-in are not tried here.

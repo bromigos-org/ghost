@@ -23,6 +23,8 @@ import path from "node:path"
 import { handoffKey } from "../../transfer/src/handoff.js"
 
 export const OWNER_DOMAIN = "bromigos.ghost-owner:v1\n"
+// The same, for what the person ordered themselves in their session (said.js).
+export const ACT_DOMAIN = "bromigos.ghost-owner-act:v1\n"
 export const OWNER_LIFE_S = 120
 // Your companies' tools that ask for a builder, and the op each asks the store for.
 export const BUILDER_OPS = { start_builder: "start", steer_builder: "steer", stop_builder: "stop", queue_pr: "queue_pr" }
@@ -171,9 +173,25 @@ export function signOwnerCall({ key, sub, company, op, args, session, turn, now 
     if (typeof args[field] !== "string" || !WORD.test(args[field])) return null
     payload[field] = args[field]
   }
+  return sealed(OWNER_DOMAIN, payload, key)
+}
+
+function sealed(domain, payload, key) {
   const text = Buffer.from(JSON.stringify(payload), "utf8")
-  const sig = crypto.sign(null, Buffer.concat([Buffer.from(OWNER_DOMAIN), text]), key.privateKey)
+  const sig = crypto.sign(null, Buffer.concat([Buffer.from(domain), text]), key.privateKey)
   return `${b64url(text)}.${b64url(sig)}`
+}
+
+// The key of an act of the person's own, as those routes take it.
+export const newActKey = () => crypto.randomBytes(16).toString("hex")
+
+// The Ghost-Owner value for one act the person ordered themselves (said.js), or null when it can't be signed. `text` is
+// what goes along with it, exactly as sent: their own words.
+export function signOwnerAct({ key, sub, company, op, actKey, target, word, text = "", session, turn, now = () => Date.now(), jti = crypto.randomBytes(18).toString("base64url") }) {
+  if (!key?.privateKey || !SUB.test(sub ?? "") || !COMPANY.test(company ?? "") || !REF.test(session ?? "") || !REF.test(turn ?? "") || !/^[0-9a-f]{32}$/.test(actKey ?? "")) return null
+  const iat = Math.floor(now() / 1000)
+  const text_sha256 = crypto.createHash("sha256").update(text, "utf8").digest("hex")
+  return sealed(ACT_DOMAIN, { v: 1, sub, company, op, key: actKey, machine: key.key, session, turn, iat, exp: iat + OWNER_LIFE_S, jti, target, word, text_sha256 }, key)
 }
 
 async function call(url, { token, method = "GET", body, fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
