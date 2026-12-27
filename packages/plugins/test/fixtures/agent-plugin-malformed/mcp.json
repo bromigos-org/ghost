@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "odd": { "type": "websocket", "url": "wss://mcp.example.com/mcp" }
+  }
+}

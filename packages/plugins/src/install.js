@@ -2,8 +2,8 @@
 //
 //   ghost install <folder> [--force]
 //
-// The plugin is read and checked first (index.js reads plugin.json; ../../mcp/src/plugin.js its mcp.json; each
-// skill in skills/ against the Agent Skills specification), and only when all of it holds is anything written:
+// The plugin is read and checked first (package.js walks the folder for links, then reads plugin.json, each skill in
+// skills/ against the Agent Skills specification, and mcp.json through ../../mcp/src/plugin.js), and only when all of it holds is anything written:
 //
 //   - the plugin's files are copied into ghost's own plugins folder, <plugins>/<name>, so the folder you
 //     installed from may move or go; a link inside the plugin is refused, as `ghost skills add` refuses one;
@@ -19,76 +19,20 @@
 import fs from "node:fs"
 import path from "node:path"
 import { PluginError, readPlugin } from "./index.js"
+import { readPluginPackage } from "./package.js"
 import { serversOf, warningsFor, withServer } from "../../mcp/src/index.js"
-import { PLUGIN_MCP, pluginServers } from "../../mcp/src/plugin.js"
-import { check, errorsOf } from "../../context/src/skill.js"
+import { pluginServers } from "../../mcp/src/plugin.js"
+import { errorsOf } from "../../context/src/skill.js"
 
 export const INSTALL_USAGE = "usage: ghost install <plugin folder> [--force]"
-const MAX_FILES = 10_000
-const SKIPPED = new Set([".git", ".DS_Store"])
-
-// Every file of the plugin, relative to its root, with its mode: [{ name, full, mode }]. Throws on a link.
-function filesOf(root) {
-  const files = []
-  const walk = (dir, prefix) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (SKIPPED.has(entry.name)) continue
-      const full = path.join(dir, entry.name)
-      const name = `${prefix}${entry.name}`
-      if (entry.isSymbolicLink()) throw new PluginError(full, "is a link; a plugin to install has only its own files")
-      if (entry.isDirectory()) walk(full, `${name}/`)
-      else if (entry.isFile()) files.push({ name, full, mode: fs.statSync(full).mode & 0o777 })
-      else throw new PluginError(full, "is neither a file nor a folder")
-      if (files.length > MAX_FILES) throw new PluginError(root, `has more than ${MAX_FILES} files`)
-    }
-  }
-  walk(root, "")
-  return files
-}
-
-// The skills the plugin carries: every folder right under skills/ with a SKILL.md, checked.
-function skillsOf(root) {
-  const dir = path.join(root, "skills")
-  let entries
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true })
-  } catch (error) {
-    if (error.code === "ENOENT") return []
-    throw new PluginError(dir, `cannot be read (${error.code || error.message})`, { cause: error })
-  }
-  if (!fs.statSync(dir).isDirectory()) throw new PluginError(dir, "must be a folder of skills")
-  return entries
-    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, "SKILL.md")))
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((entry) => {
-      const file = path.join(dir, entry.name, "SKILL.md")
-      return { name: entry.name, file, problems: check(fs.readFileSync(file, "utf8"), entry.name) }
-    })
-}
-
-function readMcp(root) {
-  const file = path.join(root, PLUGIN_MCP)
-  let text
-  try {
-    text = fs.readFileSync(file, "utf8")
-  } catch (error) {
-    if (error.code === "ENOENT") return { file, json: null }
-    throw new PluginError(file, `cannot be read (${error.code || error.message})`, { cause: error })
-  }
-  try {
-    return { file, json: JSON.parse(text.replace(/^﻿/, "")) }
-  } catch (error) {
-    throw new PluginError(file, `is not JSON (${error.message})`, { cause: error })
-  }
-}
 
 // Installs the plugin in `source`. options: { pluginsDir, dataDir, readConfig, writeConfig, force }.
 // Returns { plugin, target, data, skills, servers, replaced, warnings }. Throws (PluginError or Error) and
 // writes nothing when any part of the plugin cannot be used.
 export function installPlugin(source, { pluginsDir, dataDir, readConfig, writeConfig, force = false }) {
-  const plugin = readPlugin(source)
-  const files = filesOf(plugin.root)
-  const skills = skillsOf(plugin.root)
+  // The folder is walked for links and its file count before any of its files is read (package.js).
+  const plugin = readPluginPackage(source, { brokenSkills: true })
+  const { files, skills } = plugin
   const broken = skills.filter((skill) => errorsOf(skill.problems).length)
   if (broken.length && !force)
     throw new PluginError(broken[0].file, `${errorsOf(broken[0].problems).map((p) => p.text).join("; ")}${broken.length > 1 ? ` (and ${broken.length - 1} more skills with errors)` : ""}; not installed: fix it, or install anyway with --force`)
@@ -104,8 +48,8 @@ export function installPlugin(source, { pluginsDir, dataDir, readConfig, writeCo
   }
   if (fs.existsSync(target) && !force) throw new Error(`${plugin.name}${had ? ` ${had.version}` : ""} is installed already in ${target}; --force replaces it`)
 
-  const mcp = readMcp(plugin.root)
-  const servers = mcp.json === null ? {} : pluginServers(mcp.json, { root: target, data, plugin: plugin.name, file: mcp.file })
+  const { mcp } = plugin
+  const servers = mcp === null ? {} : pluginServers(mcp.json, { root: target, data, plugin: plugin.name, file: mcp.file })
 
   const before = readConfig()
   const current = serversOf(before)

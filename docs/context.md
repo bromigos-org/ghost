@@ -154,7 +154,9 @@ How `mcp.json` is read:
 
 ### Power users
 
-- The code: [`packages/plugins/src/install.js`](../packages/plugins/src/install.js) (the install),
+- The code: [`packages/plugins/src/package.js`](../packages/plugins/src/package.js) (`readPluginPackage`: the plugin's
+  folder walked for links first, then plugin.json, skills and mcp.json read and checked in one call, writing nothing; a
+  broken part throws a `PluginError` naming its file and why), [`packages/plugins/src/install.js`](../packages/plugins/src/install.js) (the install),
   [`packages/mcp/src/plugin.js`](../packages/mcp/src/plugin.js) (mcp.json to ghost.json) and `pluginSkillFolders` in
   [`packages/context/src/index.js`](../packages/context/src/index.js) (the skills).
 - The folders follow `XDG_DATA_HOME`; ghost.json is `$XDG_CONFIG_HOME/ghost-shift/ghost.json`.

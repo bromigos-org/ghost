@@ -1,0 +1,5 @@
+{
+  "name": "malformed-plugin",
+  "version": "1.0.0",
+  "description": "A plugin whose mcp.json names a server type no Agent Plugin has, for the reader's tests."
+}
