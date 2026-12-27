@@ -104,8 +104,33 @@ export function noteTyped(file, { text, session = null, now = Date.now }) {
 // Whether the Lead passes on what the person said and nothing of its own: the same letters and digits.
 const sameWords = (words, order) => [order.words, order.text, /\blead\W+(.*)$/is.exec(order.text)?.[1]].some((own) => own && letters(own) === letters(words))
 
+// The program whose message a session works on, by that program's own word (the control socket's `by`), or null: the
+// person's, typed here or on their phone. Read from the session's log (oldest event first), so a ghost that just started,
+// and a second one on the same session, know it too.
+//   A program's message counts from the moment it came. The person's counts once the model has it (`message.taken`):
+//   until then the model works on the one before. ghost's own words (a job is back, the loop guard) change nothing.
+//   A log written before ghost noted that has no `inbox` in its messages: each counts at once.
+export function programAtWork(events) {
+  const waiting = new Map() // inbox id -> { by, place }, for each message the model has not been given yet
+  let works = { by: null, place: -1 }
+  for (const [place, { type, actor, data }] of events.entries()) {
+    if (type === "message.user" && actor !== "ghost") {
+      const message = { by: data?.by ?? null, place }
+      if (data?.inbox) waiting.set(data.inbox, message)
+      else works = message
+    } else if (type === "message.taken" && waiting.has(data?.inbox)) {
+      if (data.read) works = waiting.get(data.inbox)
+      waiting.delete(data.inbox)
+    }
+  }
+  // The inbox gives messages out in order: one that came before the message at work and was never given out is lost.
+  const next = [...waiting.values()].find((message) => message.by && message.place > works.place)
+  return (next ?? works).by
+}
+
 // ghost's side in the session: `file()` is where the screen notes (null: nothing was typed here, so nothing is yours).
-export function createSaid({ file, now = Date.now }) {
+// `events(session)`: the session's log.
+export function createSaid({ file, events = () => [], now = Date.now }) {
   const said = new Map() // session -> { order, at }
   return {
     // Each message a session gets, whoever sent it. The one before it is over: one message, one act.
@@ -122,6 +147,7 @@ export function createSaid({ file, now = Date.now }) {
         said.set(session, { order, at: now() })
       } catch {}
     },
+    program: (session) => programAtWork(events(session)),
     // The order the person gave in this session, if it is this one and `use` does it (returns something): then it is used up.
     take({ session, act, word, target, company, own, words }, use) {
       const kept = said.get(session)

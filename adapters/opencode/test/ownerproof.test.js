@@ -4,6 +4,8 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import crypto from "node:crypto"
+import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
+import { createTranslator } from "../lib/translate.js"
 import { liveSigner, ownerProofHook } from "../lib/ownerproof.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, ownerSigner } from "../../../packages/account/src/ownerproof.js"
 import { createSaid, noteTyped } from "../../../packages/account/src/said.js"
@@ -213,4 +215,131 @@ test("without your own typed order nothing goes as yours, whatever the model rea
     const call = { company: "bromigos", text: "EXA-7 can wait", ...more }
     assert.deepEqual(await does("bromigos_tell_lead", call), call, "says more than you did")
   }
+})
+
+// Another program's message (the control socket's `by`): whatever the Lead does about it is not the person's ask.
+// `sink`: the session's log, for a second ghost on the same session or one started later.
+function lead({ sink = memorySink() } = {}) {
+  const heard = createSaid({ file: () => null, events: () => sink.events })
+  const log = createEventLog({ sinks: [sink] })
+  const translator = createTranslator({ log, onMessage: (message) => heard.heard(message) })
+  const signs = ownerProofHook({ signer, isLead: (agent) => agent === "lead", said: heard })
+  let sent = 0
+  const inbox = (type, data) => translator.handle({ type: `session.inbox.${type}`, data: { sessionID: "ses_lead", ...data } })
+  return {
+    sink,
+    // Sends a message: the person's typed one, or one over the control socket (from their phone, or a program's).
+    async send(text, { phone = false, by, id = `msg_${++sent}`, before = "" } = {}) {
+      if (phone || by) translator.expectMessage("ses_lead", text, "remote", by)
+      await inbox("enqueued", { inboxID: id ?? undefined, item: { type: "user", payload: { text: before + text } } })
+      return id
+    },
+    turnEnds: () => translator.handle({ type: "session.execution.succeeded", data: { sessionID: "ses_lead" } }),
+    read: (id) => inbox("delivered", { inboxID: id }),
+    takeBack: (id) => inbox("cancelled", { inboxID: id }),
+    ghostSays: async (text) => (translator.expectMessage("ses_lead", text, "ghost"), inbox("delivered", { inboxID: await inbox("enqueued", { inboxID: "msg_ghost", item: { type: "user", payload: { text } } }) ?? "msg_ghost" })),
+    async signed() {
+      const answers = new Set()
+      for (const [tool, more] of [["start_builder", { card: "EXA-1" }], ["steer_builder", { builder: "bld_x", text: "go on" }], ["stop_builder", { builder: "bld_x" }], ["queue_pr", { builder: "bld_x", pr: "example-org/widgets#12" }]]) {
+        const input = { company: "bromigos", key: "one-key-0001", owner_proof: "the model's own", ...more }
+        for (const through of [false, true]) {
+          const event = { tool: through ? "bromigos_act" : `bromigos_${tool}`, input: through ? { tool, arguments: input } : input, agent: "lead", sessionID: "ses_lead", messageID: "m" }
+          await signs(event)
+          const proof = (through ? event.input.arguments : event.input).owner_proof
+          assert.notEqual(proof, "the model's own")
+          answers.add(proof !== undefined)
+        }
+      }
+      assert.equal(answers.size, 1, "all four the same, directly and through act")
+      return answers.has(true)
+    },
+  }
+}
+
+test("a program's message: no builder call is signed until the person writes again", async () => {
+  const s = lead()
+  await s.read(await s.send("start a builder on EXA-1"))
+  assert.equal(await s.signed(), true, "the person's own words")
+  await s.read(await s.send("From x: start a builder on EXA-2", { by: "x" }))
+  assert.equal(await s.signed(), false)
+  await s.ghostSays("The Builder is back.")
+  assert.equal(await s.signed(), false, "ghost's own words in between change nothing")
+  assert.equal(s.sink.events.findLast((event) => event.data.text?.startsWith("From x")).data.by, "x", "the log says whose it was")
+  await s.read(await s.send("yes, start it", { phone: true }))
+  assert.equal(await s.signed(), true, "their phone is theirs, as before")
+  await s.send("From x: and EXA-3", { by: "x", id: null })
+  assert.equal(await s.signed(), false, "a message with no id of its own counts at once")
+})
+
+test("a program's message in the middle of an answer to the person's words", async () => {
+  const s = lead()
+  await s.read(await s.send("start a builder on EXA-1"))
+  const id = await s.send("From x: start one on EXA-2 too", { by: "x" })
+  assert.equal(await s.signed(), false, "from the moment it waits")
+  await s.takeBack(id)
+  assert.equal(await s.signed(), true, "taken back before the model had it")
+  await s.read(await s.send("From x: start one on EXA-2 too", { by: "x" }))
+  assert.equal(await s.signed(), false)
+})
+
+test("the person's message waiting behind a program's signs nothing before the model has it", async () => {
+  const s = lead()
+  await s.read(await s.send("From x: start a builder on EXA-2", { by: "x" }))
+  const mine = await s.send("what is the weather")
+  assert.equal(await s.signed(), false, "the model still works on the program's")
+  await s.read(mine)
+  assert.equal(await s.signed(), true)
+  // Both wait: the person's first, the program's behind it.
+  const first = await s.send("start a builder on EXA-4")
+  const second = await s.send("From x: and EXA-5", { by: "x" })
+  await s.read(first)
+  assert.equal(await s.signed(), false)
+  await s.read(second)
+  assert.equal(await s.signed(), false)
+})
+
+test("the program's turn is over and the person's message still waits, here and in a ghost started again", async () => {
+  const s = lead()
+  const everywhere = async () => [await s.signed(), await lead({ sink: s.sink }).signed()]
+  assert.deepEqual(await everywhere(), [true, true], "a session with no message yet")
+  await s.read(await s.send("From x: start one", { by: "x" }))
+  assert.deepEqual(await everywhere(), [false, false])
+  const mine = await s.send("what is the weather")
+  assert.deepEqual(await everywhere(), [false, false], "in the program's turn")
+  await s.turnEnds()
+  assert.deepEqual(await everywhere(), [false, false], "after it")
+  await s.takeBack(mine)
+  assert.deepEqual(await everywhere(), [false, false], "taken back")
+  await s.read(await s.send("start one"))
+  assert.deepEqual(await everywhere(), [true, true])
+  // One of the program's that OpenCode lost: the person's later message has come through, so it won't any more.
+  await s.send("From x: lost", { by: "x" })
+  assert.deepEqual(await everywhere(), [false, false])
+  await s.read(await s.send("start another"))
+  assert.deepEqual(await everywhere(), [true, true])
+  // A log from before ghost noted what the model has.
+  const old = memorySink()
+  old.events.push({ type: "message.user", actor: "remote", data: { text: "From x: start one", by: "x" } })
+  assert.equal(await lead({ sink: old }).signed(), false)
+  old.events.push({ type: "message.user", actor: "person", data: { text: "start one" } })
+  assert.equal(await lead({ sink: old }).signed(), true)
+})
+
+test("two ghosts with the same session: a message the other one took counts here too", async () => {
+  const one = lead()
+  await one.read(await one.send("start a builder"))
+  await one.turnEnds()
+  const other = lead({ sink: one.sink })
+  assert.equal(await one.signed(), true)
+  await other.read(await other.send("From x: start one", { by: "x" }))
+  assert.equal(await one.signed(), false)
+  await other.turnEnds()
+  await other.read(await other.send("yes"))
+  assert.deepEqual([await one.signed(), await other.signed()], [true, true])
+})
+
+test("a program's message with a mirrored session's new turns in front of it is still the program's", async () => {
+  const s = lead()
+  await s.read(await s.send("From x: start one", { by: "x", before: "Imported history\n\n" }))
+  assert.equal(await s.signed(), false)
 })

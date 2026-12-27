@@ -3,10 +3,10 @@
 // the event stream once, through one attached instance, and serves the control socket once.
 
 import { blankKeys } from "../../../packages/keys/src/index.js"
-import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
+import { createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
-import { createClaudeModels } from "./claude.js"
+import { accountSwitched, createClaudeModels } from "./claude.js"
 import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
@@ -87,7 +87,10 @@ function createHub(options, { applySteer, tool, forget }) {
   let offAccount = () => {}
   hub.engine = () => (engine ??= createOpenCodeEngine({ hub }))
   // What the person typed in ghost's screen that may go to their company as theirs (packages/account said.js).
-  hub.said = createSaid({ file: () => process.env[TYPED] || null })
+  hub.said = createSaid({
+    file: () => process.env[TYPED] || null,
+events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
+  })
   hub.translator = createTranslator({
     log,
     onMessage: (message) => hub.said.heard(message),
@@ -112,6 +115,8 @@ function createHub(options, { applySteer, tool, forget }) {
           const info = await hub.ctx()?.session.get({ sessionID }).catch(() => null)
           return (info?.data ?? info)?.location?.directory ?? null
         },
+        // The move to your next Claude sign-in is written down like every other move (model.switched, next_account).
+        onAccount: accountSwitched({ ctx: hub.ctx, log }),
       })
     : null
 

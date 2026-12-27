@@ -223,6 +223,8 @@ async function ctl(method, raw) {
     console.error("ghost: params are one JSON object")
     return 2
   }
+  // What a script sends this way is never taken for the person's own words, also when it doesn't say who it is.
+  if (params && typeof params === "object" && (method === "session.start" || (method === "steer" && params.kind === "message"))) params.by ??= "ghost ctl"
   const client = await connect(paths.control).catch(() => null)
   if (!client) {
     console.error(`ghost: no ghost is running (${paths.control})`)

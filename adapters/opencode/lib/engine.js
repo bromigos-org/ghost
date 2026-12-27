@@ -56,7 +56,7 @@ export function createOpenCodeEngine({ hub }) {
       return Boolean(await ctx().session.get({ sessionID: session }).catch(() => null))
     },
 
-    async startSession({ folder, job, lane, model, mode, text, title, jobName, hardDenies = "deny", guard }) {
+    async startSession({ folder, job, lane, model, mode, text, by, title, jobName, hardDenies = "deny", guard }) {
       const key = agentId(job, lane)
       // A plan that is out or a server that is down is skipped for a new session too.
       const row = hub.fallover ? hub.fallover.current(job, lane, hub.live().get(key)) : hub.live().get(key)
@@ -81,7 +81,7 @@ export function createOpenCodeEngine({ hub }) {
       if (permissions) translator.rules.set(session, permissions)
       // The loop guard's mode for this session alone, before its first message (packages/guard GUARD_MODES).
       const guarding = hub.guard ? (guard ? hub.guard.setMode(session, guard) : hub.guard.guard.settings.mode) : "off"
-      translator.expectMessage(session, text, "remote")
+      translator.expectMessage(session, text, "remote", by)
       await ctx().session.prompt({ sessionID: session, text })
       return { session, job, model: model ?? pickId(row), mode, hard_denies: asks.length ? "ask" : "deny", guard: guarding }
     },
@@ -126,7 +126,7 @@ export function createOpenCodeEngine({ hub }) {
         const line = folder && !hub.loaded?.(folder) ? await beforeWaking(folder) : null
         if (line) steer = { ...steer, text: `${steer.text}\n\n${line}` }
       }
-      if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote")
+      if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote", steer.by)
       await hub.applySteer(steer)
     },
 

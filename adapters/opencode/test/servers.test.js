@@ -151,12 +151,14 @@ test("with every server in the chain down, the job is paused with a plain note, 
     // No gateway rung either: chatgpt-small is not served here.
     const sink = memorySink()
     const events = () => sink.events
+    const said = []
     const fallover = createFallover({
       ctx: () => ({ session: { get: async () => ({ data: r.sessions.s1 }), switchModel: async ({ model }) => (r.calls.push(["switch", model.providerID, model.id]), (r.sessions.s1.model = model)), prompt: async ({ text }) => r.calls.push(["prompt", text]), interrupt: async () => {} } }),
       provider: "lab",
       log: createEventLog({ sinks: [sink] }),
       available: () => new Set(["desk/qwen3:8b", "laptop/qwen3:4b"]),
       models: MODELS,
+      translator: { expectMessage: (session, text, actor) => said.push([session, text, actor]) },
       servers: r.servers,
       options: { chains: CHAINS, probeMs: 50 },
     })
@@ -173,6 +175,7 @@ test("with every server in the chain down, the job is paused with a plain note, 
     const up = await until("a server answering again", () => events().find((e) => e.type === "model.switched" && e.data.reason === "server_up"))
     assert.equal(up.data.to, "laptop/qwen3:4b", "the first server back takes the paused session")
     assert.match(r.calls.at(-1)[1], /server answers again, so it carries on on laptop\/qwen3:4b/)
+    assert.deepEqual(said.at(-1), ["s1", r.calls.at(-1)[1], "ghost"], "its own words, never the person's")
     fallover.close()
   } finally {
     await r.desk.stop().catch(() => {})
