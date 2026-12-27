@@ -85,12 +85,40 @@ test("a try that fails another way, throws, or cannot be made leaves the plan ou
   for (const plan of ["chatgpt", "copilot", "claude"]) assert.equal(book.isOut(plan, NOW + 30 * MIN), true)
 })
 
-test("tryMs is the book's own setting, and a remembered plan is tried from when it was remembered", async () => {
-  const book = createPlanBook({ tryMs: 1000 })
-  book.remember("chatgpt", { until: NOW + 3600_000, resets_at: null }, NOW)
+test("tryMs is never below 30 minutes: a shorter, negative or unreadable setting is read as 30 minutes", async () => {
+  for (const tryMs of [1000, 29 * MIN, 0, -5, Number.NaN, Infinity, "10", null]) {
+    const book = createPlanBook({ tryMs })
+    book.markOut("chatgpt", THREE_DAYS, NOW)
+    const calls = []
+    await book.tryOut(async (plan) => (calls.push(plan), { ok: false, error: OPENAI_QUOTA }), NOW + 29 * MIN)
+    assert.equal(calls.length, 0, `tryMs ${String(tryMs)}: not tried before 30 minutes`)
+    await book.tryOut(async (plan) => (calls.push(plan), { ok: false, error: OPENAI_QUOTA }), NOW + 30 * MIN)
+    assert.equal(calls.length, 1, `tryMs ${String(tryMs)}: tried at 30 minutes`)
+  }
+})
+
+test("a longer tryMs is kept, and a remembered plan is tried from when it was remembered", async () => {
+  const book = createPlanBook({ tryMs: 60 * MIN })
+  book.remember("chatgpt", { until: NOW + 6 * 3600_000, resets_at: null }, NOW)
   const calls = []
-  await book.tryOut(async (plan) => (calls.push(plan), { ok: true }), NOW + 999)
+  await book.tryOut(async (plan) => (calls.push(plan), { ok: true }), NOW + 59 * MIN)
   assert.equal(calls.length, 0)
-  assert.deepEqual((await book.tryOut(async (plan) => (calls.push(plan), { ok: true }), NOW + 1000)).back, ["chatgpt"])
-  assert.equal(book.remembered(NOW + 1000).size, 0)
+  assert.deepEqual((await book.tryOut(async (plan) => (calls.push(plan), { ok: true }), NOW + 60 * MIN)).back, ["chatgpt"])
+  assert.equal(book.remembered(NOW + 60 * MIN).size, 0)
+})
+
+test("a plan marked out again while its try was on the way stays out, whatever the try answered", async () => {
+  for (const answer of [{ ok: true }, { ok: false, error: OPENAI_QUOTA }, null]) {
+    const book = createPlanBook()
+    book.markOut("chatgpt", THREE_DAYS, NOW)
+    const newer = "2026-12-13T20:00:00.000Z"
+    const result = await book.tryOut(async () => {
+      // A session's own turn ran out on the plan meanwhile.
+      book.markOut("chatgpt", newer, NOW + 30 * MIN)
+      return answer
+    }, NOW + 30 * MIN)
+    assert.deepEqual(result, { back: [], still: [{ plan: "chatgpt", why: "replaced" }], untried: [] })
+    assert.equal(book.isOut("chatgpt", NOW + 31 * MIN), true)
+    assert.equal(book.resetOf("chatgpt"), newer, "the newer reset is kept, not the try's")
+  }
 })

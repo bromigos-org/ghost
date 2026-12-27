@@ -16,10 +16,12 @@
 // it is no longer out, and its sessions move back (plan_reset) before the reset time the provider gave.
 
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, readSpent, resolve, resolveAll, spentRungs } from "../../../packages/jobs/src/index.js"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, qualify, readSpent, resolve, resolveAll, spentRungs } from "../../../packages/jobs/src/index.js"
 import { probeServer, serverMap, tryModel } from "./servers.js"
 import { routeOf } from "../../../packages/keys/src/index.js"
+import { TRY_TEXT } from "./claude.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
 export const CONTINUE_TEXT = "Your previous model hit its plan limit, so this session moved to another model. Carry on from where you stopped."
@@ -54,7 +56,9 @@ export function clockTime(iso, timeZone, now = Date.now()) {
 // ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up,
 // or a remembered plan is no longer held; `tryPlan`: (plan) => Promise<{ ok, error } | null>, one cheap call on
 // the plan (packages/jobs plans.js tryOut), by default a one-token completion on the first of its models whose
-// server has an address (lib/servers.js tryModel; the gateway's from packages/keys routeOf); `spentFile`: where plans that ran out are remembered for the next ghost.
+// server has an address (lib/servers.js tryModel; the gateway's from packages/keys routeOf), one turn of your own
+// Claude Code for a CC: plan (`claude`: () => lib/claude.js createClaudeModels, its tryPlan), and one turn of a
+// throwaway OpenCode session for an account's plan; `spentFile`: where plans that ran out are remembered for the next ghost.
 export function createFallover({
   ctx,
   provider,
@@ -72,25 +76,32 @@ export function createFallover({
   onServers = null,
   modelError = null,
   tryPlan = null,
+  claude = () => null,
   spentFile = null,
 }) {
-  const settings = { ...DEFAULTS, ...options }
+  // tryWaitMs: how long an account's try waits for its turn to end.
+  const settings = { ...DEFAULTS, tryWaitMs: 60_000, ...options }
   const book = createPlanBook({ holdMs: settings.holdMs, tryMs: settings.tryMs, plans: settings.plans ?? {}, models, servers: servers.names })
   const moved = new Map() // session -> { job, lane, home, current, paused, why }
   const busy = new Set()
   // Sessions fallover interrupted only to move them to another model: their next interruption is not their end.
   const moving = new Set()
   const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
-  // The model a plan is tried on: the first rung of any job's chain (or a moved session's first model) that
-  // spends that plan and runs on a server ghost has the address of. A plan of your own Claude Code (CC:) has
-  // none: it waits for its reset.
+  // What a plan is tried on: the first rung of any job's chain (or a moved session's first model) that spends
+  // that plan and that ghost can ask: a model on a server it has the address of, a CC: rung when your own Claude
+  // Code is set up, or a model of an account (OpenCode holds its sign-in).
   const tryRung = (plan) => {
     const rungs = [...[...moved.values()].map((entry) => entry.home), ...resolveAll({ chains: settings.chains ?? {}, models, servers: servers.names }).flatMap((row) => row.chain)]
     for (const rung of new Set(rungs)) {
-      if (!rung || rung.startsWith("CC:") || book.planOf(rung) !== plan) continue
+      if (!rung || book.planOf(rung) !== plan) continue
+      if (rung.startsWith("CC:")) {
+        if (claude()?.tryPlan) return { kind: "claude", model: rung.slice(3) }
+        continue
+      }
       const { server, model } = parseRung(rung, models, servers.names)
+      if (servers.info(server)?.account) return { kind: "account", ref: servers.refOf(qualify(server, model)) }
       const entry = addressOf(server)
-      if (entry) return { entry, model }
+      if (entry) return { kind: "http", entry, model }
     }
     return null
   }
@@ -99,15 +110,42 @@ export function createFallover({
   const addressOf = (server) => {
     const named = servers.info(server)
     if (named?.url) return named
-    if (named?.account) return null
     const route = routeOf(servers.providerOf(server))
     return route ? { provider: servers.providerOf(server), url: route.url, keyEnv: route.key } : null
+  }
+  // An account's try: a session of its own on that model, asked one short turn, then removed. Its end comes as
+  // OpenCode's own events (handle, below), never as a session of the job's.
+  const trying = new Map() // try session -> settle({ ok, error })
+  async function tryAccount(ref) {
+    let id = null
+    let timer = null
+    try {
+      const created = await ctx().session.create({ model: ref, title: "ghost: is this plan back?", location: { directory: os.tmpdir() } })
+      id = created?.id ?? created?.data?.id ?? null
+      if (!id) return { ok: false, error: { message: "OpenCode made no session for the try" } }
+      const answered = new Promise((settle) => trying.set(id, settle))
+      timer = setTimeout(() => trying.get(id)?.({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } }), settings.tryWaitMs)
+      timer.unref?.()
+      await ctx().session.prompt({ sessionID: id, text: TRY_TEXT })
+      return await answered
+    } catch (error) {
+      return { ok: false, error: { message: error.message } }
+    } finally {
+      clearTimeout(timer)
+      if (id) {
+        trying.delete(id)
+        await Promise.resolve(ctx().session.remove?.({ sessionID: id })).catch((error) => console.error(`ghost: the plan's try session ${id} was not removed: ${error.message}`))
+      }
+    }
   }
   const tryOne =
     tryPlan ??
     ((plan) => {
       const found = tryRung(plan)
-      return found ? tryModel(found.entry, found.model) : null
+      if (!found) return null
+      if (found.kind === "claude") return claude().tryPlan(found.model)
+      if (found.kind === "account") return tryAccount(found.ref)
+      return tryModel(found.entry, found.model)
     })
   let timer = null
   for (const server of servers.on ? down : []) book.markDown(server, now())
@@ -137,11 +175,16 @@ export function createFallover({
   const idOf = (row) => pickId(row)
   const isHeld = (id) => book.isOut(book.planOf(id), now()) || book.isDown(book.serverOf(id))
 
-  // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
-  function reasonOf(data, retrying) {
+  // OpenCode's error as the core reads it (plans.js limitFrom, downFrom).
+  function reportedOf(data) {
     const error = data.error ?? {}
     const own = modelError?.(data.sessionID)
-    const reported = { kind: error.type, status: error.status ?? own?.statusCode, message: error.message, body: error.response?.body ?? own?.responseBody, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+    return { kind: error.type, status: error.status ?? own?.statusCode, message: error.message, body: error.response?.body ?? own?.responseBody, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+  }
+
+  // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
+  function reasonOf(data, retrying) {
+    const reported = reportedOf(data)
     const limit = limitFrom(reported, { now: now(), minRetryMs: settings.minRetryMs })
     if (limit) return { why: "plan_limit", limit }
     if (!servers.on) return null
@@ -383,6 +426,18 @@ export function createFallover({
       return moving.delete(sessionID)
     },
     async handle(event) {
+      // A plan's try session: its end answers the try, and nothing else is done with it.
+      const settle = trying.get(event?.data?.sessionID)
+      if (settle) {
+        if (event.type === "session.execution.succeeded") settle({ ok: true })
+        else if (event.type === "session.execution.failed") settle({ ok: false, error: reportedOf(event.data) })
+        else if (event.type === "session.retry.scheduled") {
+          // OpenCode would wait out its retry: the try's answer is the error it retries.
+          settle({ ok: false, error: reportedOf(event.data) })
+          await Promise.resolve(ctx().session.interrupt({ sessionID: event.data.sessionID })).catch((error) => console.error(`ghost: the plan's try was not stopped: ${error.message}`))
+        }
+        return null
+      }
       // A run that ended by itself, or the next run started: the interruption fallover made, published before
       // its interrupt answered, is behind it, so any later interruption is the session's end.
       if (ENDS_MARK.includes(event?.type)) moving.delete(event.data?.sessionID)

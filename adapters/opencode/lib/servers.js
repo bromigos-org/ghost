@@ -55,24 +55,30 @@ export async function probeServer(entry, { env = null, timeoutMs = 5000 } = {}) 
 // One cheap call on a model of a server, to see whether its plan answers again (packages/jobs plans.js
 // tryOut): an OpenAI-compatible chat completion of one token, POST <url>/chat/completions with { model,
 // messages, max_tokens } (OpenAI's Chat Completions API, https://platform.openai.com/docs/api-reference/chat/create,
-// read 2026-12-27; the gateway, LiteLLM, and Ollama serve the same). { ok: true } on a 2xx; otherwise
-// { ok: false, error } with the answer's status and body, as limitFrom reads them. An account has no
-// address to call: null, so it waits for its reset as before.
+// read 2026-12-27; the gateway, LiteLLM, and Ollama serve the same). { ok: true } only on a 2xx whose body is a
+// chat completion (`object` "chat.completion" with at least one choice); otherwise { ok: false, error } with the
+// answer's status and body, as limitFrom reads them. A body that could not be read whole is a failed try, never
+// an answer. An account has no address to call: null (lib/fallover.js tries it through OpenCode instead).
 export async function tryModel(entry, model, { env = null, timeoutMs = 15_000 } = {}) {
   if (!entry?.url || entry.account || !model) return null
   const key = entry.keyEnv ? (env ? env[entry.keyEnv] : keyFor(entry.keyEnv, entry.url)) : ""
   const headers = { "content-type": "application/json", ...(key && key !== "none" ? { authorization: `Bearer ${key}` } : {}) }
   const body = JSON.stringify({ model, messages: [{ role: "user", content: "ok" }], max_tokens: 1 })
+  let response
+  let text
   try {
-    const response = await fetch(`${entry.url.replace(/\/+$/, "")}/chat/completions`, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) })
-    const text = await response.text().catch(() => "")
-    if (response.status >= 200 && response.status < 300) return { ok: true }
-    let message = `HTTP ${response.status}`
-    try {
-      message = JSON.parse(text)?.error?.message || message
-    } catch {}
-    return { ok: false, error: { status: response.status, message, body: text } }
+    response = await fetch(`${entry.url.replace(/\/+$/, "")}/chat/completions`, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) })
+    text = await response.text()
   } catch (error) {
-    return { ok: false, error: { message: error.message, code: error.cause?.code } }
+    return { ok: false, error: { ...(response ? { status: response.status } : {}), message: response ? `the answer could not be read: ${error.message}` : error.message, code: error.cause?.code } }
   }
+  let data = null
+  try {
+    data = JSON.parse(text)
+  } catch {}
+  if (response.status >= 200 && response.status < 300) {
+    if (data?.object === "chat.completion" && Array.isArray(data.choices) && data.choices.length) return { ok: true }
+    return { ok: false, error: { status: response.status, message: "the answer was not a chat completion", body: text } }
+  }
+  return { ok: false, error: { status: response.status, message: data?.error?.message || `HTTP ${response.status}`, body: text } }
 }

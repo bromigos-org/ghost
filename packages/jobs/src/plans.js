@@ -134,8 +134,12 @@ export function planOf(rung, plans = {}, models = {}, servers = []) {
 // and the servers that are down, each until a probe sees it answer (markUp).
 // A plan can come back before its reset (the provider resets it, or more is bought), so one that is out is
 // tried again at most once every `tryMs` (`tryOut`): one that answers is back at once; one that still answers
-// with a limit stays out, until the reset that answer names when it names one.
+// with a limit stays out, until the reset that answer names when it names one. `tryMs` is never below 30
+// minutes: a shorter or unreadable setting is read as 30 minutes (tryEvery).
+export const tryEvery = (tryMs) => (Number.isFinite(tryMs) && tryMs > DEFAULTS.tryMs ? tryMs : DEFAULTS.tryMs)
+
 export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryMs, plans = {}, models = {}, servers = [] } = {}) {
+  tryMs = tryEvery(tryMs)
   const out = new Map() // plan -> { until: ms, resets_at: ISO | null, tried: ms, remembered?: from an earlier ghost (spent.js) }
   const down = new Map() // server -> since (ms)
   return {
@@ -193,7 +197,8 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryM
     // the plan and returns { ok: true } when it answered, { ok: false, error } (the error as the host reported
     // it, as for limitFrom) when it did not, or null when this plan has no model it can try. Returns
     // { back, still, untried }: the plans that answered and are no longer out, those still out ({ plan, why }:
-    // "limit" when the try answered with one, else "failed" and its message), and those it could not try.
+    // "limit" when the try answered with one, "replaced" when the plan was marked out again while it was
+    // tried, else "failed" and its message), and those it could not try.
     async tryOut(tryPlan, now = Date.now()) {
       const back = []
       const still = []
@@ -207,10 +212,13 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryM
         } catch (error) {
           answer = { ok: false, error: { message: error?.message ?? String(error) } }
         }
-        if (answer == null) {
+        // The plan ran out again while it was tried (a session's own answer): that newer note stands.
+        if (out.get(plan) !== entry) {
+          still.push({ plan, why: "replaced" })
+        } else if (answer == null) {
           untried.push(plan)
         } else if (answer.ok === true) {
-          if (out.get(plan) === entry) out.delete(plan)
+          out.delete(plan)
           back.push(plan)
         } else {
           const limit = limitFrom(answer.error, { now, minRetryMs: 0 })

@@ -15,11 +15,15 @@ import { OFFER, offerKeys, takeKeys } from "../../../packages/keys/src/index.js"
 //
 // The stand-in serves what an OpenAI-compatible server serves for this call and refuses what it refuses:
 // only POST /chat/completions (OpenAI's Chat Completions API, https://platform.openai.com/docs/api-reference/chat/create,
-// read 2026-12-27): another path is a 404, another verb a 405, a body without `model` or `messages` a 400
-// ("you must provide a model parameter"), a wrong key a 401. Its limit answer is OpenAI's real
+// "Request body", read 2026-12-27): another path is a 404, another verb a 405, a wrong key a 401, and a 400 for a
+// body without `model` ("you must provide a model parameter") or `messages`, a message without a known `role` or
+// with `content` neither a string nor an array of parts, a `max_tokens` that is not a whole number of at least 1,
+// and an argument the API does not know ("Unrecognized request argument supplied"). Its limit answer is OpenAI's real
 // insufficient_quota body (as in packages/jobs/test/plans.test.js); a good answer is the API's completion shape.
 const QUOTA_BODY = { error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", param: null, code: "insufficient_quota" } }
 const MIN = 60_000
+const ROLES = new Set(["developer", "system", "user", "assistant", "tool", "function"])
+const KNOWN = new Set(["model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "n", "stream", "stop", "user", "tools", "tool_choice", "response_format", "seed"])
 
 function standIn({ key = null } = {}) {
   const state = { mode: "limit", requests: [] }
@@ -42,6 +46,11 @@ function standIn({ key = null } = {}) {
       }
       if (typeof body.model !== "string" || !body.model) return send(400, { error: { message: "you must provide a model parameter", type: "invalid_request_error" } })
       if (!Array.isArray(body.messages) || !body.messages.length) return send(400, { error: { message: "Missing required parameter: 'messages'.", type: "invalid_request_error", param: "messages", code: "missing_required_parameter" } })
+      const unknown = Object.keys(body).find((name) => !KNOWN.has(name))
+      if (unknown) return send(400, { error: { message: `Unrecognized request argument supplied: ${unknown}`, type: "invalid_request_error" } })
+      const bad = body.messages.findIndex((message) => !ROLES.has(message?.role) || !(typeof message.content === "string" || Array.isArray(message.content)))
+      if (bad !== -1) return send(400, { error: { message: `Invalid value for 'messages[${bad}]'.`, type: "invalid_request_error", param: `messages[${bad}]`, code: "invalid_value" } })
+      if ("max_tokens" in body && !(Number.isInteger(body.max_tokens) && body.max_tokens >= 1)) return send(400, { error: { message: "Invalid type for 'max_tokens': expected an integer of at least 1.", type: "invalid_request_error", param: "max_tokens", code: "invalid_type" } })
       state.requests.push(body)
       if (state.mode === "limit") return send(429, QUOTA_BODY)
       send(200, { id: "chatcmpl-1", object: "chat.completion", created: 1, model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "Ok" }, finish_reason: "length" }], usage: { prompt_tokens: 8, completion_tokens: 1, total_tokens: 9 } })
@@ -154,5 +163,52 @@ test("with only the gateway, the try goes to the address and key ghost offered t
     fallover?.close()
     close()
     await lab.close()
+  }
+})
+
+test("the stand-in refuses what the Chat Completions API refuses", async () => {
+  const lab = await standIn()
+  const post = (body, at = "/chat/completions", method = "POST") => fetch(`${lab.url}${at}`, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body) : undefined }).then((response) => response.status)
+  try {
+    const good = { model: "chatgpt-main", messages: [{ role: "user", content: "ok" }], max_tokens: 1 }
+    assert.equal(await post(good), 429)
+    assert.equal(await post(good, "/completions"), 404)
+    assert.equal(await post(good, "/chat/completions", "GET"), 405)
+    assert.equal(await post({ ...good, model: undefined }), 400)
+    assert.equal(await post({ ...good, messages: [] }), 400)
+    assert.equal(await post({ ...good, messages: [{ content: "ok" }] }), 400, "a message without a role")
+    assert.equal(await post({ ...good, messages: [{ role: "person", content: "ok" }] }), 400, "an unknown role")
+    assert.equal(await post({ ...good, messages: [{ role: "user", content: 5 }] }), 400, "content of the wrong type")
+    for (const max_tokens of ["1", 0, 1.5, null]) assert.equal(await post({ ...good, max_tokens }), 400, `max_tokens ${JSON.stringify(max_tokens)}`)
+    assert.equal(await post({ ...good, colour: "blue" }), 400, "an argument the API does not know")
+    assert.equal(lab.state.requests.length, 1, "only the good request got through")
+  } finally {
+    await lab.close()
+  }
+})
+
+test("a 2xx is an answer only when it is a whole chat completion", async () => {
+  const answers = {
+    cut: (response) => (response.writeHead(200, { "content-type": "application/json", "content-length": "500" }), response.write('{"id":"chatcmpl-1","object":"chat.'), setTimeout(() => response.destroy(), 20)),
+    empty: (response) => response.writeHead(200, { "content-type": "application/json" }).end(""),
+    other: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data: [] })),
+    nochoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [] })),
+  }
+  let mode = "cut"
+  const server = http.createServer((request, response) => {
+    request.resume()
+    request.on("end", () => answers[mode](response))
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const entry = { provider: "lab", url: `http://127.0.0.1:${server.address().port}/v1` }
+  try {
+    for (mode of Object.keys(answers)) {
+      const answer = await tryModel(entry, "chatgpt-main")
+      assert.equal(answer.ok, false, `${mode}: not an answer`)
+      assert.equal(answer.error.status, 200)
+    }
+    assert.match((await (mode = "cut", tryModel(entry, "chatgpt-main"))).error.message, /could not be read/)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
   }
 })
