@@ -142,7 +142,9 @@ until the reset time the answer gives, moves the session to the next rung of its
 another plan, and asks it to carry on: same session, same history, no human step. A short rate limit is
 left to OpenCode's own retry. The switch is a `model.switched` event on the session's stream ("moved from
 gpt-6.2-sol to qwen3:8b: plan limit, resets 3:00 PM"), new work skips the plan too, and when the reset passes
-the session moves back. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
+the session moves back. A `CC:` rung with more than one Claude sign-in goes on with the next sign-in first, on
+the same rung (`model.switched`, reason `next_account`, [claude-code.md](claude-code.md#more-than-one-claude-plan));
+only the last sign-in running out moves it down the chain. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
 next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
 plan can be back early), and after any `ghost setup`. `ghost doctor --models` says "plan spent" beside its models.
 `ghost run` ends with 0 when the session finished on the model it moved to. A strict job with no rung left is paused with a note saying when the first plan
