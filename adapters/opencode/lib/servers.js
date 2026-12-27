@@ -59,10 +59,21 @@ export async function probeServer(entry, { env = null, timeoutMs = 5000 } = {}) 
 // chat completion (`object` "chat.completion" with at least one well-formed choice); otherwise { ok: false, error } with the
 // answer's status and body, as limitFrom reads them. A body that could not be read whole is a failed try, never
 // an answer. An account has no address to call: null (lib/fallover.js tries it through OpenCode instead).
-// A choice of a chat completion as the API returns it: { index, message: { role: "assistant", content }, finish_reason }
-// (https://platform.openai.com/docs/api-reference/chat/object, read 2026-12-27).
-const isChoice = (choice) =>
-  Boolean(choice) && typeof choice === "object" && Number.isInteger(choice.index) && choice.message?.role === "assistant" && (typeof choice.message.content === "string" || choice.message.content === null || Array.isArray(choice.message.tool_calls)) && (typeof choice.finish_reason === "string" || choice.finish_reason === null)
+// A choice of a chat completion as the API returns it (https://platform.openai.com/docs/api-reference/chat/object,
+// read 2026-12-27): { index, message, finish_reason }. The message is the assistant's, its content a string or
+// null; tool_calls, when there, a non-empty list of { id, type: "function", function: { name, arguments } }, and
+// content null only beside them. finish_reason is one of the API's: stop, length, tool_calls, content_filter,
+// function_call (deprecated).
+const FINISH = new Set(["stop", "length", "tool_calls", "content_filter", "function_call"])
+export const isToolCall = (call) => Boolean(call) && typeof call === "object" && typeof call.id === "string" && call.id !== "" && call.type === "function" && typeof call.function?.name === "string" && call.function.name !== "" && typeof call.function.arguments === "string"
+export function isChoice(choice) {
+  if (!choice || typeof choice !== "object" || !Number.isInteger(choice.index) || !FINISH.has(choice.finish_reason)) return false
+  const message = choice.message
+  if (!message || typeof message !== "object" || message.role !== "assistant") return false
+  if ("tool_calls" in message && message.tool_calls !== undefined && !(Array.isArray(message.tool_calls) && message.tool_calls.length > 0 && message.tool_calls.every(isToolCall))) return false
+  if (typeof message.content === "string") return true
+  return message.content === null && Array.isArray(message.tool_calls)
+}
 
 export async function tryModel(entry, model, { env = null, timeoutMs = 15_000 } = {}) {
   if (!entry?.url || entry.account || !model) return null

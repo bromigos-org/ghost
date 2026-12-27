@@ -24,9 +24,11 @@ const QUOTA_BODY = { error: { message: "You exceeded your current quota, please 
 const MIN = 60_000
 // The message shapes of the Request body's `messages` (same page): developer, system and user messages carry
 // `content` as a string or a non-empty array of parts (text parts { type: "text", text }, and for a user also
-// { type: "image_url", image_url: { url } }); an assistant message has string or null content, or tool_calls; a
+// { type: "image_url", image_url: { url } }); an assistant message has string content, or null or no content beside
+// tool_calls, each { id, type: "function", function: { name, arguments: string } }; a
 // tool message needs its tool_call_id and content. Anything else is refused. (The deprecated "function" role is
 // not served by this stand-in: the try never sends it.)
+const toolCall = (call) => typeof call?.id === "string" && call.id !== "" && call.type === "function" && typeof call.function?.name === "string" && call.function.name !== "" && typeof call.function.arguments === "string"
 const textPart = (part) => part?.type === "text" && typeof part.text === "string"
 const userPart = (part) => textPart(part) || (part?.type === "image_url" && typeof part.image_url?.url === "string")
 const parts = (content, ok) => typeof content === "string" || (Array.isArray(content) && content.length > 0 && content.every(ok))
@@ -34,7 +36,11 @@ function validMessage(message) {
   if (!message || typeof message !== "object") return false
   if (message.role === "developer" || message.role === "system") return parts(message.content, textPart)
   if (message.role === "user") return parts(message.content, userPart)
-  if (message.role === "assistant") return message.content === null || parts(message.content, textPart) || (message.content === undefined && Array.isArray(message.tool_calls) && message.tool_calls.length > 0)
+  if (message.role === "assistant") {
+    // tool_calls, when sent, is a non-empty list of { id, type: "function", function: { name, arguments } }.
+    if (message.tool_calls !== undefined && !(Array.isArray(message.tool_calls) && message.tool_calls.length > 0 && message.tool_calls.every(toolCall))) return false
+    return parts(message.content, textPart) || ((message.content === null || message.content === undefined) && Array.isArray(message.tool_calls))
+  }
   if (message.role === "tool") return typeof message.tool_call_id === "string" && parts(message.content, textPart)
   return false
 }
@@ -200,6 +206,10 @@ test("the stand-in refuses what the Chat Completions API refuses", async () => {
     assert.equal(await post({ ...good, messages: [{ role: "user", content: [] }] }), 400, "an empty content array")
     assert.equal(await post({ ...good, messages: [{ role: "system", content: [{ type: "image_url", image_url: { url: "x" } }] }] }), 400, "an image in a system message")
     assert.equal(await post({ ...good, messages: [{ role: "function", content: "x", name: "f" }] }), 400, "the old function role")
+    const call = { id: "c1", type: "function", function: { name: "f", arguments: "{}" } }
+    for (const [tool_calls, why] of [[[null], "a null call"], [[{}], "an empty call"], [[], "an empty list"], [[{ ...call, type: "tool" }], "a call of another type"], [[{ ...call, id: undefined }], "a call without id"], [[{ ...call, function: { name: "f" } }], "a call without arguments"], [[{ ...call, function: { name: "f", arguments: {} } }], "arguments that are not a string"], [[{ ...call, function: { name: "", arguments: "{}" } }], "a call without a name"], ["c1", "tool_calls not a list"]])
+      assert.equal(await post({ ...good, messages: [{ role: "assistant", content: null, tool_calls }, { role: "user", content: "ok" }] }), 400, why)
+    assert.equal(await post({ ...good, messages: [{ role: "assistant", content: null }, { role: "user", content: "ok" }] }), 400, "null content without tool_calls")
     assert.equal(await post({ ...good, messages: [{ role: "user", content: [{ type: "text", text: "ok" }] }] }), 429, "text parts are served")
     assert.equal(await post({ ...good, messages: [{ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, { role: "tool", tool_call_id: "c1", content: "42" }, { role: "user", content: "ok" }] }), 429, "a tool round is served")
     for (const max_tokens of ["1", 0, 1.5, null]) assert.equal(await post({ ...good, max_tokens }), 400, `max_tokens ${JSON.stringify(max_tokens)}`)
@@ -220,6 +230,11 @@ test("a 2xx is an answer only when it is a whole chat completion", async () => {
     emptychoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{}] })),
     nomessage: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: null, finish_reason: "stop" }] })),
     userchoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "user", content: "Ok" }, finish_reason: "stop" }] })),
+    emptycalls: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: 5, tool_calls: [] }, finish_reason: "tool_calls" }] })),
+    nullcalls: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [null, {}] }, finish_reason: "tool_calls" }] })),
+    nocontent: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "stop" }] })),
+    oddfinish: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Ok" }, finish_reason: "whatever" }] })),
+    nofinish: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Ok" }, finish_reason: null }] })),
     badcontent: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: 5 }, finish_reason: "stop" }] })),
   }
   let mode = "cut"
@@ -236,6 +251,24 @@ test("a 2xx is an answer only when it is a whole chat completion", async () => {
       assert.equal(answer.error.status, 200)
     }
     assert.match((await (mode = "cut", tryModel(entry, "chatgpt-main"))).error.message, /could not be read/)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("a well-formed choice is an answer: text, or null content beside valid tool calls", async () => {
+  const replies = [
+    { index: 0, message: { role: "assistant", content: "O" }, finish_reason: "length" },
+    { index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" },
+  ]
+  let reply = null
+  const server = http.createServer((request, response) => {
+    request.resume()
+    request.on("end", () => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", created: 1, model: "chatgpt-main", choices: [reply] })))
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  try {
+    for (reply of replies) assert.deepEqual(await tryModel({ provider: "lab", url: `http://127.0.0.1:${server.address().port}/v1` }, "chatgpt-main"), { ok: true }, JSON.stringify(reply))
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
