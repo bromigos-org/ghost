@@ -142,7 +142,9 @@ until the reset time the answer gives, moves the session to the next rung of its
 another plan, and asks it to carry on: same session, same history, no human step. A short rate limit is
 left to OpenCode's own retry. The switch is a `model.switched` event on the session's stream ("moved from
 gpt-6.2-sol to qwen3:8b: plan limit, resets 3:00 PM"), new work skips the plan too, and when the reset passes
-the session moves back. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
+the session moves back. A `CC:` rung with more than one Claude sign-in goes on with the next sign-in first, on
+the same rung (`model.switched`, reason `next_account`, [claude-code.md](claude-code.md#more-than-one-claude-plan));
+only the last sign-in running out moves it down the chain. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
 next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
 plan can be back early), and after any `ghost setup`. `ghost doctor --models` says "plan spent" beside its models.
 `ghost run` ends with 0 when the session finished on the model it moved to. A strict job with no rung left is paused with a note saying when the first plan
@@ -582,8 +584,9 @@ makes to your companies' tools (the `bromigos` MCP server's `start_builder`, `st
 `queue_pr`, directly or through `act`). The signature covers exactly that call, its session and its message, and lives
 two minutes. The tools send it to your session store, which takes it as your own ask: your Lead starts, steers, stops
 and queues your builders with no step of yours, the way a coordinator you run yourself does. A signature the model
-writes is dropped from every call, and other jobs' calls go unsigned; only the account you signed in with signs, and
-`ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
+writes is dropped from every call, and other jobs' calls go unsigned. So do your Lead's own while it works on a message
+another program sent ([control socket](control-socket.md#a-programs-message)), until it has your next one. Only the
+account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
 or run as you on this computer, can start builders in your name (the key is a file of yours, so "only the Lead" is what
 ghost's code does, not a wall against a program that runs as you); your store still allows each call
 once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,

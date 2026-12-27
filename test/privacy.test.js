@@ -1,5 +1,6 @@
 // The privacy scan (scripts/privacy-scan.mjs): what it refuses and what it lets through.
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -23,6 +24,15 @@ describe("the privacy scan", () => {
     const secret = scanText("f", `key ghp_${"a".repeat(36)}`)
     assert.equal(secret[0].what, "a token-like string (GitHub)")
     assert.equal(secret[0].match, "", "a credential is never printed")
+  })
+
+  it("looks when it is started through a link too", () => {
+    const dir = tempDir("privacy-link-")
+    fs.symlinkSync(path.join(import.meta.dirname, "..", "scripts"), path.join(dir, "scripts"))
+    fs.mkdirSync(path.join(dir, "repo"))
+    spawnSync("git", ["-C", path.join(dir, "repo"), "init", "-q"])
+    const said = spawnSync(process.execPath, [path.join(dir, "scripts", "privacy-scan.mjs"), path.join(dir, "repo")], { encoding: "utf8" })
+    assert.deepEqual([said.status, said.stdout], [0, "privacy scan: clean\n"], said.stderr)
   })
 
   it("lets placeholders through", () => {

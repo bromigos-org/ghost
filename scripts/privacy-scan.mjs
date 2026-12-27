@@ -12,6 +12,7 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 
 // [label, pattern, secret]: a secret's match is never printed.
 export const RULES = [
@@ -82,7 +83,8 @@ export function scan(dir) {
   return found
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+// Started through a link too: this must never end well without having looked (macOS's temporary folder is a link).
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const found = scan(path.resolve(process.argv[2] ?? "."))
   for (const f of found) console.log(`${f.file}:${f.line}: ${f.what}${f.match ? ` (${f.match})` : ""}`)
   console.log(found.length ? `privacy scan: ${found.length} finding(s); not for a public repository` : "privacy scan: clean")

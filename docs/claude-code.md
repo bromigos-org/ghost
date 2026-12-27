@@ -40,6 +40,22 @@ program starts there from the session's history, and OpenCode tries the step aga
 passed over until its reset (or for an hour, when Claude Code gave no reset time). Only when every sign-in is out
 does the session move down its chain to ChatGPT, Copilot and your own models, and it comes back at the earliest reset.
 
+Each move to the next sign-in is a `model.switched` event on the session's stream, reason `next_account`: the rung
+stays the same (`CC:opus-5.5` to `CC:opus-5.5`), and `account` names the sign-in it left and the one it goes on
+with (`your usual sign-in`, or the folder, with your home as `~`), with its place (`number` of `of`). When the plan
+ran out it carries the reset (`resets_at`); a sign-in that was signed out says `why: "signed_out"`. Only the move
+off the last sign-in is a `plan_limit` move to the next rung of the chain.
+
+Three plans, say, signed in as `~/.claude` (your usual one), `~/.claude-2` and `~/.claude-3`:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-2 claude          # then /login, with your second account
+CLAUDE_CONFIG_DIR=~/.claude-3 claude          # then /login, with your third
+ghost setup --claude --account ~/.claude-2
+ghost setup --claude --account ~/.claude-3
+ghost doctor --models --check                 # Claude sign-ins: 3 of 3, used in this order: your usual one, ...
+```
+
 Each folder is checked like your usual sign-in (`claude auth status` with `CLAUDE_CONFIG_DIR` set to it): it must be
 a claude.ai login, never a token, a key or a cloud provider, and one that is signed out is passed over (`ghost doctor
 --models --check` says which). The folder is the only variable ghost sets; one in your own environment is still
@@ -95,7 +111,8 @@ it, stop it and answer its questions, and a Builder still works in its own git w
 - **One program per session,** kept for 30 minutes between turns. After that, or when the session was on another
   model in between, a new one starts from the session's history as text (long tool results are cut).
 - **Nothing lands in Claude Code's own session list:** the session is ghost's.
-- **When your plan runs out,** Claude Code says so and when it resets. The session moves to the next rung of its
+- **When your plan runs out,** Claude Code says so and when it resets. With more than one sign-in, the session goes
+  on with the next one first (`model.switched`, reason `next_account`). When none is left, it moves to the next rung of its
   chain (ChatGPT, then Copilot, then your own models, as the chain says), keeps its history, and goes back
   after the reset. If Claude Code is signed out, its rungs are held for an hour (`fallover.holdMs`) and the
   switch says `signed_out`.
