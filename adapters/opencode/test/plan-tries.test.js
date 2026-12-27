@@ -51,7 +51,10 @@ function validMessage(message) {
 const whole = (min, max = Infinity) => (value) => Number.isInteger(value) && value >= min && value <= max
 const decimal = (min, max) => (value) => typeof value === "number" && Number.isFinite(value) && value >= min && value <= max
 const orNull = (ok) => (value) => value === null || ok(value)
-const tool = (item) => item?.type === "function" && typeof item.function?.name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(item.function.name) && (item.function.parameters === undefined || (typeof item.function.parameters === "object" && item.function.parameters !== null && !Array.isArray(item.function.parameters)))
+// A function's name and a response_format json_schema's name are both "a-z, A-Z, 0-9, or contain underscores and
+// dashes, with a maximum length of 64" (same page); `tools` is a list of "A max of 128 functions".
+const NAME = /^[A-Za-z0-9_-]{1,64}$/
+const tool = (item) => item?.type === "function" && typeof item.function?.name === "string" && NAME.test(item.function.name) && (item.function.parameters === undefined || (typeof item.function.parameters === "object" && item.function.parameters !== null && !Array.isArray(item.function.parameters)))
 const ARGUMENTS = {
   max_completion_tokens: orNull(whole(1)),
   temperature: orNull(decimal(0, 2)),
@@ -61,9 +64,9 @@ const ARGUMENTS = {
   stop: orNull((value) => typeof value === "string" || (Array.isArray(value) && value.length >= 1 && value.length <= 4 && value.every((item) => typeof item === "string"))),
   user: (value) => typeof value === "string",
   seed: orNull(Number.isInteger),
-  tools: (value) => Array.isArray(value) && value.every(tool),
+  tools: (value) => Array.isArray(value) && value.length <= 128 && value.every(tool),
   tool_choice: (value) => ["none", "auto", "required"].includes(value) || (value?.type === "function" && typeof value.function?.name === "string" && value.function.name !== ""),
-  response_format: (value) => ["text", "json_object"].includes(value?.type) || (value?.type === "json_schema" && typeof value.json_schema?.name === "string" && value.json_schema.name !== ""),
+  response_format: (value) => ["text", "json_object"].includes(value?.type) || (value?.type === "json_schema" && typeof value.json_schema?.name === "string" && NAME.test(value.json_schema.name)),
 }
 const KNOWN = new Set(["model", "messages", "max_tokens", ...Object.keys(ARGUMENTS)])
 
@@ -252,6 +255,9 @@ test("the stand-in holds each optional argument to its type and range, and serve
   try {
     const good = { model: "chatgpt-main", messages: [{ role: "user", content: "ok" }], max_tokens: 1 }
     const fn = { type: "function", function: { name: "look_up", parameters: { type: "object", properties: {} } } }
+    // `tools` holds at most 128 functions; a json_schema's name is at most 64 of a-z, A-Z, 0-9, _ and -.
+    const tools = (count) => Array.from({ length: count }, (_, i) => ({ type: "function", function: { name: `f${i}` } }))
+    const schema = (name) => ({ type: "json_schema", json_schema: { name } })
     // name: [refused values], [served values], from the Request body of https://platform.openai.com/docs/api-reference/chat/create
     const cases = {
       stream: [["true", 1, {}], [true, false, null]],
@@ -262,14 +268,15 @@ test("the stand-in holds each optional argument to its type and range, and serve
       seed: [["7", 1.5], [7, -3, null]],
       stop: [[5, [], ["a", "b", "c", "d", "e"], [1]], ["\n", ["a", "b"], null]],
       user: [[5, null], ["someone"]],
-      tools: [[{}, [{}], [{ type: "function" }], [{ type: "function", function: { name: "has space" } }], [{ ...fn, function: { name: "f", parameters: [] } }]], [[], [fn]]],
+      tools: [[{}, [{}], [{ type: "function" }], [{ type: "function", function: { name: "has space" } }], [{ ...fn, function: { name: "f", parameters: [] } }], tools(129)], [[], [fn], tools(128)]],
       tool_choice: [["sometimes", 5, { type: "function" }], ["none", "auto", "required", { type: "function", function: { name: "look_up" } }]],
-      response_format: [["json", { type: "yaml" }, { type: "json_schema" }], [{ type: "text" }, { type: "json_object" }, { type: "json_schema", json_schema: { name: "answer" } }]],
+      response_format: [["json", { type: "yaml" }, { type: "json_schema" }, ...["", "has space", "a.b", "x".repeat(65)].map(schema)], [{ type: "text" }, { type: "json_object" }, schema("answer"), schema("Answer_v-2"), schema("x".repeat(64))]],
     }
+    const shown = (value) => (Array.isArray(value) && value.length > 4 ? `${value.length} tools` : JSON.stringify(value))
     let served = 0
     for (const [name, [refused, fits]] of Object.entries(cases)) {
-      for (const value of refused) assert.deepEqual(await post({ ...good, [name]: value }), { status: 400, param: name }, `${name} ${JSON.stringify(value)} is refused`)
-      for (const value of fits) assert.equal((await post({ ...good, [name]: value })).status, 429, `${name} ${JSON.stringify(value)} is served`), served++
+      for (const value of refused) assert.deepEqual(await post({ ...good, [name]: value }), { status: 400, param: name }, `${name} ${shown(value)} is refused`)
+      for (const value of fits) assert.equal((await post({ ...good, [name]: value })).status, 429, `${name} ${shown(value)} is served`), served++
     }
     assert.equal(lab.state.requests.length, served, "only the requests that fit got through")
   } finally {
