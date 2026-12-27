@@ -116,26 +116,41 @@ export function createFallover({
   // An account's try: a session of its own on that model, asked one short turn, then removed. Its end comes as
   // OpenCode's own events (handle, below), never as a session of the job's.
   const trying = new Map() // try session -> settle({ ok, error })
+  // The whole try (making the session, asking it, its answer) is bounded by tryWaitMs: a call OpenCode never
+  // settles does not hold up the tick. A session made after that is removed as soon as it exists.
   async function tryAccount(ref) {
     let id = null
+    let over = false
     let timer = null
-    try {
-      const created = await ctx().session.create({ model: ref, title: "ghost: is this plan back?", location: { directory: os.tmpdir() } })
-      id = created?.id ?? created?.data?.id ?? null
-      if (!id) return { ok: false, error: { message: "OpenCode made no session for the try" } }
-      const answered = new Promise((settle) => trying.set(id, settle))
-      timer = setTimeout(() => trying.get(id)?.({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } }), settings.tryWaitMs)
-      timer.unref?.()
-      await ctx().session.prompt({ sessionID: id, text: TRY_TEXT })
-      return await answered
-    } catch (error) {
-      return { ok: false, error: { message: error.message } }
-    } finally {
-      clearTimeout(timer)
-      if (id) {
-        trying.delete(id)
-        await Promise.resolve(ctx().session.remove?.({ sessionID: id })).catch((error) => console.error(`ghost: the plan's try session ${id} was not removed: ${error.message}`))
+    const removeTry = (sessionID) => {
+      trying.delete(sessionID)
+      const failed = (error) => console.error(`ghost: the plan's try session ${sessionID} was not removed: ${error.message}`)
+      try {
+        Promise.resolve(ctx().session.remove?.({ sessionID })).catch(failed)
+      } catch (error) {
+        failed(error)
       }
+    }
+    const timedOut = new Promise((settle) => {
+      timer = setTimeout(() => settle({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } }), settings.tryWaitMs)
+      timer.unref?.()
+    })
+    const attempt = (async () => {
+      const created = await ctx().session.create({ model: ref, title: "ghost: is this plan back?", location: { directory: os.tmpdir() } })
+      const made = created?.id ?? created?.data?.id ?? null
+      if (!made) return { ok: false, error: { message: "OpenCode made no session for the try" } }
+      if (over) return void removeTry(made)
+      id = made
+      const answered = new Promise((settle) => trying.set(made, settle))
+      await ctx().session.prompt({ sessionID: made, text: TRY_TEXT })
+      return await answered
+    })().catch((error) => ({ ok: false, error: { message: error.message } }))
+    try {
+      return await Promise.race([attempt, timedOut])
+    } finally {
+      over = true
+      clearTimeout(timer)
+      if (id) removeTry(id)
     }
   }
   const tryOne =
@@ -374,7 +389,8 @@ export function createFallover({
   // Try each plan that is out and due a try; those that answer are no longer out, here or for the next ghost.
   async function tryOut() {
     const result = await book.tryOut(tryOne, now())
-    for (const plan of result.back) noteSpent(spentFile, plan, null, now())
+    // A plan that ran out again after its try answered (while another plan was tried) keeps its note.
+    for (const plan of result.back) if (!book.isOut(plan, now())) noteSpent(spentFile, plan, null, now())
     if (result.back.length) heldChanged()
     return result
   }

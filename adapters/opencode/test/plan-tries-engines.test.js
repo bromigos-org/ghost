@@ -19,7 +19,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { programIdentity } from "../../../packages/claude/src/child.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
-import { limitFrom } from "../../../packages/jobs/src/index.js"
+import { limitFrom, noteSpent, readSpent } from "../../../packages/jobs/src/index.js"
 import { createClaudeModels, TRY_TEXT } from "../lib/claude.js"
 import { createFallover } from "../lib/fallover.js"
 import { serverMap } from "../lib/servers.js"
@@ -156,4 +156,60 @@ test("with no way to ask a plan, it is left untried and waits for its reset", as
   fallover.book.markOut("claude", new Date(START + 3 * 86400_000).toISOString(), START)
   assert.deepEqual((await fallover.tryOut()).untried, ["claude"], "no Claude Code set up")
   fallover.close()
+})
+
+for (const hang of ["prompt", "create"]) {
+  test(`an account's try whose ${hang} never settles ends after tryWaitMs and does not hold up the tick`, async (t) => {
+    let clock = START
+    const oc = openCode({ onPrompt: () => {} })
+    const made = oc.ctx.session.create
+    if (hang === "prompt") oc.ctx.session.prompt = () => new Promise(() => {})
+    let late = null
+    if (hang === "create") oc.ctx.session.create = (spec) => new Promise((resolve) => (late = () => resolve(made(spec))))
+    const servers = serverMap({ servers: { mine: { provider: "github-copilot", account: true } } }, "lab")
+    const fallover = createFallover({ ctx: () => oc.ctx, provider: "lab", log: createEventLog({ sinks: [memorySink()] }), now: () => clock, servers, options: { tryWaitMs: 50, plans: { "mine/*": "my-copilot" }, chains: { lead: ["mine/gpt-6.2-sol", "local"] } } })
+    t.after(() => fallover.close())
+    fallover.book.markOut("my-copilot", new Date(START + 3 * 86400_000).toISOString(), START)
+    clock += 30 * MIN
+    const result = await fallover.tryOut()
+    assert.deepEqual(result.still, [{ plan: "my-copilot", why: "failed", message: "no answer within 0 s" }])
+    assert.equal(fallover.book.isOut("my-copilot", clock), true)
+    if (hang === "prompt") assert.deepEqual(oc.calls.at(-1), ["remove", "ses_try1"])
+    else {
+      // The session OpenCode makes after the try gave up is removed at once, and never asked.
+      late()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.deepEqual(oc.calls.map((call) => call[0]), ["create", "remove"])
+    }
+  })
+}
+
+test("a plan back from its try but out again before the tick ends keeps its note for the next ghost", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-try-spent-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const spentFile = path.join(dir, "plans.json")
+  let clock = START
+  let fallover
+  const reset = new Date(START + 3 * 86400_000).toISOString()
+  const newer = new Date(START + 7 * 86400_000).toISOString()
+  const tryPlan = async (plan) => {
+    // While copilot is tried, a session's own turn on chatgpt runs out again (fallover's own handler notes it).
+    if (plan === "copilot") {
+      const until = fallover.book.markOut("chatgpt", newer, clock)
+      noteSpent(spentFile, "chatgpt", { until, resets_at: newer }, clock)
+    }
+    return { ok: true }
+  }
+  fallover = createFallover({ ctx: () => ({ session: {} }), provider: "lab", log: createEventLog({ sinks: [memorySink()] }), now: () => clock, spentFile, tryPlan })
+  t.after(() => fallover.close())
+  for (const plan of ["chatgpt", "copilot"]) {
+    const until = fallover.book.markOut(plan, reset, START)
+    noteSpent(spentFile, plan, { until, resets_at: reset }, START)
+  }
+  clock += 30 * MIN
+  const result = await fallover.tryOut()
+  assert.deepEqual(result.back, ["copilot"])
+  const kept = readSpent(spentFile, clock)
+  assert.deepEqual([...kept.keys()], ["chatgpt"], "copilot is forgotten, chatgpt's newer note stays")
+  assert.equal(kept.get("chatgpt").resets_at, newer)
 })

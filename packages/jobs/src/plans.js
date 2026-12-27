@@ -227,6 +227,11 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryM
           still.push(limit ? { plan, why: "limit" } : { plan, why: "failed", message: text(answer.error?.message) || null })
         }
       }
+      // A plan marked out again while a later plan was tried is not back after all.
+      for (const plan of back.filter((plan) => out.has(plan))) {
+        back.splice(back.indexOf(plan), 1)
+        still.push({ plan, why: "replaced" })
+      }
       return { back, still, untried }
     },
     nextReset(now = Date.now()) {

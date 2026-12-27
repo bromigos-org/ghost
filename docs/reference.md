@@ -147,7 +147,7 @@ the same rung (`model.switched`, reason `next_account`, [claude-code.md](claude-
 only the last sign-in running out moves it down the chain. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
 next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
 plan can be back early), and after any `ghost setup`. While a plan is out, ghost tries it again every 30 minutes
-(`fallover.tryMs`, never less often) with one cheap call: a one-token chat completion on one of its models, at the
+(`fallover.tryMs`; never more often, a longer setting is kept) with one cheap call: a one-token chat completion on one of its models, at the
 address and key you connected for that model's server; for your own Claude Code (`CC:`), one short turn of the
 program on the sign-in that ran out; for an account in `servers`, one short turn of a throwaway OpenCode session on
 its model, removed after. When the try answers, the plan is no longer out and its sessions and new work go

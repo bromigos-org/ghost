@@ -122,3 +122,19 @@ test("a plan marked out again while its try was on the way stays out, whatever t
     assert.equal(book.resetOf("chatgpt"), newer, "the newer reset is kept, not the try's")
   }
 })
+
+test("a plan that answered, then ran out again while a later plan was tried, is not reported back", async () => {
+  const book = createPlanBook()
+  book.markOut("chatgpt", THREE_DAYS, NOW)
+  book.markOut("copilot", THREE_DAYS, NOW)
+  const newer = "2026-12-13T20:00:00.000Z"
+  const result = await book.tryOut(async (plan) => {
+    // While copilot is tried, a session's own turn on chatgpt runs out once more.
+    if (plan === "copilot") book.markOut("chatgpt", newer, NOW + 30 * MIN)
+    return { ok: true }
+  }, NOW + 30 * MIN)
+  assert.deepEqual(result, { back: ["copilot"], still: [{ plan: "chatgpt", why: "replaced" }], untried: [] })
+  assert.equal(book.isOut("chatgpt", NOW + 31 * MIN), true)
+  assert.equal(book.resetOf("chatgpt"), newer)
+  assert.equal(book.isOut("copilot", NOW + 31 * MIN), false)
+})

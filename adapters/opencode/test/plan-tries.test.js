@@ -22,7 +22,22 @@ import { OFFER, offerKeys, takeKeys } from "../../../packages/keys/src/index.js"
 // insufficient_quota body (as in packages/jobs/test/plans.test.js); a good answer is the API's completion shape.
 const QUOTA_BODY = { error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", param: null, code: "insufficient_quota" } }
 const MIN = 60_000
-const ROLES = new Set(["developer", "system", "user", "assistant", "tool", "function"])
+// The message shapes of the Request body's `messages` (same page): developer, system and user messages carry
+// `content` as a string or a non-empty array of parts (text parts { type: "text", text }, and for a user also
+// { type: "image_url", image_url: { url } }); an assistant message has string or null content, or tool_calls; a
+// tool message needs its tool_call_id and content. Anything else is refused. (The deprecated "function" role is
+// not served by this stand-in: the try never sends it.)
+const textPart = (part) => part?.type === "text" && typeof part.text === "string"
+const userPart = (part) => textPart(part) || (part?.type === "image_url" && typeof part.image_url?.url === "string")
+const parts = (content, ok) => typeof content === "string" || (Array.isArray(content) && content.length > 0 && content.every(ok))
+function validMessage(message) {
+  if (!message || typeof message !== "object") return false
+  if (message.role === "developer" || message.role === "system") return parts(message.content, textPart)
+  if (message.role === "user") return parts(message.content, userPart)
+  if (message.role === "assistant") return message.content === null || parts(message.content, textPart) || (message.content === undefined && Array.isArray(message.tool_calls) && message.tool_calls.length > 0)
+  if (message.role === "tool") return typeof message.tool_call_id === "string" && parts(message.content, textPart)
+  return false
+}
 const KNOWN = new Set(["model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "n", "stream", "stop", "user", "tools", "tool_choice", "response_format", "seed"])
 
 function standIn({ key = null } = {}) {
@@ -48,7 +63,7 @@ function standIn({ key = null } = {}) {
       if (!Array.isArray(body.messages) || !body.messages.length) return send(400, { error: { message: "Missing required parameter: 'messages'.", type: "invalid_request_error", param: "messages", code: "missing_required_parameter" } })
       const unknown = Object.keys(body).find((name) => !KNOWN.has(name))
       if (unknown) return send(400, { error: { message: `Unrecognized request argument supplied: ${unknown}`, type: "invalid_request_error" } })
-      const bad = body.messages.findIndex((message) => !ROLES.has(message?.role) || !(typeof message.content === "string" || Array.isArray(message.content)))
+      const bad = body.messages.findIndex((message) => !validMessage(message))
       if (bad !== -1) return send(400, { error: { message: `Invalid value for 'messages[${bad}]'.`, type: "invalid_request_error", param: `messages[${bad}]`, code: "invalid_value" } })
       if ("max_tokens" in body && !(Number.isInteger(body.max_tokens) && body.max_tokens >= 1)) return send(400, { error: { message: "Invalid type for 'max_tokens': expected an integer of at least 1.", type: "invalid_request_error", param: "max_tokens", code: "invalid_type" } })
       state.requests.push(body)
@@ -179,9 +194,17 @@ test("the stand-in refuses what the Chat Completions API refuses", async () => {
     assert.equal(await post({ ...good, messages: [{ content: "ok" }] }), 400, "a message without a role")
     assert.equal(await post({ ...good, messages: [{ role: "person", content: "ok" }] }), 400, "an unknown role")
     assert.equal(await post({ ...good, messages: [{ role: "user", content: 5 }] }), 400, "content of the wrong type")
+    assert.equal(await post({ ...good, messages: [{ role: "tool", content: "42" }] }), 400, "a tool message without tool_call_id")
+    assert.equal(await post({ ...good, messages: [{ role: "user", content: [{ type: "colour", value: "blue" }] }] }), 400, "an unknown content part")
+    assert.equal(await post({ ...good, messages: [{ role: "user", content: [{ type: "text" }] }] }), 400, "a text part without text")
+    assert.equal(await post({ ...good, messages: [{ role: "user", content: [] }] }), 400, "an empty content array")
+    assert.equal(await post({ ...good, messages: [{ role: "system", content: [{ type: "image_url", image_url: { url: "x" } }] }] }), 400, "an image in a system message")
+    assert.equal(await post({ ...good, messages: [{ role: "function", content: "x", name: "f" }] }), 400, "the old function role")
+    assert.equal(await post({ ...good, messages: [{ role: "user", content: [{ type: "text", text: "ok" }] }] }), 429, "text parts are served")
+    assert.equal(await post({ ...good, messages: [{ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, { role: "tool", tool_call_id: "c1", content: "42" }, { role: "user", content: "ok" }] }), 429, "a tool round is served")
     for (const max_tokens of ["1", 0, 1.5, null]) assert.equal(await post({ ...good, max_tokens }), 400, `max_tokens ${JSON.stringify(max_tokens)}`)
     assert.equal(await post({ ...good, colour: "blue" }), 400, "an argument the API does not know")
-    assert.equal(lab.state.requests.length, 1, "only the good request got through")
+    assert.equal(lab.state.requests.length, 3, "only the good requests got through")
   } finally {
     await lab.close()
   }
@@ -193,6 +216,11 @@ test("a 2xx is an answer only when it is a whole chat completion", async () => {
     empty: (response) => response.writeHead(200, { "content-type": "application/json" }).end(""),
     other: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data: [] })),
     nochoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [] })),
+    nullchoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [null] })),
+    emptychoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{}] })),
+    nomessage: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: null, finish_reason: "stop" }] })),
+    userchoice: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "user", content: "Ok" }, finish_reason: "stop" }] })),
+    badcontent: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: 5 }, finish_reason: "stop" }] })),
   }
   let mode = "cut"
   const server = http.createServer((request, response) => {
