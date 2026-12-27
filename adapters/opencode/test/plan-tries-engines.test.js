@@ -213,3 +213,26 @@ test("a plan back from its try but out again before the tick ends keeps its note
   assert.deepEqual([...kept.keys()], ["chatgpt"], "copilot is forgotten, chatgpt's newer note stays")
   assert.equal(kept.get("chatgpt").resets_at, newer)
 })
+
+test("the fallover hands the book its clock: a plan tried after a slow try is noted at its own start", async (t) => {
+  let clock = START
+  const tried = []
+  let slow = MIN
+  const tryPlan = async (plan) => {
+    tried.push([plan, clock])
+    clock += slow // each try of the first tick takes a minute
+    return { ok: false, error: { status: 429, message: "You exceeded your current quota, please check your plan and billing details." } }
+  }
+  const fallover = createFallover({ ctx: () => ({ session: {} }), provider: "lab", log: createEventLog({ sinks: [memorySink()] }), now: () => clock, tryPlan })
+  t.after(() => fallover.close())
+  const reset = new Date(START + 3 * 86400_000).toISOString()
+  for (const plan of ["chatgpt", "copilot"]) fallover.book.markOut(plan, reset, START)
+  clock += 30 * MIN
+  await fallover.tryOut()
+  assert.deepEqual(tried, [["chatgpt", START + 30 * MIN], ["copilot", START + 31 * MIN]])
+  clock = START + 60 * MIN
+  slow = 0
+  tried.length = 0
+  await fallover.tryOut()
+  assert.deepEqual(tried.map(([plan]) => plan), ["chatgpt"], "copilot's last try began 29 minutes ago")
+})

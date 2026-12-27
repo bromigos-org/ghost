@@ -198,14 +198,21 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryM
     // it, as for limitFrom) when it did not, or null when this plan has no model it can try. Returns
     // { back, still, untried }: the plans that answered and are no longer out, those still out ({ plan, why }:
     // "limit" when the try answered with one, "replaced" when the plan was marked out again while it was
-    // tried, else "failed" and its message), and those it could not try.
-    async tryOut(tryPlan, now = Date.now()) {
+    // tried, else "failed" and its message), and those it could not try. `now` is a time (ms) or a clock (a
+    // function returning ms): with a clock each plan's try is noted at the time it starts, so a slow try of one
+    // plan never lets the next be tried again sooner than `tryMs` after its own start.
+    async tryOut(tryPlan, now = Date.now) {
+      const clock = typeof now === "function" ? now : () => now
       const back = []
       const still = []
       const untried = []
-      for (const [plan, entry] of [...out]) {
-        if (entry.until <= now || now - entry.tried < tryMs) continue
-        entry.tried = now
+      for (const plan of [...out.keys()]) {
+        // Read now, not from when the tick began: a plan marked out again while an earlier plan was tried has a
+        // new entry, tried when it was marked, and waits its own `tryMs`.
+        const entry = out.get(plan)
+        const at = clock()
+        if (!entry || entry.until <= at || at - entry.tried < tryMs) continue
+        entry.tried = at
         let answer
         try {
           answer = await tryPlan(plan)
@@ -221,7 +228,8 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryM
           out.delete(plan)
           back.push(plan)
         } else {
-          const limit = limitFrom(answer.error, { now, minRetryMs: 0 })
+          // A reset given as "in so many seconds" counts from when the answer came, not when the try began.
+          const limit = limitFrom(answer.error, { now: clock(), minRetryMs: 0 })
           // A newer reset in the try's own answer replaces the one noted.
           if (limit?.resets_at) Object.assign(entry, { until: Date.parse(limit.resets_at), resets_at: limit.resets_at })
           still.push(limit ? { plan, why: "limit" } : { plan, why: "failed", message: text(answer.error?.message) || null })

@@ -18,7 +18,8 @@ import { OFFER, offerKeys, takeKeys } from "../../../packages/keys/src/index.js"
 // "Request body", read 2026-12-27): another path is a 404, another verb a 405, a wrong key a 401, and a 400 for a
 // body without `model` ("you must provide a model parameter") or `messages`, a message without a known `role` or
 // with `content` neither a string nor an array of parts, a `max_tokens` that is not a whole number of at least 1,
-// and an argument the API does not know ("Unrecognized request argument supplied"). Its limit answer is OpenAI's real
+// an argument the API does not know ("Unrecognized request argument supplied"), and a known optional argument
+// whose value is not of the type or range the page gives it (ARGUMENTS, below). Its limit answer is OpenAI's real
 // insufficient_quota body (as in packages/jobs/test/plans.test.js); a good answer is the API's completion shape.
 const QUOTA_BODY = { error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", param: null, code: "insufficient_quota" } }
 const MIN = 60_000
@@ -44,7 +45,27 @@ function validMessage(message) {
   if (message.role === "tool") return typeof message.tool_call_id === "string" && parts(message.content, textPart)
   return false
 }
-const KNOWN = new Set(["model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "n", "stream", "stop", "user", "tools", "tool_choice", "response_format", "seed"])
+// The other arguments the stand-in knows, each held to the type and range the same page gives it ("Request body"):
+// a value that is not one of those is a 400, as the real API answers "Invalid type for '<name>'" or a value out of
+// range. Every one of these is optional and may also be null where the page says "or null".
+const whole = (min, max = Infinity) => (value) => Number.isInteger(value) && value >= min && value <= max
+const decimal = (min, max) => (value) => typeof value === "number" && Number.isFinite(value) && value >= min && value <= max
+const orNull = (ok) => (value) => value === null || ok(value)
+const tool = (item) => item?.type === "function" && typeof item.function?.name === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(item.function.name) && (item.function.parameters === undefined || (typeof item.function.parameters === "object" && item.function.parameters !== null && !Array.isArray(item.function.parameters)))
+const ARGUMENTS = {
+  max_completion_tokens: orNull(whole(1)),
+  temperature: orNull(decimal(0, 2)),
+  top_p: orNull(decimal(0, 1)),
+  n: orNull(whole(1, 128)),
+  stream: orNull((value) => typeof value === "boolean"),
+  stop: orNull((value) => typeof value === "string" || (Array.isArray(value) && value.length >= 1 && value.length <= 4 && value.every((item) => typeof item === "string"))),
+  user: (value) => typeof value === "string",
+  seed: orNull(Number.isInteger),
+  tools: (value) => Array.isArray(value) && value.every(tool),
+  tool_choice: (value) => ["none", "auto", "required"].includes(value) || (value?.type === "function" && typeof value.function?.name === "string" && value.function.name !== ""),
+  response_format: (value) => ["text", "json_object"].includes(value?.type) || (value?.type === "json_schema" && typeof value.json_schema?.name === "string" && value.json_schema.name !== ""),
+}
+const KNOWN = new Set(["model", "messages", "max_tokens", ...Object.keys(ARGUMENTS)])
 
 function standIn({ key = null } = {}) {
   // reply: (response, body) => what the server answers to a request it accepted, in place of its own completion,
@@ -74,6 +95,8 @@ function standIn({ key = null } = {}) {
       const bad = body.messages.findIndex((message) => !validMessage(message))
       if (bad !== -1) return send(400, { error: { message: `Invalid value for 'messages[${bad}]'.`, type: "invalid_request_error", param: `messages[${bad}]`, code: "invalid_value" } })
       if ("max_tokens" in body && !(Number.isInteger(body.max_tokens) && body.max_tokens >= 1)) return send(400, { error: { message: "Invalid type for 'max_tokens': expected an integer of at least 1.", type: "invalid_request_error", param: "max_tokens", code: "invalid_type" } })
+      const wrong = Object.keys(ARGUMENTS).find((name) => name in body && !ARGUMENTS[name](body[name]))
+      if (wrong) return send(400, { error: { message: `Invalid value for '${wrong}'.`, type: "invalid_request_error", param: wrong, code: "invalid_value" } })
       state.requests.push(body)
       if (state.mode === "limit") return send(429, QUOTA_BODY)
       if (state.reply) return state.reply(response, body)
@@ -218,6 +241,37 @@ test("the stand-in refuses what the Chat Completions API refuses", async () => {
     for (const max_tokens of ["1", 0, 1.5, null]) assert.equal(await post({ ...good, max_tokens }), 400, `max_tokens ${JSON.stringify(max_tokens)}`)
     assert.equal(await post({ ...good, colour: "blue" }), 400, "an argument the API does not know")
     assert.equal(lab.state.requests.length, 3, "only the good requests got through")
+  } finally {
+    await lab.close()
+  }
+})
+
+test("the stand-in holds each optional argument to its type and range, and serves it when it fits", async () => {
+  const lab = await standIn()
+  const post = (body) => fetch(`${lab.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(async (response) => ({ status: response.status, param: (await response.json()).error?.param }))
+  try {
+    const good = { model: "chatgpt-main", messages: [{ role: "user", content: "ok" }], max_tokens: 1 }
+    const fn = { type: "function", function: { name: "look_up", parameters: { type: "object", properties: {} } } }
+    // name: [refused values], [served values], from the Request body of https://platform.openai.com/docs/api-reference/chat/create
+    const cases = {
+      stream: [["true", 1, {}], [true, false, null]],
+      temperature: [["0.5", -0.1, 2.5, true], [0, 0.7, 2, null]],
+      top_p: [["1", -0.5, 1.5], [0, 0.9, 1, null]],
+      n: [["1", 0, 1.5, 129], [1, 3, null]],
+      max_completion_tokens: [["1", 0, 2.5], [1, 64, null]],
+      seed: [["7", 1.5], [7, -3, null]],
+      stop: [[5, [], ["a", "b", "c", "d", "e"], [1]], ["\n", ["a", "b"], null]],
+      user: [[5, null], ["someone"]],
+      tools: [[{}, [{}], [{ type: "function" }], [{ type: "function", function: { name: "has space" } }], [{ ...fn, function: { name: "f", parameters: [] } }]], [[], [fn]]],
+      tool_choice: [["sometimes", 5, { type: "function" }], ["none", "auto", "required", { type: "function", function: { name: "look_up" } }]],
+      response_format: [["json", { type: "yaml" }, { type: "json_schema" }], [{ type: "text" }, { type: "json_object" }, { type: "json_schema", json_schema: { name: "answer" } }]],
+    }
+    let served = 0
+    for (const [name, [refused, fits]] of Object.entries(cases)) {
+      for (const value of refused) assert.deepEqual(await post({ ...good, [name]: value }), { status: 400, param: name }, `${name} ${JSON.stringify(value)} is refused`)
+      for (const value of fits) assert.equal((await post({ ...good, [name]: value })).status, 429, `${name} ${JSON.stringify(value)} is served`), served++
+    }
+    assert.equal(lab.state.requests.length, served, "only the requests that fit got through")
   } finally {
     await lab.close()
   }

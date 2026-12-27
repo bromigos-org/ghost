@@ -138,3 +138,88 @@ test("a plan that answered, then ran out again while a later plan was tried, is 
   assert.equal(book.resetOf("chatgpt"), newer)
   assert.equal(book.isOut("copilot", NOW + 31 * MIN), false)
 })
+
+// A clock that moves while a try is on the way, as Date.now does when a try takes its time.
+const slowClock = (start) => {
+  let t = start
+  return { now: () => t, pass: (ms) => (t += ms) }
+}
+
+test("with a clock, each plan's try is noted when it starts: a slow first try never lets the next be tried sooner than 30 minutes", async () => {
+  const book = createPlanBook()
+  book.markOut("chatgpt", THREE_DAYS, NOW)
+  book.markOut("copilot", THREE_DAYS, NOW)
+  const clock = slowClock(NOW + 30 * MIN)
+  const tried = []
+  const slow = async (plan) => {
+    tried.push([plan, clock.now()])
+    clock.pass(MIN) // each try takes a minute to answer
+    return { ok: false, error: OPENAI_QUOTA }
+  }
+  await book.tryOut(slow, clock.now)
+  assert.deepEqual(tried, [["chatgpt", NOW + 30 * MIN], ["copilot", NOW + 31 * MIN]])
+  // The next tick, 30 minutes after the first one began: chatgpt is due, copilot (tried a minute later) is not.
+  clock.pass(30 * MIN - 2 * MIN) // now NOW + 60 min
+  tried.length = 0
+  const quick = async (plan) => (tried.push([plan, clock.now()]), { ok: false, error: OPENAI_QUOTA })
+  await book.tryOut(quick, clock.now)
+  assert.deepEqual(tried, [["chatgpt", NOW + 60 * MIN]], "copilot was tried 29 minutes ago")
+  assert.equal(book.nextTry(clock.now()), NOW + 61 * MIN)
+  clock.pass(MIN)
+  tried.length = 0
+  await book.tryOut(quick, clock.now)
+  assert.deepEqual(tried, [["copilot", NOW + 61 * MIN]])
+})
+
+test("a reset 'in so many seconds' in a slow try's answer counts from when the answer came", async () => {
+  const book = createPlanBook()
+  book.markOut("chatgpt", THREE_DAYS, NOW)
+  const clock = slowClock(NOW + 30 * MIN)
+  const inAnHour = { status: 429, message: "The usage limit has been reached", body: JSON.stringify({ error: { type: "usage_limit_reached", message: "The usage limit has been reached", resets_in_seconds: 3600 } }) }
+  await book.tryOut(async () => (clock.pass(2 * MIN), { ok: false, error: inAnHour }), clock.now)
+  assert.equal(book.resetOf("chatgpt"), new Date(NOW + 32 * MIN + 3600_000).toISOString())
+})
+
+test("a plan marked out anew while an earlier plan was tried is not tried in the same tick: it waits 30 minutes from its new note", async () => {
+  const book = createPlanBook()
+  book.markOut("chatgpt", THREE_DAYS, NOW)
+  book.markOut("copilot", THREE_DAYS, NOW)
+  const clock = slowClock(NOW + 30 * MIN)
+  const newer = "2026-12-13T20:00:00.000Z"
+  const tried = []
+  const result = await book.tryOut(async (plan) => {
+    tried.push(plan)
+    // While chatgpt is tried, a session's own turn on copilot runs out: a new note, tried at that moment.
+    if (plan === "chatgpt") book.markOut("copilot", newer, clock.pass(MIN))
+    return { ok: false, error: OPENAI_QUOTA }
+  }, clock.now)
+  assert.deepEqual(tried, ["chatgpt"], "copilot's new note is not tried at once")
+  assert.deepEqual(result, { back: [], still: [{ plan: "chatgpt", why: "limit" }], untried: [] })
+  assert.equal(book.resetOf("copilot"), newer)
+  assert.equal(book.nextTry(clock.now()), NOW + 60 * MIN, "chatgpt is next, at 30 minutes after its try")
+  // The same with a fixed time (no clock): the new note is still read, not the one from before the tick.
+  const fixed = createPlanBook()
+  fixed.markOut("chatgpt", THREE_DAYS, NOW)
+  fixed.markOut("copilot", THREE_DAYS, NOW)
+  const calls = []
+  await fixed.tryOut(async (plan) => {
+    calls.push(plan)
+    if (plan === "chatgpt") fixed.markOut("copilot", newer, NOW + 30 * MIN)
+    return { ok: false, error: OPENAI_QUOTA }
+  }, NOW + 30 * MIN)
+  assert.deepEqual(calls, ["chatgpt"])
+})
+
+test("a plan forgotten while an earlier plan was tried is not tried", async () => {
+  const book = createPlanBook()
+  book.markOut("chatgpt", THREE_DAYS, NOW)
+  book.remember("copilot", { until: NOW + 6 * 3600_000, resets_at: null }, NOW)
+  const tried = []
+  const result = await book.tryOut(async (plan) => {
+    tried.push(plan)
+    if (plan === "chatgpt") book.forget("copilot") // another ghost found copilot back
+    return { ok: false, error: OPENAI_QUOTA }
+  }, NOW + 30 * MIN)
+  assert.deepEqual(tried, ["chatgpt"])
+  assert.deepEqual(result, { back: [], still: [{ plan: "chatgpt", why: "limit" }], untried: [] })
+})

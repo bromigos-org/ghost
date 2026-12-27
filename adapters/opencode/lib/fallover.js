@@ -132,8 +132,9 @@ export function createFallover({
       }
     }
     const timedOut = new Promise((settle) => {
+      // Not unref'd: while a try waits on OpenCode, this timer is what keeps Node running until the deadline
+      // (Node 22 ends a run whose only pending work is a promise). It is always cleared when the try settles.
       timer = setTimeout(() => settle({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } }), settings.tryWaitMs)
-      timer.unref?.()
     })
     const attempt = (async () => {
       const created = await ctx().session.create({ model: ref, title: "ghost: is this plan back?", location: { directory: os.tmpdir() } })
@@ -388,7 +389,7 @@ export function createFallover({
 
   // Try each plan that is out and due a try; those that answer are no longer out, here or for the next ghost.
   async function tryOut() {
-    const result = await book.tryOut(tryOne, now())
+    const result = await book.tryOut(tryOne, now)
     // A plan that ran out again after its try answered (while another plan was tried) keeps its note.
     for (const plan of result.back) if (!book.isOut(plan, now())) noteSpent(spentFile, plan, null, now())
     if (result.back.length) heldChanged()
