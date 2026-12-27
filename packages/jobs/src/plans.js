@@ -20,7 +20,7 @@
 import { DEFAULT_SERVER, isLab, roleOf, splitServer } from "./routing.js"
 
 export const LIMIT_REASONS = ["plan_limit", "plan_reset", "server_down", "server_up", "next_account"]
-export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2 }
+export const DEFAULTS = { minRetryMs: 5 * 60_000, holdMs: 60 * 60_000, probeMs: 30_000, downAfterRetries: 2, tryMs: 30 * 60_000 }
 
 const QUOTA = /insufficient_quota|usage_limit_reached|quota_exceeded|exceeded your (current |monthly )?quota|usage limit|premium requests?|out of (credits|quota)|claude_code_usage_limit|resource_exhausted|crossed budget/i
 // OpenCode's own names for a plan that ran out, spelled from their parts as the down kinds below are.
@@ -132,8 +132,11 @@ export function planOf(rung, plans = {}, models = {}, servers = []) {
 
 // The plans that are out, each until its reset (or `holdMs` from when it ran out, when the answer gave none),
 // and the servers that are down, each until a probe sees it answer (markUp).
-export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = {}, servers = [] } = {}) {
-  const out = new Map() // plan -> { until: ms, resets_at: ISO | null, remembered?: from an earlier ghost (spent.js) }
+// A plan can come back before its reset (the provider resets it, or more is bought), so one that is out is
+// tried again at most once every `tryMs` (`tryOut`): one that answers is back at once; one that still answers
+// with a limit stays out, until the reset that answer names when it names one.
+export function createPlanBook({ holdMs = DEFAULTS.holdMs, tryMs = DEFAULTS.tryMs, plans = {}, models = {}, servers = [] } = {}) {
+  const out = new Map() // plan -> { until: ms, resets_at: ISO | null, tried: ms, remembered?: from an earlier ghost (spent.js) }
   const down = new Map() // server -> since (ms)
   return {
     planOf: (rung) => planOf(rung, plans, models, servers),
@@ -152,12 +155,12 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = 
     markOut(plan, resetsAt, now = Date.now()) {
       if (!plan) return null
       const until = resetsAt ? Date.parse(resetsAt) : now + holdMs
-      out.set(plan, { until, resets_at: resetsAt })
+      out.set(plan, { until, resets_at: resetsAt, tried: now })
       return until
     },
     // A plan an earlier ghost found out. Unlike one that refused this ghost, it may be forgotten to try it after all.
-    remember(plan, { until, resets_at = null }) {
-      out.set(plan, { until, resets_at, remembered: true })
+    remember(plan, { until, resets_at = null }, now = Date.now()) {
+      out.set(plan, { until, resets_at, tried: now, remembered: true })
     },
     remembered(now = Date.now()) {
       return new Map([...out].filter(([, entry]) => entry.remembered && entry.until > now))
@@ -179,6 +182,44 @@ export function createPlanBook({ holdMs = DEFAULTS.holdMs, plans = {}, models = 
         else if (down.size && down.has(serverOf(rung, models, servers))) skip.set(rung, "server down")
       }
       return skip
+    },
+    // When the next plan that is out is due a try (ms), or null when none is out.
+    nextTry(now = Date.now()) {
+      let first = null
+      for (const entry of out.values()) if (entry.until > now && (first === null || entry.tried + tryMs < first)) first = entry.tried + tryMs
+      return first
+    },
+    // Try each plan that is out and was not tried in the last `tryMs`. `tryPlan(plan)` makes one cheap call on
+    // the plan and returns { ok: true } when it answered, { ok: false, error } (the error as the host reported
+    // it, as for limitFrom) when it did not, or null when this plan has no model it can try. Returns
+    // { back, still, untried }: the plans that answered and are no longer out, those still out ({ plan, why }:
+    // "limit" when the try answered with one, else "failed" and its message), and those it could not try.
+    async tryOut(tryPlan, now = Date.now()) {
+      const back = []
+      const still = []
+      const untried = []
+      for (const [plan, entry] of [...out]) {
+        if (entry.until <= now || now - entry.tried < tryMs) continue
+        entry.tried = now
+        let answer
+        try {
+          answer = await tryPlan(plan)
+        } catch (error) {
+          answer = { ok: false, error: { message: error?.message ?? String(error) } }
+        }
+        if (answer == null) {
+          untried.push(plan)
+        } else if (answer.ok === true) {
+          if (out.get(plan) === entry) out.delete(plan)
+          back.push(plan)
+        } else {
+          const limit = limitFrom(answer.error, { now, minRetryMs: 0 })
+          // A newer reset in the try's own answer replaces the one noted.
+          if (limit?.resets_at) Object.assign(entry, { until: Date.parse(limit.resets_at), resets_at: limit.resets_at })
+          still.push(limit ? { plan, why: "limit" } : { plan, why: "failed", message: text(answer.error?.message) || null })
+        }
+      }
+      return { back, still, untried }
     },
     nextReset(now = Date.now()) {
       let first = null

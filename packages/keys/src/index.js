@@ -193,6 +193,14 @@ const within = (url, base) => {
   }
 }
 
+// The address you connected for an OpenCode provider and the name of its key, { url, key }, or null when ghost
+// offered none for it: for a request of ghost's own to that server (adapters/opencode/lib/fallover.js tries a
+// plan that ran out on the gateway).
+export function routeOf(provider) {
+  const route = store.routes.find((entry) => entry.provider === provider)
+  return route?.url ? { url: route.url, key: route.key ?? null } : null
+}
+
 // The key `name` for a request of ghost's own to `url`: only when you connected it for that address. Settings that
 // name another address get none.
 export function keyFor(name, url, env = process.env) {

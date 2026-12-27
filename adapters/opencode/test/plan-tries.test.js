@@ -1,0 +1,158 @@
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import http from "node:http"
+import path from "node:path"
+import { test } from "node:test"
+import { createFallover } from "../lib/fallover.js"
+import { serverMap, tryModel } from "../lib/servers.js"
+import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
+import { tempDir } from "../../../test/temp.js"
+import { LAB_SHORT, readSpent } from "../../../packages/jobs/src/index.js"
+import { OFFER, offerKeys, takeKeys } from "../../../packages/keys/src/index.js"
+
+// A plan that ran out with a reset days away is tried again with one cheap call, and a session moved off it
+// goes back once the try answers.
+//
+// The stand-in serves what an OpenAI-compatible server serves for this call and refuses what it refuses:
+// only POST /chat/completions (OpenAI's Chat Completions API, https://platform.openai.com/docs/api-reference/chat/create,
+// read 2026-12-27): another path is a 404, another verb a 405, a body without `model` or `messages` a 400
+// ("you must provide a model parameter"), a wrong key a 401. Its limit answer is OpenAI's real
+// insufficient_quota body (as in packages/jobs/test/plans.test.js); a good answer is the API's completion shape.
+const QUOTA_BODY = { error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", param: null, code: "insufficient_quota" } }
+const MIN = 60_000
+
+function standIn({ key = null } = {}) {
+  const state = { mode: "limit", requests: [] }
+  const server = http.createServer((request, response) => {
+    let raw = ""
+    request.on("data", (chunk) => (raw += chunk))
+    request.on("end", () => {
+      const send = (status, body) => {
+        response.writeHead(status, { "content-type": "application/json" })
+        response.end(JSON.stringify(body))
+      }
+      if (request.url !== "/v1/chat/completions") return send(404, { error: { message: `Invalid URL (${request.method} ${request.url})`, type: "invalid_request_error" } })
+      if (request.method !== "POST") return send(405, { error: { message: "Method not allowed", type: "invalid_request_error" } })
+      if (key && request.headers.authorization !== `Bearer ${key}`) return send(401, { error: { message: "Incorrect API key provided", type: "invalid_request_error", code: "invalid_api_key" } })
+      let body
+      try {
+        body = JSON.parse(raw)
+      } catch {
+        return send(400, { error: { message: "We could not parse the JSON body of your request.", type: "invalid_request_error" } })
+      }
+      if (typeof body.model !== "string" || !body.model) return send(400, { error: { message: "you must provide a model parameter", type: "invalid_request_error" } })
+      if (!Array.isArray(body.messages) || !body.messages.length) return send(400, { error: { message: "Missing required parameter: 'messages'.", type: "invalid_request_error", param: "messages", code: "missing_required_parameter" } })
+      state.requests.push(body)
+      if (state.mode === "limit") return send(429, QUOTA_BODY)
+      send(200, { id: "chatcmpl-1", object: "chat.completion", created: 1, model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "Ok" }, finish_reason: "length" }], usage: { prompt_tokens: 8, completion_tokens: 1, total_tokens: 9 } })
+    })
+  })
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ state, url: `http://127.0.0.1:${server.address().port}/v1`, close: () => new Promise((done) => server.close(done)) })))
+}
+
+test("the try is one completion of one token on the plan's model, and reads a limit from the answer", async () => {
+  const lab = await standIn({ key: "abc" })
+  try {
+    const entry = { provider: "lab", url: lab.url, keyEnv: "GHOST_GATEWAY_KEY" }
+    assert.deepEqual(await tryModel(entry, "chatgpt-main", { env: { GHOST_GATEWAY_KEY: "abc" } }), { ok: false, error: { status: 429, message: QUOTA_BODY.error.message, body: JSON.stringify(QUOTA_BODY) } })
+    assert.deepEqual(lab.state.requests, [{ model: "chatgpt-main", messages: [{ role: "user", content: "ok" }], max_tokens: 1 }])
+    lab.state.mode = "ok"
+    assert.deepEqual(await tryModel(entry, "chatgpt-main", { env: { GHOST_GATEWAY_KEY: "abc" } }), { ok: true })
+    // The stand-in refuses a wrong key as the real one does: a try is no answer then.
+    assert.equal((await tryModel(entry, "chatgpt-main", { env: { GHOST_GATEWAY_KEY: "wrong" } })).error.status, 401)
+    assert.equal(await tryModel({ provider: "mine", account: true }, "chatgpt-main"), null, "an account has no address to call")
+  } finally {
+    await lab.close()
+  }
+})
+
+test("a ghost job moved off a plan goes back to it when its try answers, days before the reset", async () => {
+  const lab = await standIn()
+  const dir = tempDir("ghost-tries-")
+  const spentFile = path.join(dir, "ghost-shift", "plans.json")
+  let clock = Date.parse("2026-12-06T20:00:00Z")
+  const resets = clock + 3 * 86400_000
+  const sink = memorySink()
+  const sessions = { s1: { id: "s1", agent: "lead", model: { providerID: "lab", id: "chatgpt-main" } } }
+  const calls = []
+  const ctx = {
+    session: {
+      get: async ({ sessionID }) => ({ data: sessions[sessionID] }),
+      switchModel: async ({ sessionID, model }) => (calls.push(["switch", model.id]), (sessions[sessionID].model = model)),
+      prompt: async ({ text }) => calls.push(["prompt", text]),
+      interrupt: async () => calls.push(["interrupt"]),
+    },
+  }
+  // As ghost hands the plugin its gateway (bin/ghost.mjs settings): the address, no key needed here.
+  const servers = serverMap({ servers: { gateway: { provider: "lab", url: lab.url } } }, "lab")
+  const fallover = createFallover({ ctx: () => ctx, provider: "lab", log: createEventLog({ sinks: [sink] }), now: () => clock, servers, spentFile })
+  try {
+    const QUOTA = { type: "provider.quota", status: 429, message: "The usage limit has been reached", response: { body: JSON.stringify({ error: { type: "usage_limit_reached", resets_at: resets / 1000 } }) } }
+    await fallover.handle({ type: "session.execution.failed", data: { sessionID: "s1", error: QUOTA } })
+    assert.deepEqual(calls[0], ["switch", LAB_SHORT])
+    assert.equal(fallover.book.isOut("chatgpt", clock), true)
+
+    // Thirty minutes on, the plan is still out: the try answers with a limit, and the session stays.
+    clock += 30 * MIN
+    await fallover.tick()
+    assert.equal(lab.state.requests.length, 1)
+    assert.equal(lab.state.requests[0].model, "chatgpt-main")
+    assert.equal(fallover.book.isOut("chatgpt", clock), true)
+    assert.equal(sessions.s1.model.id, LAB_SHORT)
+    // Ten minutes later: not tried again yet.
+    clock += 10 * MIN
+    await fallover.tick()
+    assert.equal(lab.state.requests.length, 1)
+
+    // The plan comes back early; at the next try the session is back on its first model.
+    lab.state.mode = "ok"
+    clock += 20 * MIN
+    await fallover.tick()
+    assert.equal(lab.state.requests.length, 2)
+    assert.equal(fallover.book.isOut("chatgpt", clock), false)
+    assert.equal(sessions.s1.model.id, "chatgpt-main")
+    const back = sink.events.filter((e) => e.type === "model.switched").at(-1)
+    assert.deepEqual([back.data.from, back.data.to, back.data.reason], [LAB_SHORT, "chatgpt-main", "plan_reset"])
+    assert.equal(readSpent(spentFile, clock).size, 0, "the next ghost does not start past it either")
+    const row = { job: "lead", lane: null, model: "chatgpt-main", skipped: [] }
+    assert.equal(fallover.current("lead", undefined, row), row, "new work starts on it again")
+  } finally {
+    fallover.close()
+    await lab.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("with only the gateway, the try goes to the address and key ghost offered the plugin for it", async () => {
+  const lab = await standIn({ key: "abc" })
+  // As `ghost` offers them (bin/ghost.mjs): the gateway's route for provider "lab" and its key.
+  const { offer, close } = await offerKeys({ keys: { GHOST_GATEWAY_KEY: "abc" }, routes: [{ provider: "lab", url: lab.url, key: "GHOST_GATEWAY_KEY" }] }, { env: {} })
+  let clock = Date.parse("2026-12-06T20:00:00Z")
+  const sessions = { s1: { id: "s1", agent: "lead", model: { providerID: "lab", id: "chatgpt-main" } } }
+  const ctx = {
+    session: {
+      get: async ({ sessionID }) => ({ data: sessions[sessionID] }),
+      switchModel: async ({ sessionID, model }) => (sessions[sessionID].model = model),
+      prompt: async () => {},
+      interrupt: async () => {},
+    },
+  }
+  let fallover
+  try {
+    await takeKeys({ env: { [OFFER]: offer } })
+    fallover = createFallover({ ctx: () => ctx, provider: "lab", log: createEventLog({ sinks: [memorySink()] }), now: () => clock })
+    const QUOTA = { type: "provider.quota", status: 429, message: "The usage limit has been reached", response: { body: JSON.stringify({ error: { type: "usage_limit_reached", resets_at: (clock + 3 * 86400_000) / 1000 } }) } }
+    await fallover.handle({ type: "session.execution.failed", data: { sessionID: "s1", error: QUOTA } })
+    assert.equal(sessions.s1.model.id, LAB_SHORT)
+    lab.state.mode = "ok"
+    clock += 30 * MIN
+    await fallover.tick()
+    assert.deepEqual(lab.state.requests.map((body) => body.model), ["chatgpt-main"], "the stand-in took the key: a wrong one is a 401")
+    assert.equal(fallover.book.isOut("chatgpt", clock), false)
+    assert.equal(sessions.s1.model.id, "chatgpt-main")
+  } finally {
+    fallover?.close()
+    close()
+    await lab.close()
+  }
+})

@@ -11,12 +11,15 @@
 // Each move is a `model.switched` event on the session's stream: reason plan_limit, and plan_reset when the
 // plan's reset time passes and the session moves back to its first choice. With named servers (ghost.json
 // "servers"), reason server_down when its server did not answer, and server_up when a health probe of that
-// server (every `probeMs`) sees it answer again and the session moves back.
+// server (every `probeMs`) sees it answer again and the session moves back. A plan that is out is tried
+// again at most every `tryMs` (default 30 minutes) with one cheap call on one of its models; when it answers,
+// it is no longer out, and its sessions move back (plan_reset) before the reset time the provider gave.
 
 import fs from "node:fs"
 import path from "node:path"
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, pausedNote, pickId, readSpent, resolve, spentRungs } from "../../../packages/jobs/src/index.js"
-import { probeServer, serverMap } from "./servers.js"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, readSpent, resolve, resolveAll, spentRungs } from "../../../packages/jobs/src/index.js"
+import { probeServer, serverMap, tryModel } from "./servers.js"
+import { routeOf } from "../../../packages/keys/src/index.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
 export const CONTINUE_TEXT = "Your previous model hit its plan limit, so this session moved to another model. Carry on from where you stopped."
@@ -46,10 +49,12 @@ export function clockTime(iso, timeZone, now = Date.now()) {
 }
 
 // options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone, probeMs,
-// downAfterRetries }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
+// downAfterRetries, tryMs }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
 // (server) => Promise<boolean>, by default its /models; `modelError`: (session) => the last error of a model
 // ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up,
-// or a remembered plan is no longer held; `spentFile`: where plans that ran out are remembered for the next ghost.
+// or a remembered plan is no longer held; `tryPlan`: (plan) => Promise<{ ok, error } | null>, one cheap call on
+// the plan (packages/jobs plans.js tryOut), by default a one-token completion on the first of its models whose
+// server has an address (lib/servers.js tryModel; the gateway's from packages/keys routeOf); `spentFile`: where plans that ran out are remembered for the next ghost.
 export function createFallover({
   ctx,
   provider,
@@ -66,19 +71,48 @@ export function createFallover({
   probe = null,
   onServers = null,
   modelError = null,
+  tryPlan = null,
   spentFile = null,
 }) {
   const settings = { ...DEFAULTS, ...options }
-  const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
+  const book = createPlanBook({ holdMs: settings.holdMs, tryMs: settings.tryMs, plans: settings.plans ?? {}, models, servers: servers.names })
   const moved = new Map() // session -> { job, lane, home, current, paused, why }
   const busy = new Set()
   // Sessions fallover interrupted only to move them to another model: their next interruption is not their end.
   const moving = new Set()
   const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
+  // The model a plan is tried on: the first rung of any job's chain (or a moved session's first model) that
+  // spends that plan and runs on a server ghost has the address of. A plan of your own Claude Code (CC:) has
+  // none: it waits for its reset.
+  const tryRung = (plan) => {
+    const rungs = [...[...moved.values()].map((entry) => entry.home), ...resolveAll({ chains: settings.chains ?? {}, models, servers: servers.names }).flatMap((row) => row.chain)]
+    for (const rung of new Set(rungs)) {
+      if (!rung || rung.startsWith("CC:") || book.planOf(rung) !== plan) continue
+      const { server, model } = parseRung(rung, models, servers.names)
+      const entry = addressOf(server)
+      if (entry) return { entry, model }
+    }
+    return null
+  }
+  // A named server's address, or the one ghost offered the plugin for that server's provider (the gateway when
+  // it is the only one: packages/keys routeOf).
+  const addressOf = (server) => {
+    const named = servers.info(server)
+    if (named?.url) return named
+    if (named?.account) return null
+    const route = routeOf(servers.providerOf(server))
+    return route ? { provider: servers.providerOf(server), url: route.url, keyEnv: route.key } : null
+  }
+  const tryOne =
+    tryPlan ??
+    ((plan) => {
+      const found = tryRung(plan)
+      return found ? tryModel(found.entry, found.model) : null
+    })
   let timer = null
   for (const server of servers.on ? down : []) book.markDown(server, now())
   // What an earlier ghost learned: new sessions start past those plans (server.js liveRows), as long as they are held.
-  for (const [plan, entry] of readSpent(spentFile, now())) book.remember(plan, entry)
+  for (const [plan, entry] of readSpent(spentFile, now())) book.remember(plan, entry, now())
   let held = book.remembered(now()).size
   const heldChanged = () => {
     const left = book.remembered(now()).size
@@ -294,9 +328,18 @@ export function createFallover({
     } catch {}
   }
 
+  // Try each plan that is out and due a try; those that answer are no longer out, here or for the next ghost.
+  async function tryOut() {
+    const result = await book.tryOut(tryOne, now())
+    for (const plan of result.back) noteSpent(spentFile, plan, null, now())
+    if (result.back.length) heldChanged()
+    return result
+  }
+
   async function tick() {
     heldChanged()
     if (book.downServers().size) await probeDown()
+    if (book.nextReset(now())) await tryOut()
     await restoreDue()
   }
 
@@ -308,6 +351,8 @@ export function createFallover({
     if (!first && !moved.size && !anyDown) return
     let wait = first ? Math.min(Math.max(first.until - now(), 0) + 1000, MAX_TIMER) : 60_000
     if (anyDown) wait = Math.min(wait, settings.probeMs)
+    const due = book.nextTry(now())
+    if (due !== null) wait = Math.min(wait, Math.max(due - now(), 0) + 1000)
     timer = setTimeout(() => void tick().catch(() => {}), wait)
     timer.unref?.()
   }
@@ -330,6 +375,8 @@ export function createFallover({
     spent: () => spentRungs(book.remembered(now()), { plans: settings.plans ?? {}, models, servers: servers.names }),
     restoreDue,
     probeDown,
+    tryOut,
+    tick,
     // The hub asks this of each `session.execution.interrupted`: true once, for the interruption fallover asked
     // for to move the session, which goes on; any other interruption is the session's end.
     tookOver(sessionID) {
