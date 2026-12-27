@@ -10,6 +10,7 @@
 //   deny    decision "reject". OpenCode rejects the session's other waiting requests with it, which is why
 //           the option's label says so.
 
+import { openedFor } from "./opened.js"
 import { beforeWaking, needsYes } from "./yes.js"
 import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
@@ -33,7 +34,7 @@ export function unavailableText({ job, lane, jobName, model = null, down = false
     .join(" ")
 }
 
-export function createOpenCodeEngine({ hub }) {
+export function createOpenCodeEngine({ hub, opened = openedFor() }) {
   const ctx = () => hub.ctx()
   const translator = hub.translator
 
@@ -46,6 +47,18 @@ export function createOpenCodeEngine({ hub }) {
 
   const folderOf = async (session) => (await ctx().session.get({ sessionID: session }).catch(() => null))?.location?.directory ?? null
 
+  // The session on the screen, made as the screen makes it: the Lead's, with no rules but its own. One that is there stays as it is.
+  async function makeOpened(title) {
+    if (await ctx().session.get({ sessionID: opened.session }).catch(() => null)) return
+    const need = needsYes(opened.folder)
+    if (need) throw Object.assign(new Error(need.why), { code: "unavailable" })
+    const key = agentId("lead")
+    const row = hub.fallover ? hub.fallover.current("lead", undefined, hub.live().get(key)) : hub.live().get(key)
+    if (!row) throw Object.assign(new Error(unavailableText({ job: "lead", jobName: "Lead", down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
+    const model = hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }
+    await ctx().session.create({ id: opened.session, agent: key, model, ...(title ? { title: title.slice(0, 80) } : {}), location: { directory: opened.folder } })
+  }
+
   return {
     info: () => ({ name: "opencode", version: ctx().app?.version ?? null, answers_questions: canAnswerQuestions() }),
 
@@ -53,7 +66,7 @@ export function createOpenCodeEngine({ hub }) {
       if (translator.known.has(session)) return true
       // A session this process has not seen since it started: adopt it only if the ghost that ran it is gone.
       if (await hub.ownedElsewhere(session)) return false
-      return Boolean(await ctx().session.get({ sessionID: session }).catch(() => null))
+      return session === opened?.session || Boolean(await ctx().session.get({ sessionID: session }).catch(() => null))
     },
 
     async startSession({ folder, job, lane, model, mode, text, by, title, jobName, hardDenies = "deny", guard }) {
@@ -117,7 +130,9 @@ export function createOpenCodeEngine({ hub }) {
       await translator.track(session)
     },
 
-    async steer(steer) {
+    // `title`: the name of a session this message is the first of.
+    async steer(steer, { title } = {}) {
+      if (steer.kind === "message" && steer.session === opened?.session) await makeOpened(title)
       // Its stream starts with session.started even when a steer is the first thing that happens in it.
       await translator.track(steer.session)
       if (steer.kind === "message") {

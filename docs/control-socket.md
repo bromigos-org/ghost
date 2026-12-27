@@ -69,6 +69,9 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 puts `by` in by itself (`ghost ctl`) when a script leaves it out. A message without `by`, sent straight to the socket,
 is taken for the person's, from their phone. So this helps programs that say who they are; it is no wall against one
 that doesn't.
+Such a message can be the first one too: a screen opened with `ghost FOLDER --session ID` takes a `steer` before
+anybody has typed in it (`hello` says `first: true`), makes the session as the screen would, and shows the
+conversation, unless something is half typed there.
 
 **Modes.** `ask`: every file edit and shell command the job could run waits for an answer, and nothing the
 job's own rules deny becomes askable. `auto`: the job runs within its own rules without asking; the

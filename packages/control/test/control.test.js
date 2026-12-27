@@ -185,6 +185,13 @@ test("several ghost processes: one holds control.sock and forwards acts; the nex
     const steered = await request(paths.control, "steer", { session: "ses_theirs", kind: "stop" })
     assert.equal(steered.ok, true, JSON.stringify(steered))
     assert.equal(theirs.acts.filter((a) => a[0] === "steer").length, 1, "forwarded to the process that runs it")
+    // Nobody has said anything in it: no event names its process, so each is asked.
+    theirs.owns = async (session) => session === "ses_open"
+    mine.owns = async () => false
+    assert.equal((await request(paths.control, "steer", { session: "ses_open", kind: "message", by: "night-script", text: "first" })).ok, true)
+    assert.equal(theirs.acts.filter((a) => a[0] === "steer").length, 2)
+    assert.equal((await request(paths.control, "steer", { session: "ses_nobodys", kind: "message", text: "x" })).error.code, "not_found")
+    assert.equal(mine.acts.filter((a) => a[0] === "steer").length, 0)
     await first.close()
     for (let i = 0; i < 40 && !second.isPrimary(); i++) await new Promise((r) => setTimeout(r, 50))
     assert.equal(second.isPrimary(), true)

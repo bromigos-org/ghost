@@ -1042,6 +1042,9 @@ const TAKES_VALUE = new Set(["--prompt", "-p", "--session", "-s", "--server", "-
 const NO_MODEL_NEEDED = new Set(["mcp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 const NO_SPLASH = new Set(["run", "serve", "mcp", "acp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 
+// The session named on the command line: --session ID, --session=ID or -s ID.
+const openedSession = (argv) => argv.map((arg, at) => (["-s", "--session"].includes(arg) ? argv[at + 1] : arg.match(/^--session=(.*)$/)?.[1])).find((id) => /^ses_[A-Za-z0-9_]{1,120}$/.test(id ?? "")) ?? null
+
 // The folders with your own settings, which are not a repository's, wherever a session runs.
 const ownSettings = () => [path.join(configHome, "opencode"), path.join(configHome, "ghost-shift"), ROOT]
 
@@ -1222,6 +1225,7 @@ async function runHost(all, { session = true } = {}) {
   // one started inside another ghost.
   const typed = session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) && !(TYPED in process.env) ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `typed-${process.pid}.json`) : ""
   if (typed) fs.rmSync(typed, { force: true })
+  const onScreen = session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0])
   // OpenCode's run ends with an error once any turn failed, also when ghost moved the session past a spent plan and it
   // finished there; the plugin notes that it did (adapters/opencode/lib/fallover.js).
   const runNote = argv[0] === "run" ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `run-${process.pid}.json`) : null
@@ -1229,7 +1233,9 @@ async function runHost(all, { session = true } = {}) {
   const env = { ...withoutKeys(), [TYPED]: typed, ...(runNote ? { GHOST_RUN_NOTE: runNote } : {}), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "", GHOST_PROJECT_FOLDER: project.load ? project.folder : "",
-    GHOST_SCREEN: session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) ? "1" : "",
+    // The session the screen is opened for, which a program's message may be the first of (adapters/opencode/lib/engine.js).
+    GHOST_OPENED: onScreen && openedSession(argv) ? JSON.stringify({ session: openedSession(argv), folder: sessionFolder }) : "",
+    GHOST_SCREEN: onScreen ? "1" : "",
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
     // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
     // never shows a kept sign-in's company in its place.

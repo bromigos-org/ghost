@@ -27,6 +27,7 @@ import path from "node:path"
 import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
 import { startScreen as startLayout } from "../../packages/brand/src/start.js"
 import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
+import { goesThere, openedFor } from "./lib/opened.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
 function whoOf(session) {
@@ -2200,11 +2201,13 @@ export default {
         </box>
       ) }),
     )
+    const opened = openedFor()
     // A toast when work changes hands: the receiving job's mark first.
     const parentName = (session) => whoOf(session?.parentID ? context.data.session.get(session.parentID) : null).name
     offs.push(
       context.data.on("session.created", (event) => {
-        const { parentID, title } = event.data ?? {}
+        const { parentID, title, sessionID } = event.data ?? {}
+        if (goesThere({ opened, session: sessionID, route: context.ui.router.current(), draft: context.renderer.currentFocusedEditor?.plainText })) context.ui.router.navigate({ type: "session", sessionID })
         if (!parentID) return
         const session = context.data.session.get(event.data.sessionID) ?? { ...event.data, id: event.data.sessionID }
         const who = whoOf(session)

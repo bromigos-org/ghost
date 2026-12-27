@@ -130,6 +130,7 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       schema: EVENT_SCHEMA,
       steer: STEER_SCHEMA,
       by: true, // a message can say which program wrote it
+      first: true, // a message can be the first in a session that is open on a screen
       ghost: version,
       pid,
       engines: [await engine.info()],
@@ -239,9 +240,11 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       }
       const problems = validateSteer(steer)
       need(problems.length === 0, problems.join("; "))
+      // As for session.start: the label is for whoever reads the message, not part of the session's name.
+      const title = `${getJob("lead").name}: ${steer.text}`
       if (steer.by) steer.text = programsMessage(steer.by, steer.text)
       return routed(session, "steer", params, async () => {
-        await engine.steer(steer)
+        await engine.steer(steer, { title })
         return { steer: steer.id }
       })
     },
