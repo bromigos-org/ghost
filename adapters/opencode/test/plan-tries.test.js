@@ -47,7 +47,9 @@ function validMessage(message) {
 const KNOWN = new Set(["model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "n", "stream", "stop", "user", "tools", "tool_choice", "response_format", "seed"])
 
 function standIn({ key = null } = {}) {
-  const state = { mode: "limit", requests: [] }
+  // reply: (response, body) => what the server answers to a request it accepted, in place of its own completion,
+  // so a test can play an odd answer; every request is still held to the checks above first.
+  const state = { mode: "limit", requests: [], reply: null }
   const server = http.createServer((request, response) => {
     let raw = ""
     request.on("data", (chunk) => (raw += chunk))
@@ -74,6 +76,7 @@ function standIn({ key = null } = {}) {
       if ("max_tokens" in body && !(Number.isInteger(body.max_tokens) && body.max_tokens >= 1)) return send(400, { error: { message: "Invalid type for 'max_tokens': expected an integer of at least 1.", type: "invalid_request_error", param: "max_tokens", code: "invalid_type" } })
       state.requests.push(body)
       if (state.mode === "limit") return send(429, QUOTA_BODY)
+      if (state.reply) return state.reply(response, body)
       send(200, { id: "chatcmpl-1", object: "chat.completion", created: 1, model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "Ok" }, finish_reason: "length" }], usage: { prompt_tokens: 8, completion_tokens: 1, total_tokens: 9 } })
     })
   })
@@ -237,22 +240,21 @@ test("a 2xx is an answer only when it is a whole chat completion", async () => {
     nofinish: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Ok" }, finish_reason: null }] })),
     badcontent: (response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: 5 }, finish_reason: "stop" }] })),
   }
-  let mode = "cut"
-  const server = http.createServer((request, response) => {
-    request.resume()
-    request.on("end", () => answers[mode](response))
-  })
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const entry = { provider: "lab", url: `http://127.0.0.1:${server.address().port}/v1` }
+  const lab = await standIn()
+  lab.state.mode = "ok"
+  const entry = { provider: "lab", url: lab.url }
   try {
-    for (mode of Object.keys(answers)) {
-      const answer = await tryModel(entry, "chatgpt-main")
-      assert.equal(answer.ok, false, `${mode}: not an answer`)
-      assert.equal(answer.error.status, 200)
+    for (const [mode, answer] of Object.entries(answers)) {
+      lab.state.reply = answer
+      const tried = await tryModel(entry, "chatgpt-main")
+      assert.equal(tried.ok, false, `${mode}: not an answer`)
+      assert.equal(tried.error.status, 200)
     }
-    assert.match((await (mode = "cut", tryModel(entry, "chatgpt-main"))).error.message, /could not be read/)
+    assert.equal(lab.state.requests.length, Object.keys(answers).length, "every try passed the stand-in's request checks")
+    lab.state.reply = answers.cut
+    assert.match((await tryModel(entry, "chatgpt-main")).error.message, /could not be read/)
   } finally {
-    await new Promise((resolve) => server.close(resolve))
+    await lab.close()
   }
 })
 
@@ -261,15 +263,18 @@ test("a well-formed choice is an answer: text, or null content beside valid tool
     { index: 0, message: { role: "assistant", content: "O" }, finish_reason: "length" },
     { index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" },
   ]
-  let reply = null
-  const server = http.createServer((request, response) => {
-    request.resume()
-    request.on("end", () => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", created: 1, model: "chatgpt-main", choices: [reply] })))
-  })
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const lab = await standIn()
+  lab.state.mode = "ok"
   try {
-    for (reply of replies) assert.deepEqual(await tryModel({ provider: "lab", url: `http://127.0.0.1:${server.address().port}/v1` }, "chatgpt-main"), { ok: true }, JSON.stringify(reply))
+    for (const reply of replies) {
+      lab.state.reply = (response, body) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "chatcmpl-1", object: "chat.completion", created: 1, model: body.model, choices: [reply] }))
+      assert.deepEqual(await tryModel({ provider: "lab", url: lab.url }, "chatgpt-main"), { ok: true }, JSON.stringify(reply))
+    }
+    assert.equal(lab.state.requests.length, replies.length, "every try passed the stand-in's request checks")
+    // The same stand-in still refuses a request the API refuses: a try sent to another path or with a bad body is no answer.
+    assert.equal((await tryModel({ provider: "lab", url: `${lab.url}/wrong` }, "chatgpt-main")).error.status, 404)
+    assert.equal((await tryModel({ provider: "lab", url: lab.url }, "")), null, "no model, no try")
   } finally {
-    await new Promise((resolve) => server.close(resolve))
+    await lab.close()
   }
 })
