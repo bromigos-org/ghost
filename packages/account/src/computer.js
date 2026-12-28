@@ -335,8 +335,11 @@ export async function computerCommand(args, {
           if (tools.declined) log("  - your companies' tools are not connected: you did not allow them. To be asked again, run this again")
           else {
             const now = readConfig()
-            if (!now.mcp?.servers?.bromigos)
-              writeConfig({ ...now, mcp: { ...(now.mcp ?? {}), servers: { ...(now.mcp?.servers ?? {}), bromigos: { type: "local", command: tools.command, environment: { BROMIGOS_STORE_URL: lab.store }, readOnlyTools: ["flow", "search"] } } } })
+            const has = now.mcp?.servers?.bromigos
+            const server = has ?? { type: "local", command: tools.command, environment: { BROMIGOS_STORE_URL: lab.store } }
+            // The list an older ghost wrote gets `read` too; one the person changed stays theirs.
+            if (!has || JSON.stringify(has.readOnlyTools) === '["flow","search"]')
+              writeConfig({ ...now, mcp: { ...(now.mcp ?? {}), servers: { ...(now.mcp?.servers ?? {}), bromigos: { ...server, readOnlyTools: ["flow", "read", "search"] } } } })
             done("your companies' tickets, sessions and pages are tools in ghost")
           }
         } catch (failure) {
