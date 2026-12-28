@@ -11,12 +11,17 @@
 // Each move is a `model.switched` event on the session's stream: reason plan_limit, and plan_reset when the
 // plan's reset time passes and the session moves back to its first choice. With named servers (ghost.json
 // "servers"), reason server_down when its server did not answer, and server_up when a health probe of that
-// server (every `probeMs`) sees it answer again and the session moves back.
+// server (every `probeMs`) sees it answer again and the session moves back. A plan that is out is tried
+// again at most every `tryMs` (default 30 minutes) with one cheap call on one of its models; when it answers,
+// it is no longer out, and its sessions move back (plan_reset) before the reset time the provider gave.
 
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, pausedNote, pickId, readSpent, resolve, spentRungs } from "../../../packages/jobs/src/index.js"
-import { probeServer, serverMap } from "./servers.js"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, qualify, readSpent, resolve, resolveAll, spentRungs } from "../../../packages/jobs/src/index.js"
+import { probeServer, serverMap, tryModel } from "./servers.js"
+import { routeOf } from "../../../packages/keys/src/index.js"
+import { TRY_TEXT } from "./claude.js"
 import { ownWords } from "./senders.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
@@ -47,10 +52,14 @@ export function clockTime(iso, timeZone, now = Date.now()) {
 }
 
 // options (the plugin's `fallover`): { enabled, minRetryMs, holdMs, plans, chains, timeZone, probeMs,
-// downAfterRetries }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
+// downAfterRetries, tryMs }. `servers`: lib/servers.js serverMap; `down`: servers known down at start; `probe`:
 // (server) => Promise<boolean>, by default its /models; `modelError`: (session) => the last error of a model
 // ghost itself runs (lib/claude.js errorOf), for what OpenCode left out of its own; `onServers`: called when a server goes down or up,
-// or a remembered plan is no longer held; `spentFile`: where plans that ran out are remembered for the next ghost.
+// or a remembered plan is no longer held; `tryPlan`: (plan) => Promise<{ ok, error } | null>, one cheap call on
+// the plan (packages/jobs plans.js tryOut), by default a one-token completion on the first of its models whose
+// server has an address (lib/servers.js tryModel; the gateway's from packages/keys routeOf), one turn of your own
+// Claude Code for a CC: plan (`claude`: () => lib/claude.js createClaudeModels, its tryPlan), and one turn of a
+// throwaway OpenCode session for an account's plan; `spentFile`: where plans that ran out are remembered for the next ghost.
 export function createFallover({
   ctx,
   provider,
@@ -67,19 +76,98 @@ export function createFallover({
   probe = null,
   onServers = null,
   modelError = null,
+  tryPlan = null,
+  claude = () => null,
   spentFile = null,
 }) {
-  const settings = { ...DEFAULTS, ...options }
-  const book = createPlanBook({ holdMs: settings.holdMs, plans: settings.plans ?? {}, models, servers: servers.names })
+  // tryWaitMs: how long an account's try waits for its turn to end.
+  const settings = { ...DEFAULTS, tryWaitMs: 60_000, ...options }
+  const book = createPlanBook({ holdMs: settings.holdMs, tryMs: settings.tryMs, plans: settings.plans ?? {}, models, servers: servers.names })
   const moved = new Map() // session -> { job, lane, home, current, paused, why }
   const busy = new Set()
   // Sessions fallover interrupted only to move them to another model: their next interruption is not their end.
   const moving = new Set()
   const probeOne = probe ?? ((server) => probeServer(servers.info(server), { timeoutMs: Math.min(5000, settings.probeMs) }))
+  // What a plan is tried on: the first rung of any job's chain (or a moved session's first model) that spends
+  // that plan and that ghost can ask: a model on a server it has the address of, a CC: rung when your own Claude
+  // Code is set up, or a model of an account (OpenCode holds its sign-in).
+  const tryRung = (plan) => {
+    const rungs = [...[...moved.values()].map((entry) => entry.home), ...resolveAll({ chains: settings.chains ?? {}, models, servers: servers.names }).flatMap((row) => row.chain)]
+    for (const rung of new Set(rungs)) {
+      if (!rung || book.planOf(rung) !== plan) continue
+      if (rung.startsWith("CC:")) {
+        if (claude()?.tryPlan) return { kind: "claude", model: rung.slice(3) }
+        continue
+      }
+      const { server, model } = parseRung(rung, models, servers.names)
+      if (servers.info(server)?.account) return { kind: "account", ref: servers.refOf(qualify(server, model)) }
+      const entry = addressOf(server)
+      if (entry) return { kind: "http", entry, model }
+    }
+    return null
+  }
+  // A named server's address, or the one ghost offered the plugin for that server's provider (the gateway when
+  // it is the only one: packages/keys routeOf).
+  const addressOf = (server) => {
+    const named = servers.info(server)
+    if (named?.url) return named
+    const route = routeOf(servers.providerOf(server))
+    return route ? { provider: servers.providerOf(server), url: route.url, keyEnv: route.key } : null
+  }
+  // An account's try: a session of its own on that model, asked one short turn, then removed. Its end comes as
+  // OpenCode's own events (handle, below), never as a session of the job's.
+  const trying = new Map() // try session -> settle({ ok, error })
+  // The whole try (making the session, asking it, its answer) is bounded by tryWaitMs: a call OpenCode never
+  // settles does not hold up the tick. A session made after that is removed as soon as it exists.
+  async function tryAccount(ref) {
+    let id = null
+    let over = false
+    let timer = null
+    const removeTry = (sessionID) => {
+      trying.delete(sessionID)
+      const failed = (error) => console.error(`ghost: the plan's try session ${sessionID} was not removed: ${error.message}`)
+      try {
+        Promise.resolve(ctx().session.remove?.({ sessionID })).catch(failed)
+      } catch (error) {
+        failed(error)
+      }
+    }
+    const timedOut = new Promise((settle) => {
+      // Not unref'd: while a try waits on OpenCode, this timer is what keeps Node running until the deadline
+      // (Node 22 ends a run whose only pending work is a promise). It is always cleared when the try settles.
+      timer = setTimeout(() => settle({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } }), settings.tryWaitMs)
+    })
+    const attempt = (async () => {
+      const created = await ctx().session.create({ model: ref, title: "ghost: is this plan back?", location: { directory: os.tmpdir() } })
+      const made = created?.id ?? created?.data?.id ?? null
+      if (!made) return { ok: false, error: { message: "OpenCode made no session for the try" } }
+      if (over) return void removeTry(made)
+      id = made
+      const answered = new Promise((settle) => trying.set(made, settle))
+      await ctx().session.prompt({ sessionID: made, text: TRY_TEXT })
+      return await answered
+    })().catch((error) => ({ ok: false, error: { message: error.message } }))
+    try {
+      return await Promise.race([attempt, timedOut])
+    } finally {
+      over = true
+      clearTimeout(timer)
+      if (id) removeTry(id)
+    }
+  }
+  const tryOne =
+    tryPlan ??
+    ((plan) => {
+      const found = tryRung(plan)
+      if (!found) return null
+      if (found.kind === "claude") return claude().tryPlan(found.model)
+      if (found.kind === "account") return tryAccount(found.ref)
+      return tryModel(found.entry, found.model)
+    })
   let timer = null
   for (const server of servers.on ? down : []) book.markDown(server, now())
   // What an earlier ghost learned: new sessions start past those plans (server.js liveRows), as long as they are held.
-  for (const [plan, entry] of readSpent(spentFile, now())) book.remember(plan, entry)
+  for (const [plan, entry] of readSpent(spentFile, now())) book.remember(plan, entry, now())
   let held = book.remembered(now()).size
   const heldChanged = () => {
     const left = book.remembered(now()).size
@@ -104,11 +192,16 @@ export function createFallover({
   const idOf = (row) => pickId(row)
   const isHeld = (id) => book.isOut(book.planOf(id), now()) || book.isDown(book.serverOf(id))
 
-  // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
-  function reasonOf(data, retrying) {
+  // OpenCode's error as the core reads it (plans.js limitFrom, downFrom).
+  function reportedOf(data) {
     const error = data.error ?? {}
     const own = modelError?.(data.sessionID)
-    const reported = { kind: error.type, status: error.status ?? own?.statusCode, message: error.message, body: error.response?.body ?? own?.responseBody, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+    return { kind: error.type, status: error.status ?? own?.statusCode, message: error.message, body: error.response?.body ?? own?.responseBody, retryAfterMs: error.retryAfterMs, code: error.code ?? error.cause?.code }
+  }
+
+  // What went wrong, from OpenCode's error: a plan limit, a server that did not answer, or neither.
+  function reasonOf(data, retrying) {
+    const reported = reportedOf(data)
     const limit = limitFrom(reported, { now: now(), minRetryMs: settings.minRetryMs })
     if (limit) return { why: "plan_limit", limit }
     if (!servers.on) return null
@@ -295,9 +388,21 @@ export function createFallover({
     } catch {}
   }
 
+  // Try each plan that is out and due a try; those that answer are no longer out, here or for the next ghost.
+  async function tryOut() {
+    const result = await book.tryOut(tryOne, now)
+    const failed = result.still.filter(({ why }) => why === "failed").length
+    if (failed) console.error(`ghost: plan recovery probe failed (${failed} plan(s))`)
+    // A plan that ran out again after its try answered (while another plan was tried) keeps its note.
+    for (const plan of result.back) if (!book.isOut(plan, now())) noteSpent(spentFile, plan, null, now())
+    if (result.back.length) heldChanged()
+    return result
+  }
+
   async function tick() {
     heldChanged()
     if (book.downServers().size) await probeDown()
+    if (book.nextReset(now())) await tryOut()
     await restoreDue()
   }
 
@@ -309,7 +414,15 @@ export function createFallover({
     if (!first && !moved.size && !anyDown) return
     let wait = first ? Math.min(Math.max(first.until - now(), 0) + 1000, MAX_TIMER) : 60_000
     if (anyDown) wait = Math.min(wait, settings.probeMs)
-    timer = setTimeout(() => void tick().catch(() => {}), wait)
+    const due = book.nextTry(now())
+    if (due !== null) wait = Math.min(wait, Math.max(due - now(), 1))
+    const scheduled = setTimeout(() => {
+      void tick().catch(() => {
+        console.error("ghost: fallover timer tick failed")
+        if (timer === scheduled) arm()
+      })
+    }, wait)
+    timer = scheduled
     timer.unref?.()
   }
   arm()
@@ -331,12 +444,26 @@ export function createFallover({
     spent: () => spentRungs(book.remembered(now()), { plans: settings.plans ?? {}, models, servers: servers.names }),
     restoreDue,
     probeDown,
+    tryOut,
+    tick,
     // The hub asks this of each `session.execution.interrupted`: true once, for the interruption fallover asked
     // for to move the session, which goes on; any other interruption is the session's end.
     tookOver(sessionID) {
       return moving.delete(sessionID)
     },
     async handle(event) {
+      // A plan's try session: its end answers the try, and nothing else is done with it.
+      const settle = trying.get(event?.data?.sessionID)
+      if (settle) {
+        if (event.type === "session.execution.succeeded") settle({ ok: true })
+        else if (event.type === "session.execution.failed") settle({ ok: false, error: reportedOf(event.data) })
+        else if (event.type === "session.retry.scheduled") {
+          // OpenCode would wait out its retry: the try's answer is the error it retries.
+          settle({ ok: false, error: reportedOf(event.data) })
+          await Promise.resolve(ctx().session.interrupt({ sessionID: event.data.sessionID })).catch((error) => console.error(`ghost: the plan's try was not stopped: ${error.message}`))
+        }
+        return null
+      }
       // A run that ended by itself, or the next run started: the interruption fallover made, published before
       // its interrupt answered, is behind it, so any later interruption is the session's end.
       if (ENDS_MARK.includes(event?.type)) moving.delete(event.data?.sessionID)

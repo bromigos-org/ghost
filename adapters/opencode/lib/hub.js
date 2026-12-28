@@ -247,6 +247,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         servers,
         down: Array.isArray(options.serversDown) ? options.serversDown : [],
         modelError: (session) => hub.claude?.errorOf(session),
+        claude: () => hub.claude,
         spentFile: options.spentFile ?? null,
         onServers: (change) => {
           for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})

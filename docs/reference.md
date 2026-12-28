@@ -157,7 +157,13 @@ the session moves back. A `CC:` rung with more than one Claude sign-in goes on w
 the same rung (`model.switched`, reason `next_account`, [claude-code.md](claude-code.md#more-than-one-claude-plan));
 only the last sign-in running out moves it down the chain. The plan is remembered (`plans.json` in ghost's state folder, its name and times only), so the
 next ghost starts past it instead of asking it first; it is asked again at its reset, after six hours at the latest (a
-plan can be back early), and after any `ghost setup`. `ghost doctor --models` says "plan spent" beside its models.
+plan can be back early), and after any `ghost setup`. While a plan is out, ghost tries it again every 30 minutes
+(`fallover.tryMs`; never more often, a longer setting is kept) with one cheap call: a one-token chat completion on one of its models, at the
+address and key you connected for that model's server; for your own Claude Code (`CC:`), one short turn of the
+program on the sign-in that ran out; for an account in `servers`, one short turn of a throwaway OpenCode session on
+its model, removed after. When the try answers, the plan is no longer out and its sessions and new work go
+back to it at once, days before a weekly reset if need be; while it still answers with a limit, the plan stays out
+(until the newer reset that answer names, when it names one). `ghost doctor --models` says "plan spent" beside its models.
 `ghost run` ends with 0 when the session finished on the model it moved to. A strict job with no rung left is paused with a note saying when the first plan
 resets. The rules are in [`packages/jobs/src/plans.js`](../packages/jobs/src/plans.js); the plugin's
 `fallover` option sets your own chains (`{ "builder:quick": [...] }`), which rung spends which plan, and

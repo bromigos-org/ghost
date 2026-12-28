@@ -51,3 +51,50 @@ export async function probeServer(entry, { env = null, timeoutMs = 5000 } = {}) 
     return false
   }
 }
+
+// One cheap call on a model of a server, to see whether its plan answers again (packages/jobs plans.js
+// tryOut): an OpenAI-compatible chat completion of one token, POST <url>/chat/completions with { model,
+// messages, max_tokens } (OpenAI's Chat Completions API, https://platform.openai.com/docs/api-reference/chat/create,
+// read 2026-12-27; the gateway, LiteLLM, and Ollama serve the same). { ok: true } only on a 2xx whose body is a
+// chat completion (`object` "chat.completion" with at least one well-formed choice); otherwise { ok: false, error } with the
+// answer's status and body, as limitFrom reads them. A body that could not be read whole is a failed try, never
+// an answer. An account has no address to call: null (lib/fallover.js tries it through OpenCode instead).
+// A choice of a chat completion as the API returns it (https://platform.openai.com/docs/api-reference/chat/object,
+// read 2026-12-27): { index, message, finish_reason }. The message is the assistant's, its content a string or
+// null; tool_calls, when there, a non-empty list of { id, type: "function", function: { name, arguments } }, and
+// content null only beside them. finish_reason is one of the API's: stop, length, tool_calls, content_filter,
+// function_call (deprecated).
+const FINISH = new Set(["stop", "length", "tool_calls", "content_filter", "function_call"])
+export const isToolCall = (call) => Boolean(call) && typeof call === "object" && typeof call.id === "string" && call.id !== "" && call.type === "function" && typeof call.function?.name === "string" && call.function.name !== "" && typeof call.function.arguments === "string"
+export function isChoice(choice) {
+  if (!choice || typeof choice !== "object" || !Number.isInteger(choice.index) || !FINISH.has(choice.finish_reason)) return false
+  const message = choice.message
+  if (!message || typeof message !== "object" || message.role !== "assistant") return false
+  if ("tool_calls" in message && message.tool_calls !== undefined && !(Array.isArray(message.tool_calls) && message.tool_calls.length > 0 && message.tool_calls.every(isToolCall))) return false
+  if (typeof message.content === "string") return true
+  return message.content === null && Array.isArray(message.tool_calls)
+}
+
+export async function tryModel(entry, model, { env = null, timeoutMs = 15_000 } = {}) {
+  if (!entry?.url || entry.account || !model) return null
+  const key = entry.keyEnv ? (env ? env[entry.keyEnv] : keyFor(entry.keyEnv, entry.url)) : ""
+  const headers = { "content-type": "application/json", ...(key && key !== "none" ? { authorization: `Bearer ${key}` } : {}) }
+  const body = JSON.stringify({ model, messages: [{ role: "user", content: "ok" }], max_tokens: 1 })
+  let response
+  let text
+  try {
+    response = await fetch(`${entry.url.replace(/\/+$/, "")}/chat/completions`, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) })
+    text = await response.text()
+  } catch (error) {
+    return { ok: false, error: { ...(response ? { status: response.status } : {}), message: response ? `the answer could not be read: ${error.message}` : error.message, code: error.cause?.code } }
+  }
+  let data = null
+  try {
+    data = JSON.parse(text)
+  } catch {}
+  if (response.status >= 200 && response.status < 300) {
+    if (data?.object === "chat.completion" && Array.isArray(data.choices) && data.choices.some(isChoice)) return { ok: true }
+    return { ok: false, error: { status: response.status, message: "the answer was not a chat completion", body: text } }
+  }
+  return { ok: false, error: { status: response.status, message: data?.error?.message || `HTTP ${response.status}`, body: text } }
+}

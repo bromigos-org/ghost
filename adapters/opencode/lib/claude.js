@@ -18,6 +18,8 @@ import { fromAgentId } from "../../../packages/jobs/src/index.js"
 export const CLAUDE_PROVIDER = "claude-code"
 export const CLAUDE_PACKAGE = "ghost-claude-code"
 // holdMs: how long a sign-in whose plan ran out is passed over when Claude Code gave no reset time.
+// What a plan's try says: one short turn (createClaudeModels tryPlan).
+export const TRY_TEXT = "Reply with the word OK and nothing else."
 export const CLAUDE_DEFAULTS = { idleMs: 30 * 60_000, maxIdle: 4, historyChars: 400_000, resultChars: 4000, holdMs: 60 * 60_000 }
 // OpenCode's own subagent tool is denied to every job (work goes through `delegate`).
 const NOT_OFFERED = new Set(["subagent"])
@@ -360,10 +362,11 @@ export function createClaudeModels({ file, identity = null, node, accounts = [nu
     return run.state === "idle" && fresh.length ? { results: [], users: fresh.map((i) => messages[i]) } : null
   }
 
-  async function start({ session, model, system, tools, key, cwd }) {
-    const run = { session, model, key, users: [], state: "new", seen: new Set(), blocks: new Map(), calls: [], asked: [], waiting: new Map(), results: new Map(), early: [], usage: {}, streaming: false }
+  async function start({ session, model, system, tools, key, cwd, on = undefined }) {
+    // `on`: a sign-in to start on whether or not it is passed over (a plan's try); its errors move to no other.
+    const run = { session, model, key, users: [], state: "new", seen: new Set(), blocks: new Map(), calls: [], asked: [], waiting: new Map(), results: new Map(), early: [], usage: {}, streaming: false, passed: on !== undefined }
     if (!claudeModel(model)) throw claudeError({ status: 400, code: "model_refused", message: `ghost does not run ${model} on Claude Code: Opus 5.5 and smaller only, by version, such as opus-5.5` })
-    const account = freeAccount()
+    const account = on ?? freeAccount()
     if (account === -1) throw allOut("Claude Code was not started")
     run.account = account
     run.child = await startChild({ file, identity, node, model, system, tools, cwd, env: accountEnvAt(env, accounts[account]), on: (event) => hear(run, event) })
@@ -447,6 +450,29 @@ export function createClaudeModels({ file, identity = null, node, accounts = [nu
     }
   }
 
+  // One cheap turn to see whether a Claude plan answers again (plan fallover's try, lib/fallover.js): a program
+  // with no tools that answers once, as OpenCode's own requests run, on the sign-in passed over for its limit
+  // whose hold ends first (else your first sign-in), past that hold. { ok: true } when the turn finished, and that
+  // sign-in is no longer passed over; else { ok: false, error } with Claude Code's own error (its status and
+  // body, which plans.js limitFrom reads).
+  async function tryPlan(model, { text = TRY_TEXT } = {}) {
+    const limited = [...held].filter(([, hold]) => hold.until > now()).sort((a, b) => (a[1].why === "limit" ? 0 : 1) - (b[1].why === "limit" ? 0 : 1) || a[1].until - b[1].until)
+    const on = limited[0]?.[0] ?? 0
+    let run = null
+    try {
+      run = await start({ session: Symbol("try"), model, system: "", tools: [], key: null, cwd: env.TMPDIR || "/tmp", on })
+      let finished = false
+      for await (const part of stream(run, null, () => run.child.say(replay([{ role: "user", content: [{ type: "text", text }] }], settings)))) if (part.type === "finish") finished = true
+      if (!finished) return { ok: false, error: { message: "Claude Code ended the try without an answer" } }
+      held.delete(on)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: { status: error.statusCode ?? null, message: error.message, body: error.responseBody ?? null } }
+    } finally {
+      if (run) drop(run)
+    }
+  }
+
   const languageModel = (id) => ({
     specificationVersion: "v3",
     provider: CLAUDE_PROVIDER,
@@ -474,6 +500,7 @@ export function createClaudeModels({ file, identity = null, node, accounts = [nu
     // The status and body of a session's last error, which not every OpenCode passes on from a model's stream.
     errorOf: (session) => errors.get(session) ?? null,
     languageModel,
+    tryPlan,
     sdk: { languageModel },
     close() {
       for (const run of [...sessions.values()]) drop(run)
