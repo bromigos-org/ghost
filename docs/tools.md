@@ -16,7 +16,7 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
 | `shell` (any command) | no | yes | no |
 | `shell` running a plain search (`rg`, `grep`, `git log`, `git diff`, `ls`, `cat`, ... alone, in a pipe or in a chain) | yes | no | yes |
 | `shell` reading GitHub's records with `gh` (`gh run`, `workflow`, `pr`, `issue` or `release` with `list` or `view`; `gh pr checks`, `gh pr diff`) | yes | no | yes |
-| `delegate` (hands work to another job) | no | no | yes |
+| `delegate` (hands work to another job), `continue_job` (more words to one that was handed out) | no | no | yes |
 | `subagent` (the host's own; every job is denied it) | no | no | yes |
 | `tasks` (the goal's shared task list: claims live with the session, and every change takes the list's lock) | yes | no | yes |
 | `ticket` (files a ticket) | no | no | no |

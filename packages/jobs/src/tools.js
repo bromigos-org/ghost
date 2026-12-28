@@ -33,6 +33,8 @@ export const TOOLS = {
   shell: { readOnly: false, destructive: true, parallelSafe: false },
   // Handing work to another job: it changes nothing itself, but starts a job that may.
   delegate: { readOnly: false, destructive: false, parallelSafe: true },
+  // More words to a job handed out before (adapters/opencode/lib/onward.js).
+  continue_job: { readOnly: false, destructive: false, parallelSafe: true },
   // The host's own subagent tool, which every job is denied (work goes through delegate).
   subagent: { readOnly: false, destructive: false, parallelSafe: true },
   // The goal's shared task list (packages/tasks): claims live with the session, and every change takes the
@@ -82,7 +84,7 @@ export function actionsFor(policy, tools = TOOLS) {
     if (action === "edit") return policy.files !== "none"
     if (action === "shell" || action === "monitor") return policy.shell === "run" || policy.shell === "full"
     if (action === "webfetch" || action === "websearch") return policy.web
-    if (action === "delegate") return policy.delegate
+    if (action === "delegate" || action === "continue_job") return policy.delegate
     if (action === "ticket") return policy.tickets
     if (action === "subagent") return false
     return true

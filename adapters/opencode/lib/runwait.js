@@ -18,7 +18,7 @@ export function createRunWait({ subscribe, children, graceMs = GRACE_MS, pollMs 
   const at = (map, session, empty) => map.get(session) ?? (map.set(session, empty), empty)
   ;(async () => {
     for await (const { type, data } of subscribe({ types: TYPES, signal: controller.signal })) {
-      if (!data?.sessionID) continue
+      if (!data?.sessionID || data.item?.payload?.metadata?.ghostShift?.quiet) continue // a line that starts no turn (guard.js go_on)
       if (type !== "session.inbox.enqueued") at(inbox, data.sessionID, new Set()).delete(data.inboxID)
       else {
         at(inbox, data.sessionID, new Set()).add(data.inboxID)

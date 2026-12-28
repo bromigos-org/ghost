@@ -10,25 +10,27 @@
 //   tell       a helper whose calls keep coming back with nothing is told so once (kind no_result)
 //   finish     the next time it is asked for its answer with what it has, as is one past the time of its brief (kind overtime); a "stop" when it calls more tools
 //              instead. Either way the session that sent it is told why, when its run ends
+//   go_on      a helper past the time of its brief that gets on is left to it, and the session that sent it gets one line,
+//              which waits there for its next turn: it starts none (OpenCode's `resume: false`)
 //   claim      ctx.session.prompt with what the session's own check runs show
 // Every act is an event: `run.guarded` and `claim.checked`, plus `model.switched` (reason "stuck") when
 // it escalates.
 
-import { createGuard, guardMessage } from "../../../packages/guard/src/index.js"
+import { createGuard, doneSoFar, guardMessage } from "../../../packages/guard/src/index.js"
 import { getJob, isLab, parseRung, pickId, resolve } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import { waitsInRun } from "./runwait.js"
 import { ownWords } from "./senders.js"
 
-export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {} }) {
+export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {}, usual = null }) {
   const guard = createGuard(options)
   const queue = []
   let draining = null
   const ending = new Map() // helper session -> the action that ends it
 
-  const say = async (session, text) => {
+  const say = async (session, text, more = {}) => {
     translator?.expectMessage(session, text, "ghost")
-    await ctx().session.prompt({ sessionID: session, text, metadata: ownWords() })
+    await ctx().session.prompt({ sessionID: session, text, metadata: ownWords(), ...more })
   }
 
   // A stronger model for the job: its chain without the lab's models, the current one, or an out plan.
@@ -53,7 +55,8 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
 
   // The two that end a helper: no_result and overtime.
   async function helperEnds(session, action) {
-    await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, ...(action.kind === "no_result" ? { of: action.of, how: action.how, since: action.since } : {}), action: action.action, to: null }, { actor: "ghost" })
+    await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, ...(action.kind === "no_result" ? { of: action.of, how: action.how, since: action.since } : { most: action.most }), action: action.action, to: null }, { actor: "ghost" })
+    if (action.action === "go_on") return say(action.parent, `ghost: ${nameOf(action.job)} (session ${session}) is still working: ${doneSoFar(action.done)}. ${goesOn(action)}`, { resume: false, metadata: { ghostShift: { ...ownWords().ghostShift, quiet: true } } })
     if (action.action === "stop") return ctx().session.interrupt({ sessionID: session }).catch(() => {})
     if (action.action === "finish") ending.set(session, action)
     return say(session, guardMessage(action))
@@ -66,14 +69,15 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     return { what, tried: own.redirects === 0 && !own.escalate ? "" : `, and changing approach${own.escalate ? " and a stronger model" : ""} did not help` }
   }
 
+  const goesOn = (action) => `The ${action.count} min of its brief are over, but it gets on, so it goes on, for ${action.most} min in all at most. Nothing to do.`
   const whyEnded = (action) =>
     action.kind === "overtime"
-      ? `the time its brief gave it (${action.count} min) was over`
+      ? `its time was up (${action.count} min)${action.on ? "" : " and it got nothing new any more"}`
       : action.loop
         ? `it ${action.loop.what}${action.kind === "no_progress" ? "" : ` (${action.count} times in a row${action.how ? `: ${action.how}` : ""})`}${action.loop.tried}`
         : `it got nowhere: ${action.count} of its last ${action.of} calls came back with nothing, most of them the same way (${action.how}), and it wrote nothing down meanwhile`
   const whatNext = {
-    overtime: "If that is not enough, send the rest as a smaller brief, or with more time.",
+    overtime: "If something is missing, use what it has and go on with this same one for the rest (continue_job, with its session id): it still has all it found.",
     loop: "The same brief may well end the same way: change it, take another job or another model, or tell the person what stands in the way.",
     no_result: "The same brief will meet the same wall: take another way, another job or another model, or tell the person what stands in the way.",
   }
@@ -89,6 +93,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   }
 
   async function act(session, action) {
+    if (action.type === "took") return usual?.took(action)
     if (action.kind === "no_result" || action.kind === "overtime") return helperEnds(session, action)
     if (action.type === "claim") {
       await log.emit(session, "claim.checked", { claim: action.claim, verdict: action.verdict, evidence: action.evidence }, { actor: "ghost" })

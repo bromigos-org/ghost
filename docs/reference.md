@@ -187,9 +187,23 @@ A helper that a loop rule stops is ended, not paused for you: nobody has to send
 told what it kept doing, with the error if there was one.
 
 A helper is also held to the time in its brief. When the brief's stop-when names one ("after one pass or
-10 minutes") and it is over, the helper is asked for its answer the same way, with ten more tool calls to
-save its work, and the Lead is told. The time it waited for your yes or your answer doesn't count, and what
-the Lead asks it later has no limit.
+10 minutes") and it is over, ghost looks at how it gets on. A helper that got something new in the last five
+minutes (a call that brought something it had not asked before, a file changed, a task closed) goes on, and the
+Lead finds one line about it at its next turn: "still working, 14 new results". One that gets nowhere is asked for
+its answer the same way, with ten more tool calls to save its work, and the Lead is told. So is one that has had all
+the time such a job may take: half as long again as nine of ten such jobs need, or twice its brief's time when
+ghost doesn't know that. The time it waited for your yes or your answer doesn't count, and what the Lead asks it
+later has no limit.
+
+What jobs usually take is measured on your computer, by the job and its model, from orders that ran to their own end
+(`usual.json` in `~/.local/state/ghost-shift`, minutes only). Until there are five, ghost knows it for a Scout, a
+Researcher and an Analyst on a local model, from a measurement of its own; about others it says nothing. The Lead
+reads it in the `delegate` tool, and a brief's time that is less than half of such jobs need is raised to what nine
+of ten need: the tool's answer says so.
+
+When something is missing in a result, the Lead goes on with the same helper: `continue_job`, with its session and
+what is missing. The helper still has all it read and found. It takes its place in line like a new job, in the same
+worktree if it had one.
 
 One session can have its own mode: `session.start`'s `guard`
 on the control socket. When the model says the tests, the build or the lint pass, ghost checks that against

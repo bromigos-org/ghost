@@ -291,6 +291,21 @@ export async function runContract(channel = "pin", { keep = false, log = console
     const file = path.join(project, "built.txt")
     check("the Builder's change lands and its answer comes back", built && fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("built"))
 
+    // A job past its brief's time that gets on, and the same job continued (lib/guard.js go_on, lib/onward.js).
+    const onward = await api("POST", "/api/session", { agent: "lead", title: "contract: onward" })
+    const onwardID = onward.data?.id ?? onward.id
+    await api("POST", `/api/session/${onwardID}/prompt`, { text: "ONWARD-PROBE" })
+    const whole = await until("the Lead's answer after the rest", async () => ((await messagesText(onwardID)) ?? "").includes("ONWARD-DONE"), { timeout: 60_000 }).catch(() => false)
+    const own = readEvents(eventsDir, onwardID, { limit: Infinity }).events
+    const helpers = own.filter((e) => e.type === "job.delegated").map((e) => e.data.child)
+    const guarded = helpers.length ? readEvents(eventsDir, helpers[0], { limit: Infinity }).events.filter((e) => e.type === "run.guarded") : []
+    check("a job past its brief's time that gets on is left to it", guarded.length === 1 && guarded[0].data.action === "go_on", guarded.map((e) => e.data.action).join(", ") || "never past its time")
+    const line = own.find((e) => e.type === "message.user" && e.data.text.includes("is still working"))
+    const turnsAfter = line ? own.filter((e) => e.type === "run.started" && e.at > line.at).length : null
+    const read = model.requests.concat(desk.server.requests ?? []).some((r) => JSON.stringify(r.body).includes("ONWARD-PROBE") && JSON.stringify(r.body).includes("is still working"))
+    check("the Lead gets one line about it, with its next turn, and no turn for it", line && read && turnsAfter === 2, line ? `${turnsAfter} turns after it (its two answers), ${read ? "read" : "not read"}` : "no line")
+    check("the Lead goes on with the same job for the rest", whole && helpers.length === 1 && own.some((e) => e.type === "job.continued" && e.data.child === helpers[0]), whole ? `${helpers.length} job` : "the rest never came")
+
     // 2c. The Lead files a ticket through the ticket service (docs/tickets.md).
     await ticketChecks({ check, api, messagesText, tickets, eventsDir })
     await labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime })

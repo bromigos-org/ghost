@@ -3,6 +3,8 @@
 
 import { getJob, JOBS, POLICIES } from "../../jobs/src/index.js"
 
+export { timeFor, usualOf } from "./usual.js"
+
 export const BRIEF_FIELDS = ["goal", "deliverable", "scope", "check", "stopWhen"]
 export const MAX_DEPTH = 1
 // The jobs a review's depth note goes to (adapters size the review: packages/review).
@@ -27,13 +29,17 @@ export const DELEGATE_INPUT = {
     deliverable: { type: "string", description: "What the job hands back: a list of paths, a diff in its worktree, a verdict, a report." },
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
     check: { type: "string", description: "The exact check that proves the goal: a command, a test name, a file that must exist." },
-    stopWhen: { type: "string", description: "When to stop even if not done: a time or turn limit, a blocker, or ESCALATE." },
+    stopWhen: { type: "string", description: "What ends it: the result is there, or a named blocker, or ESCALATE. Name a time only when the person is waiting for the answer; an order cut short is paid for and has gaps." },
     repo: { type: "string", description: "When this folder holds several git repositories: the one the job works in, as a path under this folder (such as `ghost` or `apps/web`). A job that writes code gets its own worktree from it; any other job starts in it." },
     branch: { type: "string", description: "Reviewer and Risk Reviewer only: the branch to review, as the job that wrote it named it. ghost sizes the review from its diff against this folder's HEAD; without it, the newest branch a job brought back, else this folder's uncommitted change." },
   },
   required: ["job", "goal", "deliverable", "scope", "check", "stopWhen"],
   additionalProperties: false,
 }
+
+// The same input with what jobs usually take here, for whoever sets a time: `usual`, lines of an adapter's record.
+export const delegateInput = (usual = []) =>
+  usual.length ? { ...DELEGATE_INPUT, properties: { ...DELEGATE_INPUT.properties, stopWhen: { ...DELEGATE_INPUT.properties.stopWhen, description: `${DELEGATE_INPUT.properties.stopWhen.description} What such jobs usually take here: ${usual.join(", ")}; the others are not measured yet.` } } } : DELEGATE_INPUT
 
 // The time limit a brief's stop-when names, in minutes ("After review or 3 minutes", "max 2 hours"): the longest when it
 // names several, null when it names none. A time that is about something else ("no reply within 2 minutes") is no limit.
@@ -93,8 +99,9 @@ export function topicOf({ topic, goal } = {}) {
 }
 
 // `name`: the helper's own name in this session, when it isn't the one its job is known by.
-export function renderBrief(brief, { name = null } = {}) {
+// `time`: what its time comes to (usual.js timeFor).
+export function renderBrief(brief, { name = null, time = null } = {}) {
   const entry = getJob(brief.job)
   const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}${name && name !== entry.character ? `. You are called ${name} in this session` : ""}`
-  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why."].join("\n")
+  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), ...(time?.raised ? [`Your time: ${time.minutes} min. The shorter time above is less than such work takes; do it properly.`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why and what is missing."].join("\n")
 }

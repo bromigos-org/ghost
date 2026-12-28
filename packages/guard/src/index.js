@@ -18,7 +18,9 @@
 //   off         loops are only counted; nothing is done about them.
 //   overtime        a helper only: past the time its brief's stop-when names, in the run the brief started. The time it
 //                   waited for a person's yes or answer doesn't count
-// An `overtime` helper is asked for its answer ("finish") and stopped when it calls `closing` more tools instead: enough
+// An `overtime` helper that got something new in the last `lately` minutes (a call it had not made before that brought
+// something, a file changed, a task closed) goes on, and that is said once ("go_on"), up to `most` minutes in all. One that
+// gets nowhere, or is at `most`, is asked for its answer ("finish") and stopped when it calls `closing` more tools instead: enough
 // to save its work. A `no_result` is told the helper once ("tell"). The next one ends it: it is asked for its answer with what it
 // has ("finish"), and when it calls `after` more tools instead, it is stopped ("stop"). Any mode but `off`.
 // `mode` is set for the whole install (the plugin's `guard` option) and for one session (`setMode`).
@@ -44,7 +46,7 @@ export const GUARD_MODES = Object.freeze({
   redirect: Object.freeze({ redirects: 1, escalate: true, acts: true }),
   off: Object.freeze({ redirects: 0, escalate: false, acts: false }),
 })
-export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2, calls: 20, empty: 12, after: 3, closing: 10 }
+export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2, calls: 20, empty: 12, after: 3, closing: 10, lately: 5 } // lately: the longest between two new results was 3.2 min in 14 orders that ended well, 27 December 2026
 
 // The settings a guard runs with: the defaults, the mode's own, then what the options name. A session's own
 // mode (`setMode`) replaces the mode's part only.
@@ -146,7 +148,13 @@ export function createGuard(options = {}) {
         results: [], // the last `calls` calls: { how: how it came back with nothing, or null, at }
         noResults: 0, // how often that was too many
         finishing: null, // since it was asked for its answer: { kind, calls, most }
+        ordered: false, // whether this is the run its brief started
         limit: null, // the minutes its brief gives it
+        most: null, // the minutes it may take while it gets on
+        fresh: null, // when it last got something new, in ms
+        seen: new Set(), // the calls that brought something
+        done: { results: 0, files: new Set(), tasks: 0 },
+        switched: false,
         started: null, // when the brief's run began, in ms
         asked: new Map(), // what it waits for a person with -> since when
         waited: 0, // ms it has waited so
@@ -189,11 +197,28 @@ export function createGuard(options = {}) {
 
   function overtime(s, tool, at) {
     if (s.limit === null || s.started === null || s.finishing || s.asked.size || !s.settings.acts || !s.parent) return null
-    if (!(at - s.started - s.waited >= s.limit * 60_000)) return null
-    s.finishing = { kind: "overtime", calls: 0, most: settings.closing }
-    const minutes = s.limit
-    s.limit = null // asked once
-    return { type: "loop", kind: "overtime", tool, count: minutes, action: "finish", mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent }
+    const minutes = (at - s.started - s.waited) / 60_000
+    if (!(minutes >= s.limit)) return null
+    const on = s.fresh !== null && at - s.fresh <= settings.lately * 60_000
+    const goes = on && minutes < s.most
+    if (goes && s.goesOn) return null
+    s.goesOn = goes
+    const count = goes || !on ? s.limit : s.most
+    if (!goes) Object.assign(s, { limit: null, finishing: { kind: "overtime", calls: 0, most: settings.closing, on } }) // asked once
+    const done = { results: s.done.results, files: s.done.files.size, tasks: s.done.tasks }
+    return { type: "loop", kind: "overtime", tool, count, most: s.most, done, on, action: goes ? "go_on" : "finish", mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent }
+  }
+
+  function got(s, at, what) {
+    s.fresh = at
+    what(s.done)
+  }
+
+  // What an order took, for the next ones' times: only one that ran to its own end, or was still getting on at `most`.
+  function took(s, at, outcome) {
+    if (!s.ordered || !s.parent || s.switched || outcome !== "succeeded" || s.calls.size < 5 || (s.finishing && !s.finishing.on)) return null
+    const minutes = Math.round((at - s.started - s.waited) / 6_000) / 10
+    return minutes > 0 ? { type: "took", job: s.job, lane: s.lane, model: s.model, minutes } : null
   }
 
   function verdict(s, kind) {
@@ -217,6 +242,7 @@ export function createGuard(options = {}) {
           break
         case "model.switched":
           s.model = data.to ?? s.model
+          s.switched = true
           break
         case "message.user":
           s.runByPerson = event.actor === "person" || event.actor === "remote"
@@ -227,7 +253,13 @@ export function createGuard(options = {}) {
           s.started ??= Date.parse(event.at)
           break
         case "job.delegated":
-          if (data.child) state(data.child).limit = minutesOf(data.brief?.stopWhen)
+          if (data.child) {
+            const limit = data.minutes ?? minutesOf(data.brief?.stopWhen)
+            Object.assign(state(data.child), { ordered: true, limit, most: data.most ?? limit })
+          }
+          break
+        case "task.done": // written down with the goal; `session` did it
+          if (data.session) got(state(data.session), Date.parse(event.at), (done) => (done.tasks += 1))
           break
         case "permission.asked":
         case "question.asked":
@@ -242,7 +274,7 @@ export function createGuard(options = {}) {
           s.runUsedTool = true
           // The whole input when the event has it (a read's lines, an edit's text), else the summary.
           const key = `${data.tool}\u0000${data.key ?? data.summary ?? ""}`
-          s.calls.set(data.call, data.tool)
+          s.calls.set(data.call, key)
           s.callRun = s.lastCall === key ? s.callRun + 1 : 1
           s.lastCall = key
           if (s.finishing && ++s.finishing.calls > s.finishing.most) {
@@ -257,6 +289,11 @@ export function createGuard(options = {}) {
         case "tool.finished": {
           if (s.parent && !s.finishing) {
             const how = nothingIn(data)
+            const key = s.calls.get(data.call) ?? data.call
+            if (!how && !NOTES.has(data.tool) && !s.seen.has(key)) {
+              s.seen.add(key)
+              got(s, Date.parse(event.at), (done) => (done.results += 1))
+            }
             s.results = !how && NOTES.has(data.tool) ? [] : [...s.results, { how, at: event.at ?? null }].slice(-settings.calls)
             found(overtime(s, data.tool, Date.parse(event.at)) ?? noResult(s, data.tool))
           }
@@ -273,6 +310,7 @@ export function createGuard(options = {}) {
         }
         case "diff.changed":
           s.lastEdit = event.seq
+          got(s, Date.parse(event.at), (done) => (data.files ?? []).forEach((file) => done.files.add(file?.path ?? file)))
           s.idleRuns = 0
           s.results = []
           break
@@ -280,7 +318,8 @@ export function createGuard(options = {}) {
           s.checks.set(data.kind, { seq: event.seq, ok: Boolean(data.ok), command: data.command ?? null, exit_code: data.exit_code ?? null, at: event.at ?? null })
           break
         case "run.ended":
-          Object.assign(s, { results: [], noResults: 0, finishing: null, limit: null })
+          found(took(s, Date.parse(event.at), data.outcome))
+          Object.assign(s, { results: [], noResults: 0, finishing: null, limit: null, ordered: false })
           if (data.outcome !== "succeeded") break
           s.idleRuns = s.runUsedTool || s.runByPerson ? 0 : s.idleRuns + 1
           s.runByPerson = false
@@ -310,6 +349,12 @@ export function createGuard(options = {}) {
   }
 }
 
+// What a helper has done so far, for whoever sent it: "2 tasks closed, 1 file changed, 14 new results".
+export function doneSoFar({ tasks, files, results }) {
+  const some = (count, one, more) => (count ? [`${count} ${count === 1 ? one : more}`] : [])
+  return [...some(tasks, "task closed", "tasks closed"), ...some(files, "file changed", "files changed"), ...some(results, "new result", "new results")].join(", ")
+}
+
 // What ghost tells the model, in plain words. `step` is "redirect" for loops.
 export function guardMessage(action) {
   if (action.type === "claim") {
@@ -319,7 +364,7 @@ export function guardMessage(action) {
     }
     return `ghost: you said ${action.claim}, but the last run failed (\`${action.evidence.command}\`, exit ${action.evidence.exit_code ?? "unknown"}). Fix it, or say plainly that it still fails.`
   }
-  if (action.kind === "overtime") return `ghost: the time your brief gave you (${action.count} min) is over. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
+  if (action.kind === "overtime") return `ghost: ${action.on ? `you have worked on this for ${action.count} min, the most such a job gets` : `the time your brief gave you (${action.count} min) is over, and your last calls brought nothing new`}. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
   if (action.kind === "no_result") {
     const what = `${action.count} of your last ${action.of} calls came back with nothing, most of them the same way: ${action.how}`
     if (action.action === "tell") return `ghost: ${what}. Small changes to the call will not get past that. Write down what you know so far, then take a different way to it. If there is none, end now: answer with what you have, what you could not get and the exact error, so whoever sent you can choose another way.`

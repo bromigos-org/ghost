@@ -11,6 +11,7 @@ import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
+import { createUsual } from "./usual.js"
 import { rankOf } from "./asked.js"
 import { createNames } from "./names.js"
 import { createRelay } from "./relay.js"
@@ -23,7 +24,7 @@ import { createTalkTool } from "./talk.js"
 import { waitsInRun } from "./runwait.js"
 import { createLabTurn } from "./labturn.js"
 import { permissionRules } from "./permissions.js"
-import { fromAgentId, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
+import { fromAgentId, isLab, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
@@ -128,6 +129,8 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.names = createNames({ eventsOf: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
+  // How long jobs take here (lib/usual.js); the guard below times them.
+  hub.usual = createUsual({ file: options.events ? path.join(path.dirname(options.events), "usual.json") : null, own: (model) => isLab(model, options.models ?? {}) })
   // Delegated jobs running at once per caller, at most delegation.maxChildren on one model (lib/children.js), and whose
   // ask a new one is (lib/asked.js).
   hub.rank = (session) => rankOf(options.events ? readEvents(options.events, session, { limit: Infinity }).events : [])
@@ -263,6 +266,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
           engines: () => new Set(options.engines ?? []),
           models: options.models ?? {},
           options: typeof options.guard === "object" ? options.guard : {},
+          usual: hub.usual,
         })
   const types = [...new Set([...SUBSCRIBED, ...(hub.fallover ? FALLOVER_EVENTS : [])])]
 

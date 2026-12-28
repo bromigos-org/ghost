@@ -36,14 +36,15 @@ export const EVENT_TYPES = [
   "session.started", // { job, lane, name?, topic?, agent, model, parent, folder, title, mode, engine: { name, version, pid, socket } }
   "run.started", // {}
   "run.ended", // { outcome: succeeded | failed | interrupted, error?, reason? }; reason "cut_off": the ghost that ran it ended
-  "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, worktree?, branch? }
+  "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, minutes?, most?, worktree?, branch? }; minutes: the time its brief comes to, most: how long it may take while it gets on
+  "job.continued", // { child, job, name, text }: more words to a job that was handed out before
   "job.queued", // { job, lane, model, place, running, max }: past the cap for its model, it starts when a job on that model ends
   "job.returned", // { child, outcome, worktree, branch }: a job in its own worktree ended; its answer went to the caller
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }
   "model.switched", // { job, lane, from, to, reason: plan_limit | plan_reset | server_down | server_up | stuck | next_account, plan, provider, status, resets_at, skipped, account? }
   //   next_account: the same CC: rung on your next Claude sign-in; account: { from, to, number, of }
-  "run.guarded", // { kind: repeat_call | repeat_failure | no_progress | no_result | overtime, tool, count, action: redirect | escalate | stop | tell | finish, to }
-  //   no_result (a helper whose calls keep coming back with nothing) also has of, how and since; overtime's count is the brief's minutes
+  "run.guarded", // { kind: repeat_call | repeat_failure | no_progress | no_result | overtime, tool, count, action: redirect | escalate | stop | tell | go_on | finish, to }
+  //   no_result (a helper whose calls keep coming back with nothing) also has of, how and since; overtime's count is the minutes it had
   "review.sized", // { depth: light | heavy, why, lines, files, risky, findings: [{ kind, path, line, why, rule }], verdict: rejected | to_review, branch }
   "claim.checked", // { claim, verdict: confirmed | unproven | contradicted, evidence: { command, exit_code, at } | null }
   "steer.received", // { steer }
