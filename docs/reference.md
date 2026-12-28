@@ -183,6 +183,9 @@ session that sent it is told why, so the Lead takes another way or another model
 several tools counts by what came back from them, not by its own good end. This holds in every mode but
 `off`; the plugin's `guard` option has the counts (`calls`, `empty`, `after`).
 
+A helper that a loop rule stops is ended, not paused for you: nobody has to send it on. The session that sent it is
+told what it kept doing, with the error if there was one.
+
 A helper is also held to the time in its brief. When the brief's stop-when names one ("after one pass or
 10 minutes") and it is over, the helper is asked for its answer the same way, with ten more tool calls to
 save its work, and the Lead is told. The time it waited for your yes or your answer doesn't count, and what

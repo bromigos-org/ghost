@@ -214,3 +214,37 @@ test("a helper past its brief's time is asked for its answer, and the Lead hears
   assert.deepEqual(calls.map(([to]) => to), ["s1", "lead"])
   assert.equal(calls[1][1], "ghost: Researcher (session s1) was ended because the time its brief gave it (8 min) was over. Its answer says what it had. If that is not enough, send the rest as a smaller brief, or with more time.")
 })
+
+test("a helper in a loop is ended, not paused, and the Lead hears what it kept doing", async () => {
+  const r = rig()
+  await r.emit("session.started", { job: "scout", model: "local", parent: "lead" })
+  await r.loop()
+  assert.deepEqual(r.calls, [["interrupt"]], "the Lead hears it when it has ended, not before")
+  await r.emit("run.ended", { outcome: "interrupted" })
+  await r.runner.idle()
+  assert.deepEqual(r.calls.slice(1), [["prompt", "ghost: Scout (session s1) was ended because it kept making the same shell call (3 times in a row). It did not finish an answer. Its last words: I still look for the runs. The same brief may well end the same way: change it, take another job or another model, or tell the person what stands in the way.", "lead"]])
+  assert.deepEqual(r.events("state.changed"), [], "nobody has to send it on")
+  assert.deepEqual(r.events("note").map((e) => e.data.text), ["Scout was ended: it kept making the same shell call (3 times in a row)."])
+  // Its next run is a new one: nothing is said twice.
+  await r.emit("run.ended", { outcome: "succeeded" })
+  await r.runner.idle()
+  assert.equal(r.calls.length, 2)
+})
+
+test("a helper that keeps failing the same way, or stops working, is ended with that reason too", async () => {
+  const failing = rig()
+  await failing.emit("session.started", { job: "scout", model: "local", parent: "lead" })
+  for (let i = 0; i < 3; i++) {
+    await failing.emit("tool.started", { call: `c${i}`, tool: "read", summary: `a${i}` }, "agent")
+    await failing.emit("tool.finished", { call: `c${i}`, tool: "read", ok: false, error: "No such file: notes\nat line 1" })
+  }
+  await failing.emit("run.ended", { outcome: "interrupted" })
+  await failing.runner.idle()
+  assert.match(failing.calls.at(-1)[1], /was ended because it kept hitting the same read failure \(3 times in a row: No such file: notes\)\. /)
+
+  const idle = rig({ mode: "redirect", redirects: 0, escalate: false })
+  await idle.emit("session.started", { job: "scout", model: "local", parent: "lead" })
+  for (let i = 0; i < 5; i++) await idle.emit("run.ended", { outcome: "succeeded" })
+  await idle.runner.idle()
+  assert.match(idle.calls.at(-1)[1], /was ended because it stopped making progress\. Its answer says what it had\. /)
+})
