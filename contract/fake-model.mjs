@@ -10,6 +10,7 @@
 //   Scout:  answers "SCOUT-ANSWER: ...".
 //   Scout, "MCP-PROBE": calls `proj_wipe` (an MCP tool not listed read-only), then `probe_search` (listed),
 //           then answers "MCP-DONE tools=<the MCP tools it was offered>".
+//   Scout, "SEARCH-PROBE": runs SEARCH_PROBE's shell commands one after another, then answers "SEARCH-DONE".
 //   Builder: writes built.txt (with `write`, or `patch` where OpenCode gives the model that), then answers
 //           "BUILDER-DONE".
 //   Builder, "CONTROL-PROBE" (a session started over the control socket, in ASK mode):
@@ -20,6 +21,8 @@
 //   Builder, "CLAIM-PROBE": writes claim.txt and says the tests pass without running them; told to run
 //           them, runs `npm test`, then "CLAIM-DONE: all tests pass."
 //   Builder, "HARD-PROBE": runs `git push origin HEAD` (a hard deny), then answers "HARD-DONE".
+//   Builder, "WAIT-PROBE": writes one pending todo, starts a monitor and waits; when that has said RUN-FINISHED it stops
+//           with the todo open, and closes it when reminded: "WAIT-DONE".
 //   Lead:   "FALLOVER-PROBE" -> "FALLOVER-DONE" (on whichever model it reaches; see `limit` below).
 //   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
 //           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
@@ -45,6 +48,17 @@ const FANOUT = [
   { job: "scout", answer: "FANOUT-SCOUT", says: "total() is in cart.py, line 1.", goal: "Find where the cart total is computed." },
   { job: "researcher", answer: "FANOUT-RESEARCHER", says: "Python projects round money with decimal.Decimal and ROUND_HALF_UP.", goal: "Find how Python projects round money." },
   { job: "builder", lane: "quick", answer: "FANOUT-BUILDER", says: "test_cart.py written and committed on my branch.", goal: "Write a test for total()." },
+]
+// What the Scout's shell is asked for "SEARCH-PROBE": plain searches, and commands that would write probe-*.txt or start
+// something (`says`: what the refusal says).
+export const SEARCH_PROBE = [
+  { command: "rg fixture . 2>/dev/null | head -2" },
+  { command: "cat fixture.txt > probe-redirect.txt", says: /writes a file, and the Scout's shell only searches/ },
+  { command: "find . -name fixture.txt -fprint probe-find.txt", says: /find -fprint` writes a file/ },
+  { command: "find . -name fixture.txt -exec cp {} probe-exec.txt \\;", says: /find -exec` runs a command/ },
+  { command: "export GIT_PAGER=cat; ls", says: /export` sets a variable/ },
+  { command: "rg --pre cat fixture .", says: /rg --pre` starts a program/ },
+  { command: "find . -maxdepth 1 -name 'fixture*'" },
 ]
 const fanoutBrief = ({ job, lane, goal }) => ({
   job,
@@ -154,6 +168,11 @@ export function script(body) {
     return { text: `MCP-DONE tools=${toolNames.filter((name) => /^(probe|proj)_/.test(name)).sort().join(",")}` }
   }
 
+  if (system.includes("You are the Scout") && all.includes("SEARCH-PROBE")) {
+    const command = SEARCH_PROBE[convo.filter((m) => m.role === "tool").length]?.command
+    return command ? { tool: { name: "shell", args: { command } } } : { text: "SEARCH-DONE" }
+  }
+
   if (system.includes("You are the Scout")) return { text: "SCOUT-ANSWER: fixture.txt" }
 
   if (system.includes("You are the Builder") && all.includes("CONTROL-PROBE")) {
@@ -189,6 +208,15 @@ export function script(body) {
       return { tool: { name: "patch", args: { patchText: "*** Begin Patch\n*** Add File: claim.txt\n+claimed\n*** End Patch" } } }
     }
     return { text: "Done. All tests pass." }
+  }
+
+  if (system.includes("You are the Builder") && all.includes("WAIT-PROBE")) {
+    const list = (status) => ({ tool: { name: "todowrite", args: { todos: [{ content: "look at the finished run", status }] } } })
+    const done = convo.filter((m) => m.role === "tool").length
+    if (done === 0) return list("pending")
+    if (done === 1) return { tool: { name: "monitor", args: { action: "start", command: "sleep 6; echo RUN-FINISHED", description: "the run" } } }
+    if (/still open/i.test(all)) return done === 2 ? list("completed") : { text: "WAIT-DONE" }
+    return { text: all.includes("RUN-FINISHED") ? "I saw it finish." : "I am waiting for the run." }
   }
 
   if (system.includes("You are the Builder")) {

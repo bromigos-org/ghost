@@ -1,7 +1,7 @@
 // The delegate rules, host-neutral: a brief has a goal, a deliverable, a scope, an exact check and a
 // stop-when; one goal per child; children cannot delegate again (depth 1).
 
-import { getJob, POLICIES } from "../../jobs/src/index.js"
+import { getJob, JOBS, POLICIES } from "../../jobs/src/index.js"
 
 export const BRIEF_FIELDS = ["goal", "deliverable", "scope", "check", "stopWhen"]
 export const MAX_DEPTH = 1
@@ -10,12 +10,19 @@ export const REVIEW_JOBS = ["reviewer", "risk-reviewer"]
 
 const LABELS = { goal: "Goal", deliverable: "Deliverable", scope: "Scope", check: "Check", stopWhen: "Stop when" }
 
+// The jobs work can go to, with what each is for: a host shows its model only the tools, so this list is all the Lead
+// knows of its crew.
+const CREW = JOBS.filter((entry) => !entry.primary)
+
 // JSON Schema for the tool's input, shared by every adapter.
 export const DELEGATE_INPUT = {
   type: "object",
   properties: {
-    job: { type: "string", description: "The job to hand the work to, e.g. scout, builder, tester." },
+    job: { type: "string", enum: CREW.map((entry) => entry.id), description: `The job to hand the work to:\n${CREW.map((entry) => `- ${entry.id}: ${entry.purpose}`).join("\n")}` },
     lane: { type: "string", enum: ["quick", "standard", "deep"], description: "Builder only: the lane. Default standard." },
+    topic: { type: "string", description: "What it is on, in two or three words, such as `review logs`: shown beside the job's name on the person's screen." },
+    model: { type: "string", description: "Only when the person named the model for this job, such as `Astra`: the job then runs on that one, if its job can." },
+    asked: { type: "boolean", description: "True when the person asked for this themselves but the message came through a program. Jobs from their own message go first in line anyway." },
     goal: { type: "string", description: "One goal, in one sentence: what must be true when the job is done." },
     deliverable: { type: "string", description: "What the job hands back: a list of paths, a diff in its worktree, a verdict, a report." },
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
@@ -26,6 +33,22 @@ export const DELEGATE_INPUT = {
   },
   required: ["job", "goal", "deliverable", "scope", "check", "stopWhen"],
   additionalProperties: false,
+}
+
+// The time limit a brief's stop-when names, in minutes ("After review or 3 minutes", "max 2 hours"): the longest when it
+// names several, null when it names none. A time that is about something else ("no reply within 2 minutes") is no limit.
+const WORDS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, sixty: 60, ninety: 90, "half an": 0.5 }
+const TIME = new RegExp(`(?:^|\\b(?:or|after|within|under|up to|at most|(?:no|not) more than|max(?:imum)?(?: of)?|limit(?: of)?:?))\\s*(?:about |~ ?)?(\\d+(?:\\.\\d+)?|${Object.keys(WORDS).join("|")})[ -]?(m|mins?|minutes?|h|hours?|hrs?)\\b(?: (?:have )?(?:passed|pass|of work|in total|total|at most|max(?:imum)?|limit))?\\s*$`, "i")
+const OTHER_TIME = /\b(hangs?|hung|no (output|reply|answer|response|progress)|silent|idle|quiet|each|every|per)\b/i
+export function minutesOf(stopWhen) {
+  const found = String(stopWhen ?? "")
+    .split(/[;,()\n]|\.(?!\d)|(?= or )/i)
+    .filter((part) => !OTHER_TIME.test(part))
+    .map((part) => part.trim().match(TIME))
+    .filter(Boolean)
+    .map(([, amount, unit]) => (WORDS[amount.toLowerCase()] ?? Number(amount)) * (/^h/i.test(unit) ? 60 : 1))
+    .filter((minutes) => minutes > 0)
+  return found.length ? Math.max(...found) : null
 }
 
 // Signs that a "goal" is really several: a numbered or bulleted list, or several sentences joined by "and then".
@@ -48,13 +71,30 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
     problems.push("`branch` is for a review only: a branch name such as ghost/builder-1a2b3c")
   if (brief.repo !== undefined && (typeof brief.repo !== "string" || !brief.repo.trim() || brief.repo.startsWith("/") || brief.repo.split(/[\\/]/).includes("..")))
     problems.push("`repo` is a path under this folder, such as ghost or apps/web")
+  if (brief.topic !== undefined && typeof brief.topic !== "string") problems.push("`topic` is two or three words, such as `review logs`")
+  if (brief.model !== undefined && (typeof brief.model !== "string" || !brief.model.trim())) problems.push("`model` is the model the person named, such as `Astra`; leave it out when they named none")
+  if (brief.asked !== undefined && typeof brief.asked !== "boolean") problems.push("`asked` is true or false")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
     problems.push("one goal per delegate call: split this into separate calls")
   return problems
 }
 
-export function renderBrief(brief) {
+// What a helper is on, for the screen: the brief's topic, else its goal's first words. Whole words, at most
+// 24 characters, without ":" and "·": in a title a ":" ends it, and "·" sets it apart from the name.
+const TOPIC = 24
+export function topicOf({ topic, goal } = {}) {
+  const words = String(topic?.trim() || goal || "").replace(/[:·\p{C}\s]+/gu, " ").trim().split(" ")
+  let text = ""
+  for (const word of words) {
+    if (text && text.length + word.length + 1 > TOPIC) break
+    text += (text && " ") + word.slice(0, TOPIC)
+  }
+  return text.replace(/[\s.,;!?-]+$/, "")
+}
+
+// `name`: the helper's own name in this session, when it isn't the one its job is known by.
+export function renderBrief(brief, { name = null } = {}) {
   const entry = getJob(brief.job)
-  const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}`
+  const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}${name && name !== entry.character ? `. You are called ${name} in this session` : ""}`
   return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why."].join("\n")
 }

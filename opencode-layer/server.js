@@ -19,6 +19,7 @@
 
 import { createLayer } from "./lib/layer.js"
 import { createIdleWatch, runIdleWatch } from "./lib/idle-watch.js"
+import { somethingWakes } from "../packages/session/src/wakes.js"
 
 export const id = "bromigos.opencode-layer"
 
@@ -36,12 +37,14 @@ export default {
     if (layer.hooks.toolAfter) registrations.push(await ctx.tool.hook("execute.after", (event) => layer.toolAfter(event)))
     if (layer.hooks.context) registrations.push(await ctx.session.hook("context", (event) => layer.context(event)))
     const controller = new AbortController()
+    let watch = null
     if (layer.hooks.idle) {
-      const watch = createIdleWatch({ onIdle: (event) => layer.idle(event) })
+      watch = createIdleWatch({ onIdle: (event) => layer.idle(event), onMessage: (event) => layer.message(event), wakes: somethingWakes, againMs: layer.options.againMs })
       runIdleWatch((input) => ctx.event.subscribe(input), watch, { signal: controller.signal })
     }
     return async () => {
       controller.abort()
+      watch?.close()
       for (const registration of registrations.splice(0)) await registration.dispose()
     }
   },

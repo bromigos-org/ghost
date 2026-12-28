@@ -10,6 +10,8 @@
 //                            questions, checks, state changes, handoffs, steers)
 // Thinking is never in the stream, so it is never in the export.
 
+import { attributed } from "./sender.js"
+
 export const ATIF_SCHEMA = "ATIF-v1.8"
 
 const QUIET = new Set(["run.started", "model.picked"])
@@ -29,7 +31,7 @@ export function toAtif(events, { agent = { name: "ghost", version: "0" } } = {})
   for (const event of sorted) {
     const base = { timestamp: event.at, extra: { events: [event.id], actor: event.actor ?? null } }
     if (event.type === "message.user") {
-      push({ ...base, source: "user", message: event.data.text ?? "" })
+      push({ ...base, source: "user", message: attributed(event.data) })
       lastAgent = null
     } else if (event.type === "message.assistant") {
       lastAgent = push({ ...base, source: "agent", message: event.data.text ?? "", ...(started?.data?.model ? { model_name: started.data.model } : {}) })
@@ -47,7 +49,7 @@ export function toAtif(events, { agent = { name: "ghost", version: "0" } } = {})
     } else if (event.type === "job.delegated" && lastAgent) {
       lastAgent.extra.events.push(event.id)
       lastAgent.extra.delegated ??= []
-      lastAgent.extra.delegated.push({ child: event.data.child, job: event.data.job, model: event.data.model, subagent_trajectory_ref: event.data.child })
+      lastAgent.extra.delegated.push({ child: event.data.child, job: event.data.job, ...(event.data.name ? { name: event.data.name } : {}), model: event.data.model, subagent_trajectory_ref: event.data.child })
     } else if (!QUIET.has(event.type)) {
       push({ ...base, source: "system", message: event.type, extra: { ...base.extra, type: event.type, data: event.data } })
     }

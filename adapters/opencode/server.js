@@ -25,27 +25,32 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   agentId,
+  chainOf,
   displayName,
   fromAgentId,
   getJob,
+  meant,
   parseMentions,
   pickId,
   policyOf,
   qualify,
+  resolve,
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
-import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
-import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
+import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, topicOf, validateBrief } from "../../packages/delegate/src/index.js"
+import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
+import { ownWords, sendersMessage } from "./lib/senders.js"
 import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
 import { createRunWait, waitsInRun } from "./lib/runwait.js"
 import { serverMap } from "./lib/servers.js"
-import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
+import { denyGuard, permissionRules, readOnlyGuard, searchGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
+import { TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { leaveOut, needsYes } from "./lib/yes.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
@@ -83,8 +88,8 @@ export const TOOL = "delegate"
 //              (`ghost login` makes and registers it), ghost.json (beside it, the sign-in that must still be the key's
 //              account), which MCP server is your companies' tools (default "bromigos"), and the names of all your MCP
 //              servers (to tell a tool's server apart); lib/ownerproof.js
-//   delegation: { maxChildren, worktrees }: how many delegated jobs run at once for one caller (default 3;
-//              more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
+//   delegation: { maxChildren, worktrees }: how many delegated jobs run at once on one model for one caller
+//              (default 3; more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
 //   tasks:     { claimMs }: how long a job's claim on a shared task lasts after its last activity (default
 //              10 minutes; lib/tasks.js)
@@ -106,6 +111,22 @@ export function liveRows(available, options = {}, down = null, spent = null) {
   const names = serverMap(options).names
   const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}), ...(spent ? { spent } : {}) })
   return new Map(rows.filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
+}
+
+// The rung of a job's chain that is the model a person named: { row: it, resolved, or null; runs: the names of those the
+// job can run on now }. A model has the name OpenCode shows for it ("GPT-6.3 Astra") beside its id and its role.
+export async function namedRow(ctx, { available, options = {}, servers }, job, lane, name) {
+  const listed = await Promise.resolve(ctx.model?.list?.()).catch(() => null)
+  const shown = new Map((listed?.data ?? listed ?? []).map((model) => [`${model.providerID}/${model.id}`, model.name]))
+  const chains = (typeof options.fallover === "object" && options.fallover?.chains) || {}
+  const rungs = chainOf(job, { lane, chains }).flatMap((rung) => {
+    const row = resolve(job, { lane, available, engines: new Set(options.engines ?? []), chains: { [lane ? `${job}:${lane}` : job]: [rung] }, models: options.models ?? {}, servers: servers.names })
+    if (row.unavailable) return []
+    const { providerID, id } = servers.ref(row)
+    const label = shown.get(`${providerID}/${id}`) ?? pickId(row)
+    return [{ row, label, names: [label, pickId(row), rung] }]
+  })
+  return { row: meant(name, rungs)?.row ?? null, runs: rungs.map(({ label }) => label) }
 }
 
 // The models one OpenCode provider is configured with. Read after setup: OpenCode is still loading plugins
@@ -214,6 +235,7 @@ export async function setup(ctx) {
   const spent = () => hub.fallover?.spent() ?? null
   let live = liveRows(routes, options, down(), spent())
   const log = hub.log
+  const named = (job, lane, name) => namedRow(ctx, { available: routes, options, servers }, job, lane, name)
   const detach = await hub.attach({ ctx, live: () => live, routes: () => routes })
   // A server went down or answers again, or a remembered plan is no longer held: re-pick each agent's model, then
   // reload the agent list.
@@ -255,10 +277,10 @@ export async function setup(ctx) {
       editor.add({
         name: TOOL,
         description:
-          "Hand one goal to one ghost job (scout, researcher, planner, builder, tester, reviewer, ...). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once; the rest wait in line), and a job that writes code works in a git worktree of its own.",
+          "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
         input: DELEGATE_INPUT,
         options: { codemode: false },
-        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person }),
       })
       // The goal's shared task list: jobs claim a task before they work on it (lib/tasks.js).
       editor.add({
@@ -281,6 +303,8 @@ export async function setup(ctx) {
           return { content: await hub.monitors.execute(input, { sessionID: context.sessionID, agent: context.agent, folder }) }
         },
       })
+      // Messages to the other sessions on this computer (lib/talk.js).
+      if (hub.talk) editor.add({ name: TALK_TOOL, description: hub.talk.description, input: TALK_INPUT, options: { codemode: false }, execute: async (input, context) => ({ content: await hub.talk.execute(input, context) }) })
       // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
       if (options.tickets)
         editor.add({
@@ -301,8 +325,19 @@ export async function setup(ctx) {
       return (info?.data ?? info)?.metadata?.ghostShift?.hardDenies === "ask"
     }
     const rulesOf = (job) => permissionRules(policyOf(job, options.jobs ?? {}), { delegateTool: TOOL, mcp: options.mcpReadOnly ?? {} })
-    registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies })))
+    registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies, jobs: options.jobs ?? {} })))
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
+    // After the denies: in a turn the company's lab began, all but reading asks (lib/labturn.js).
+    registrations.push(await ctx.permission.hook("evaluate", hub.labTurn.guard))
+  }
+
+  // A job whose shell only searches: a command that writes or starts something all the same is refused before it runs.
+  if (typeof ctx.tool?.hook === "function") {
+    const agentOf = async (sessionID) => {
+      const info = await ctx.session.get({ sessionID })
+      return (info?.data ?? info)?.agent ?? null
+    }
+    registrations.push(await ctx.tool.hook("execute.before", searchGuard({ agentOf, jobs: options.jobs ?? {} })))
   }
 
   // Your Lead's builder calls, signed by ghost with this computer's key; a signature the model wrote is dropped from
@@ -330,9 +365,13 @@ export async function setup(ctx) {
             const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
             return folder && own !== PERSONAL ? own : null
           },
+          // A start signed as the Lead's own act asks nobody (lib/labturn.js).
+          onSigned: ({ on, session, call }) => on && hub.labTurn.signed(session, call),
         }),
       ),
     )
+    // Last, on the call as it will run: a plugin's tool asks nobody by itself (lib/labturn.js).
+    registrations.push(await ctx.tool.hook("execute.before", hub.labTurn.before(ctx.permission?.assert)))
   }
 
   // What a tool gives back carries no key ghost holds, to the model or into the session's history.
@@ -416,10 +455,12 @@ export async function setup(ctx) {
 
 // An inbound steer (core/session's message) applied to a live session. The control socket's `steer`
 // method calls this; a later account sync will too.
-export async function applySteer(ctx, steer, { provider = "lab", log, servers = null } = {}) {
+export async function applySteer(ctx, steer, { provider = "lab", log, servers = null, pending = null } = {}) {
   const problems = validateSteer(steer)
   if (problems.length) throw new Error(`bad steer: ${problems.join("; ")}`)
   await log?.emit(steer.session, "steer.received", { steer }, { actor: steer.from === "remote" ? "remote" : "person" })
+  // What a mirrored session's own tool added since comes first, as before the person's message (the prompt hook, which these don't pass).
+  if (steer.kind === "message" && steer.by) return ctx.session.synthetic(sendersMessage(steer.session, steer.text, senderOf(steer), { before: (await pending?.(steer.session)) ?? "" }))
   if (steer.kind === "message") return ctx.session.prompt({ sessionID: steer.session, text: steer.text, delivery: "steer" })
   if (steer.kind === "stop") return ctx.session.interrupt({ sessionID: steer.session })
   // With named servers, "desk/qwen3:8b" is that server's model.
@@ -445,9 +486,10 @@ export async function moveSession(ctx, sessionID, directory) {
   return false
 }
 
+const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -455,10 +497,10 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, worktrees, relay, servers, person, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
-    const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer" }, context, log, translator, fallover, more)
+    const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer", model: undefined }, context, log, translator, fallover, more)
     return { content: `A heavy review (${plan.sized.why.join("; ")}): the Reviewer runs the checks, and the Risk Reviewer reviews it too; both must approve.\n${first.content}\n${second.content}` }
   }
   // A job is OpenCode's child, and also says its depth in its metadata (a job of an older ghost, or one in a
@@ -470,13 +512,23 @@ export async function delegate(ctx, live, provider, input, context, log, transla
 
   const key = agentId(input.job, input.lane)
   // A plan that ran out is skipped for new work too, until it resets.
-  const row = fallover ? fallover.current(input.job, input.lane, live.get(key)) : live.get(key)
+  let row = fallover ? fallover.current(input.job, input.lane, live.get(key)) : live.get(key)
   const entry = getJob(input.job)
+  // The model the person named, never another in its place: when the job can't run on it, the Lead is told.
+  if (input.model && named) {
+    const { row: own, runs } = await named(input.job, input.lane, input.model)
+    const why = !own ? `does not run on ${input.model.trim()}; it can run on ${runs.join(", ") || "no model now"}` : fallover && fallover.current(input.job, input.lane, own) !== own ? `can't run on ${runsOn(own)} now: its plan ran out or its server is down` : null
+    if (why) return { content: `Not delegated: the ${entry.name} ${why}. Say so to the person, or leave \`model\` out for the job's own choice.` }
+    row = own
+  }
   if (!row) {
     const all = resolveAll({}).find((r) => agentId(r.job, r.lane) === key)
     return { content: `Not delegated: the ${entry.name} is unavailable on this host (chain: ${all?.chain.join(" > ")}).${entry.strict ? " It is strict, so it does not fall back to a weaker model." : ""}` }
   }
-  const name = `the ${entry.name}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
+  const topic = topicOf(input)
+  // Its own name in this session, once it starts (lib/names.js).
+  let called = null
+  const name = () => `the ${entry.name}${called ? ` ${called}` : ""}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
   const callerFolder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
   // A folder that holds several repositories (a coordinator's): the brief's `repo` says which one.
   const folder = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
@@ -507,11 +559,12 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         throw new NotDelegated(`${left.why}. They can't be left out for one job there: ${error.message}`)
       })
     const place = tree?.directory ? path.join(tree.directory, below) : folder
+    called = names?.next(context.sessionID, input.job) ?? entry.character
     const spec = {
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
-      title: `${displayName(input.job, input.lane)}: ${input.goal}`.slice(0, 80),
-      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, depth: 1, caller: context.sessionID, model: pickId(row), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+      title: `${displayName(input.job, input.lane, { name: called, topic })}: ${input.goal}`.slice(0, 80),
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode
@@ -526,22 +579,24 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       await ctx.session.remove?.({ sessionID: childID }).catch(() => {})
       const alone = await ctx.session.create({ ...spec, location: { directory: place } })
       childID = alone?.id ?? alone?.data?.id
-      relay?.watch(childID, { caller: context.sessionID, name, tree })
+      relay?.watch(childID, { caller: context.sessionID, name: name(), from: displayName(input.job, null, { name: called }), tree })
     } else if (tree?.directory && writes) relay?.note(childID, { caller: context.sessionID, tree })
     await log
       ?.emit(context.sessionID, "job.delegated", {
         child: childID,
         job: input.job,
         lane: input.lane ?? null,
+        name: called,
+        topic,
         model: pickId(row),
         skipped: row.skipped,
         brief: input,
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})
-    const text = renderBrief(input) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
+    const text = renderBrief(input, { name: called }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
-    await ctx.session.prompt({ sessionID: childID, text })
+    await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID
   }
 
@@ -552,7 +607,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   // To the Lead after its call has ended: why a job that waited did not start.
   const tell = async (said) => {
     translator?.expectMessage(context.sessionID, said, "ghost")
-    await ctx.session.prompt({ sessionID: context.sessionID, text: said })
+    await ctx.session.prompt({ sessionID: context.sessionID, text: said, metadata: ownWords() })
   }
   const go = async () => {
     let queued = false
@@ -560,15 +615,15 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       if (queued && error instanceof NotDelegated) await tell(failed(error))
       throw error
     })
-    const admitted = children ? children.admit(context.sessionID, starting) : { started: start() }
+    const admitted = children ? children.admit(context.sessionID, starting, { model: pickId(row), rank: input.asked ? 2 : rank(context.sessionID) }) : { started: start() }
     queued = Boolean(admitted.queued)
     if (admitted.queued) {
-      await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: children.running(context.sessionID), max: children.max }).catch(() => {})
-      return `Queued ${name}: ${children.max} jobs are already running for this session (at most ${children.max} at once; delegation.maxChildren in ghost.json). It starts on ${runsOn(row)} when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`
+      await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: admitted.running, max: children.max }).catch(() => {})
+      return `Queued ${name()}: ${admitted.running} jobs of this session are already running on ${runsOn(row)} (at most ${children.max} at once on one model; delegation.maxChildren in ghost.json). It starts when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`
     }
     const childID = await admitted.started
     const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
-    return `Started ${name} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.${left ? ` ${leftNote(left)}` : ""}`
+    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.${left ? ` ${leftNote(left)}` : ""}`
   }
   // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
   if (need && need.state !== "no" && person?.here(caller?.data ?? caller)) {
@@ -579,9 +634,9 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         return go()
       })
       .catch(failed)
-      .then((said) => (said.startsWith("Not delegated") ? tell(`${name[0].toUpperCase()}${name.slice(1)}: ${said}`) : null))
+      .then((said) => (said.startsWith("Not delegated") ? tell(`${sentence(name())}: ${said}`) : null))
       .catch((error) => console.error(`ghost: a job did not start: ${error.message}`))
-    return { content: `${need.root} has settings of its own (${need.what}), and the person at the screen is being asked now whether they may load. ${name[0].toUpperCase()}${name.slice(1)} starts when they have answered, with them or without, and its answer comes back here like the others; other jobs don't wait for it. Carry on meanwhile or end your turn.` }
+    return { content: `${need.root} has settings of its own (${need.what}), and the person at the screen is being asked now whether they may load. ${sentence(name())} starts when they have answered, with them or without, and its answer comes back here like the others; other jobs don't wait for it. Carry on meanwhile or end your turn.` }
   }
   return { content: await go().catch(failed) }
 }

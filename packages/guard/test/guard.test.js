@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimsIn, createGuard, GUARD_DEFAULTS, guardMessage, guardSettings, runsChecks } from "../src/index.js"
+import { claimsIn, createGuard, GUARD_DEFAULTS, guardMessage, guardSettings, nothingIn, runsChecks } from "../src/index.js"
 
 // A session's events in the v1 shapes, numbered in order.
 function feed(guard, events, session = "s1") {
@@ -117,4 +117,95 @@ test("three reads of different parts of one big file are three calls; three of t
   // An event from before keys (an older log): the summary as before.
   const old = (n) => ["tool.started", { call: `o${n}`, tool: "read", summary: "agents/planner.py" }, "agent"]
   assert.equal(feed(createGuard(), [start, old(1), done(1), old(2), done(2), old(3)]).length, 1)
+})
+
+// A helper that gets nowhere: every call differs, nearly all come back with nothing.
+const helper = ["session.started", { job: "researcher", lane: null, model: "local", parent: "lead" }]
+const ran = (n, summary, tool = "execute") => [
+  ["tool.started", { call: `c${n}`, tool, summary: `{"code":"try ${n}"}` }, "agent"],
+  ["tool.finished", { call: `c${n}`, tool, ok: true, summary }],
+]
+const lost = (n) => ran(n, `Error: Unknown tool 'records.try${n}'. Did you mean tools.records.search?\n    at <program>:1:17`)
+const found = (n) => ran(n, `{"items":[{"ref":"A-${n}","title":"A page that says how the importer reads its files and where it writes them down"}]}`)
+const many = (count, make, from = 0) => Array.from({ length: count }, (_, i) => make(from + i)).flat()
+const said = (out) => out.map((a) => [a.kind, a.action, a.count, a.of, a.how])
+
+test("what came back with nothing: an error, an empty result, a program that only gave back errors it caught", () => {
+  const of = (summary, more = {}) => nothingIn({ tool: "execute", ok: true, summary, ...more })
+  assert.equal(of("Error: Unknown tool 'records.act'. Did you mean tools.records.search?"), "Unknown tool …")
+  assert.equal(of('[{"name":"run","err":"Error: Unknown tool \'records.run\'."},{"name":"act","ok":false,"err":"Error: Unknown tool \'records.act\'."}]'), "Unknown tool …")
+  assert.equal(of("SyntaxError: Unexpected token. Code must be plain JavaScript"), "Unexpected token")
+  for (const empty of ["", "[]", "{}", "null", "undefined", "No files found"]) assert.equal(of(empty), "an empty result", empty)
+  assert.equal(nothingIn({ tool: "read", ok: false, error: "File not found: /a/b.js" }), "File not found: …")
+  assert.equal(of('{"items":[{"ref":"A-1"}]}'), null)
+  const text = "a paragraph a person would read, long enough to be a finding of its own and not only a name or a state, ".repeat(2)
+  assert.equal(of(JSON.stringify({ a: "Error: Unknown tool 'x'.", b: text })), null, "one of two came back with something")
+  assert.equal(nothingIn({ tool: "read", ok: true, summary: "Error: is a word in this file" }), null, "only a program's text is looked at for errors")
+  assert.equal(nothingIn({ tool: "shell", ok: false, error: "Tool execution interrupted" }), null, "a person's own stop")
+})
+
+test("a helper whose calls keep coming back with nothing is told once, then asked to finish, then stopped", () => {
+  const guard = createGuard()
+  assert.deepEqual(said(feed(guard, [helper, ...many(19, lost)])), [], "not before 20 calls")
+  const [told] = feed(guard, lost(19))
+  assert.deepEqual(said([told]), [["no_result", "tell", 20, 20, "Unknown tool …"]])
+  assert.deepEqual([told.parent, told.since], ["lead", "t3"])
+  assert.match(guardMessage(told), /^ghost: 20 of your last 20 calls came back with nothing, most of them the same way: Unknown tool …\./)
+  const [finish] = feed(guard, many(20, lost, 20))
+  assert.equal(finish.action, "finish")
+  assert.match(guardMessage(finish), /Call no more tools\. Answer now with what you have/)
+  assert.deepEqual(feed(guard, many(3, lost, 40)), [], "it may finish what it began")
+  assert.deepEqual(said(feed(guard, lost(43))), [["no_result", "stop", 3, null, null]])
+})
+
+test("12 of 20 is a wall, 11 is work; and most of them must be the same", () => {
+  assert.equal(feed(createGuard(), [helper, ...many(8, found), ...many(12, lost, 8)]).length, 1)
+  assert.equal(feed(createGuard(), [helper, ...many(9, found), ...many(11, lost, 9)]).length, 0)
+  const mixed = (n) => ran(n, `Error: ${["Not signed in", "No such page", "Too long", "Unknown tool", "Bad date"][n % 5]}`)
+  assert.equal(feed(createGuard(), [helper, ...many(40, mixed)]).length, 0)
+})
+
+test("writing something down, or a new turn, starts the count again", () => {
+  const edit = ["diff.changed", { call: "e", files: ["notes.md"] }]
+  const note = ["tool.finished", { call: "n", tool: "tasks", ok: true, summary: "noted" }]
+  for (const between of [edit, note, ["run.ended", { outcome: "succeeded" }]])
+    assert.equal(feed(createGuard(), [helper, ...many(19, lost), between, ...many(19, lost, 20)]).length, 0, between[0])
+})
+
+test("only a helper, and not with the guard off", () => {
+  const lead = ["session.started", { job: "lead", lane: null, model: "local", parent: null }]
+  assert.equal(feed(createGuard(), [lead, ...many(60, lost)]).length, 0)
+  assert.equal(feed(createGuard({ mode: "off" }), [helper, ...many(60, lost)]).length, 0)
+  assert.equal(feed(createGuard({ mode: "redirect" }), [helper, ...many(20, lost)])[0].action, "tell")
+})
+
+// A helper whose brief gives it 8 minutes; `at` in minutes after its run began.
+const timed = (guard, events, session = "s1") => events.flatMap(([at, type, data]) => guard.observe({ session, seq: 1, at: new Date(at * 60_000).toISOString(), type, data }))
+const brief = (stopWhen) => (guard) => guard.observe({ session: "lead", seq: 1, at: new Date(0).toISOString(), type: "job.delegated", data: { child: "s1", brief: { stopWhen } } })
+const begun = [[0, "session.started", { job: "builder", model: "local", parent: "lead" }], [0, "run.started", {}]]
+const works = (at, n = at) => [[at, "tool.started", { call: `c${n}`, tool: "shell", summary: `step ${n}` }], [at, "tool.finished", { call: `c${n}`, tool: "shell", ok: true, summary: "done" }]]
+
+test("a helper past its brief's time is asked for its answer, and stopped when it goes on", () => {
+  const guard = createGuard()
+  brief("When the test passes, or after 8 minutes")(guard)
+  assert.deepEqual(timed(guard, [...begun, ...works(3), ...works(7.9)]), [])
+  const [asked, ...more] = timed(guard, works(8.1))
+  assert.deepEqual([asked.kind, asked.action, asked.count, asked.parent, more.length], ["overtime", "finish", 8, "lead", 0])
+  assert.match(guardMessage(asked), /^ghost: the time your brief gave you \(8 min\) is over\. Start nothing new\. Save what is worth keeping/)
+  assert.deepEqual(timed(guard, Array.from({ length: 10 }, (_, i) => works(9 + i / 10, `s${i}`)).flat()), [], "ten calls to save its work")
+  assert.deepEqual(timed(guard, works(11)).map((a) => [a.kind, a.action]), [["overtime", "stop"]])
+})
+
+test("no time in the brief, a wait for a person, a later turn and the guard off: nobody is asked", () => {
+  const run = (stopWhen, events, options) => {
+    const guard = createGuard(options)
+    brief(stopWhen)(guard)
+    return timed(guard, [...begun, ...events])
+  }
+  assert.equal(run("When the test passes", works(500)).length, 0)
+  assert.equal(run("After 8 minutes", works(500), { mode: "off" }).length, 0)
+  const waited = [[1, "permission.asked", { request_id: "p" }], [31, "permission.answered", { request_id: "p" }]]
+  assert.equal(run("After 8 minutes", [...waited, ...works(37)]).length, 0, "7 of 37 minutes were its own")
+  assert.equal(run("After 8 minutes", [...waited, ...works(39)]).length, 1)
+  assert.equal(run("After 8 minutes", [...works(2), [3, "run.ended", { outcome: "succeeded" }], [60, "run.started", {}], ...works(61)]).length, 0)
 })

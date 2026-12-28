@@ -7,6 +7,7 @@ import { createControl } from "../../../packages/control/src/index.js"
 import { createGuard } from "../../../packages/guard/src/index.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
 import { createOpenCodeEngine } from "../lib/engine.js"
+import { goesThere, openedFor } from "../lib/opened.js"
 import { askRules, hardDenyAskRules, isHardDeny, permissionRules } from "../lib/permissions.js"
 import { checkKind, createTranslator } from "../lib/translate.js"
 
@@ -165,6 +166,33 @@ test("a remotely started session runs the job's agent in ASK mode, and its first
   await translator.handle({ type: "session.inbox.enqueued", data: { sessionID: "ses_new", item: { type: "user", payload: { text: "add a test" } } } })
   assert.equal(memory.events.find((e) => e.type === "message.user").actor, "remote")
   assert.deepEqual((await engine.diff("ses_new")).diff, [{ file: "a.txt", patch: "+a" }])
+})
+
+test("a message can be the first in the session a screen is open for: it is made as the screen makes it, once, and no other is", async () => {
+  const made = []
+  const calls = []
+  const memory = memorySink()
+  const translator = createTranslator({ log: createEventLog({ sinks: [memory] }), sessionInfo: async (id) => made.find((one) => one.id === id) })
+  const session = {
+    get: async ({ sessionID }) => made.find((one) => one.id === sessionID) ?? Promise.reject(new Error("no session")),
+    create: async (input) => (made.push(input), input),
+  }
+  const hub = { translator, provider: "lab", ctx: () => ({ session }), live: () => new Map([["lead", { model: "chatgpt-main" }]]), ownedElsewhere: async () => false, applySteer: async (steer) => void calls.push([steer.session, steer.by, steer.text]) }
+  const engine = createOpenCodeEngine({ hub, opened: openedFor({ GHOST_OPENED: JSON.stringify({ session: "ses_open", folder: "/w" }) }) })
+  assert.deepEqual([await engine.owns("ses_open"), await engine.owns("ses_other")], [true, false])
+  const control = createControl({ engine, eventsDir: "/nowhere" })
+  const say = (session, text) => control.handle({ id: 1, method: "steer", params: { session, kind: "message", by: "night-script", text } })
+  assert.equal((await control.handle({ id: 1, method: "hello" })).result.first, true)
+  assert.equal((await say("ses_other", "x")).error.code, "not_found")
+  assert.equal((await say("ses_open", "Read the handoff\nIt is long")).ok, true)
+  assert.equal((await say("ses_open", "And this")).ok, true)
+  assert.deepEqual(made, [{ id: "ses_open", agent: "lead", model: { providerID: "lab", id: "chatgpt-main" }, title: "Lead: Read the handoff", location: { directory: "/w" } }], "with no rules of its own, and nothing that says it was started from elsewhere")
+  assert.deepEqual(calls, [["ses_open", "night-script", "Read the handoff\nIt is long"], ["ses_open", "night-script", "And this"]])
+  assert.equal(memory.events.find((event) => event.type === "session.started").data.folder, "/w")
+  assert.deepEqual([openedFor({}), openedFor({ GHOST_OPENED: "" })], [null, null])
+  const there = { opened: { session: "ses_open", folder: "/w" }, session: "ses_open", route: { type: "home" }, draft: "" }
+  const moves = (change) => goesThere({ ...there, ...change })
+  assert.deepEqual([moves(), moves({ session: "ses_x" }), moves({ route: { type: "session" } }), moves({ draft: "half ty" }), moves({ opened: null })], [true, false, false, false, false])
 })
 
 test("an MCP server's question reaches the session calling its tool, typed, and is answered at the machine", async () => {

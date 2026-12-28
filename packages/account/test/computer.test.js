@@ -129,8 +129,8 @@ test("a new Mac: one sign-in, the network joined, the models kept, sessions on, 
   ])
   assert.deepEqual(w.saved, [{ url: "https://models.net.example.org/v1", key: SECRET, store: null }])
   const { mcp, ...config } = w.config()
-  assert.deepEqual(config, { account: { store: LAB.store, transcripts: true, history: true }, company: "acme" })
-  assert.deepEqual(mcp.servers, { bromigos: { type: "local", command: [w.program, "serve", "--delegation"], environment: { BROMIGOS_STORE_URL: LAB.store }, readOnlyTools: ["flow", "search"] } })
+  assert.deepEqual(config, { account: { store: LAB.store, transcripts: true, history: true, messages: true }, company: "acme" }, "messagesFromMembers is never switched on")
+  assert.deepEqual(mcp.servers, { bromigos: { type: "local", command: [w.program, "serve", "--delegation"], environment: { BROMIGOS_STORE_URL: LAB.store }, readOnlyTools: ["flow", "read", "search"] } })
   assert.deepEqual([...w.keys.keys()], ["acme", "beta"], "the companies he owns, never one he is only a member of")
   assert.equal(w.keys.get("acme").key, KEY)
   assert.doesNotMatch(w.said(), new RegExp(`${SECRET}|"tok"|\\bref\\b`), "nothing secret is said")
@@ -150,15 +150,24 @@ test("run again it signs in once, changes nothing and asks nothing", async (t) =
 test("what is yours in ghost.json stays: transcripts off, your company, account off", async (t) => {
   const off = world(t, { kept: { company: "beta", account: { store: "https://old.example.org", transcripts: false }, models: { local: "x" } } })
   assert.equal(await off.run(), 0, off.said())
-  assert.deepEqual(off.config(), { company: "beta", account: { store: LAB.store, transcripts: false, history: false }, models: { local: "x" } })
+  assert.deepEqual(off.config(), { company: "beta", account: { store: LAB.store, transcripts: false, history: false, messages: false }, models: { local: "x" } })
   const none = world(t, { kept: { account: false } })
   assert.equal(await none.run(), 0, none.said())
   assert.deepEqual(none.config(), { account: false })
   assert.doesNotMatch(none.said(), /What goes up/)
   const local = world(t, { kept: { account: { history: false } } })
   assert.equal(await local.run(), 0, local.said())
-  assert.deepEqual(local.config().account, { store: LAB.store, transcripts: true, history: false })
+  assert.deepEqual(local.config().account, { store: LAB.store, transcripts: true, history: false, messages: true })
   assert.doesNotMatch(local.said(), /What goes up/)
+})
+
+test("the list of companies' tools an older ghost wrote gets `read` too; one the person changed stays", async (t) => {
+  const of = (readOnlyTools) => ({ mcp: { servers: { bromigos: { type: "local", command: ["mine"], readOnlyTools } } } })
+  for (const [kept, then] of [[["flow", "search"], ["flow", "read", "search"]], [["flow"], ["flow"]], [[], []]]) {
+    const w = world(t, { platform: "darwin", kept: of(kept) })
+    assert.equal(await w.run(), 0, w.said())
+    assert.deepEqual(w.config().mcp.servers.bromigos, { type: "local", command: ["mine"], readOnlyTools: then })
+  }
 })
 
 test("turning history on says what goes up, whose folders, who reads it and how to take it back", async (t) => {

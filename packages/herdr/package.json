@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-herdr",
+  "version": "0.1.0",
+  "description": "ghost in Herdr's list of agents: a session's title and state, reported from the terminal pane it is shown in. Local, over Herdr's own socket.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

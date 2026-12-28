@@ -27,13 +27,25 @@ import path from "node:path"
 import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
 import { startScreen as startLayout } from "../../packages/brand/src/start.js"
 import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
+import { goesThere, openedFor } from "./lib/opened.js"
+import { messageRows } from "./lib/rows.js"
+import { namedIn, OLD_LABEL, sentBy, wroteIt } from "./lib/senders.js"
+import { badgeOf, clock, colourOf } from "../../packages/brand/src/senders.js"
+import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
+import { nothingIn, NOTES, progressOf } from "../../packages/guard/src/index.js"
 
-// Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
+// Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick"). A helper has a name of
+// its own and what it is on, kept with its session (server.js delegate): `short` is it without the topic.
 function whoOf(session) {
   const meta = session?.metadata?.ghostShift
   const found = meta?.job ? { job: meta.job, lane: meta.lane ?? null } : session?.agent ? fromAgentId(session.agent) : null
   const job = found?.job && getJob(found.job) ? found.job : "lead"
-  return { job, lane: found?.lane ?? null, name: displayName(job, found?.lane), mark: markOf(job) }
+  const name = typeof meta?.name === "string" ? meta.name : null
+  const topic = typeof meta?.topic === "string" ? meta.topic : null
+  return {
+    job, lane: found?.lane ?? null, character: name ?? getJob(job).character, topic, mark: markOf(job),
+    short: displayName(job, found?.lane, { name }), name: displayName(job, found?.lane, { name, topic }),
+  }
 }
 
 // A session's model as "<model> · <who pays>", from the catalogue's display name.
@@ -100,7 +112,7 @@ function PromptLine(props) {
     <Show when={dims().width >= 60}>
       <text fg={c().ink3} wrapMode="none">
         <Mark context={props.context} mark={who().mark} />
-        <span style={{ fg: c().ink2 }}>{` ${getJob(who().job)?.character ?? who().name}`}</span>
+        <span style={{ fg: c().ink2 }}>{` ${who().character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
         <Show when={cost()}>{` · ${cost()}`}</Show>
       </text>
@@ -137,6 +149,24 @@ function stepsOf(context, sessionID, limit) {
   return steps.slice(-limit)
 }
 
+// How long a helper has been at it, and how long without getting anywhere (packages/guard progressOf).
+const EDITS = new Set(["edit", "write", "patch"])
+function progressIn(context, session, now) {
+  const calls = []
+  for (const message of context.data.session.message.list(session.id) ?? []) {
+    if (message?.type !== "assistant") continue
+    for (const part of message.content ?? []) {
+      if (part?.type !== "tool") continue
+      const { status, error, content } = part.state ?? {}
+      const ok = status === "completed"
+      const running = !ok && status !== "error"
+      const how = running ? null : nothingIn({ tool: part.name, ok, error: error?.message ?? error, summary: (content ?? []).map((item) => item?.text ?? "").join("\n").slice(0, 1000) })
+      calls.push({ at: part.time?.completed ?? part.time?.created ?? message.time?.created ?? now, how, running, wrote: ok && !how && (EDITS.has(part.name) || NOTES.has(part.name)) })
+    }
+  }
+  return progressOf({ started: session.time?.created, calls, now })
+}
+
 // What a tool call works on, in a few words: its command, file, pattern, address or description.
 function toolTarget(part) {
   const input = part.state?.input
@@ -165,7 +195,7 @@ function Working(props) {
             <box flexDirection="column">
               <text fg={c().ink3} wrapMode="none">
                 <Mark context={props.context} mark={row.who.mark} />
-                <span style={{ fg: c().ink }}>{` ${row.who.name}`}</span>
+                <span style={{ fg: c().ink }}>{` ${goalOf(row).startsWith(row.who.topic) ? row.who.short : row.who.name}`}</span>
                 <span style={{ fg: c().info }}> working</span>
                 {` · ${goalOf(row)}`}
               </text>
@@ -201,6 +231,9 @@ function Crew(props) {
   const rows = createMemo(() => crewOf(props.context, props.sessionID))
   const tone = (row) => ({ working: c().info, failed: c().red, stopped: c().ink3, done: c().done })[stateWords(row)]
   const lead = whoOf(null)
+  const [now, tick] = createSignal(Date.now())
+  const timer = setInterval(() => tick(Date.now()), 30_000)
+  onCleanup(() => clearInterval(timer))
   return (
     <box flexShrink={0}>
       <text fg={c().ink}>
@@ -212,13 +245,23 @@ function Crew(props) {
         <span style={{ fg: c().ink }}>{` ${lead.name}`}</span>
       </text>
       <For each={rows()}>
-        {(row) => (
-          <text fg={c().ink3} wrapMode="none">
-            <Mark context={props.context} mark={row.who.mark} />
-            <span style={{ fg: c().ink }}>{` ${row.who.name}`}</span>
-            <span style={{ fg: tone(row) }}>{` ${stateWords(row)}`}</span>
-          </text>
-        )}
+        {(row) => {
+          // One at work has what it is on under its name; once it is done, beside it where the side bar's 36 columns hold both.
+          const below = () => row.who.topic && (stateWords(row) === "working" || Bun.stringWidth(`${row.who.name} ${stateWords(row)}`) > 34)
+          const progress = createMemo(() => (stateWords(row) === "working" ? progressIn(props.context, row.session, now()) : null))
+          return (
+            <>
+              <text fg={c().ink3} wrapMode="none">
+                <Mark context={props.context} mark={row.who.mark} />
+                <span style={{ fg: c().ink }}>{` ${below() ? row.who.short : row.who.name}`}</span>
+                <span style={{ fg: tone(row) }}>{` ${stateWords(row)}`}</span>
+                {progress()?.minutes ? ` ${progress().minutes} min` : ""}
+              </text>
+              <Show when={below()}><text fg={c().ink2} wrapMode="none">{`  ${row.who.topic}`}</text></Show>
+              <Show when={progress()?.stuck}><text fg={c().amberText} wrapMode="none">{`  no progress for ${progress().stuck} min`}</text></Show>
+            </>
+          )
+        }}
       </For>
     </box>
   )
@@ -260,8 +303,6 @@ function usage(writer, width = 12) {
   return fill.slice(0, at) + "│" + fill.slice(at)
 }
 
-// The terminal's own clock: when an older answer is from.
-const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 
 function summary(state) {
   if (state.at && state.state === "unavailable") return `~ ${clock(state.at)}`
@@ -2069,6 +2110,129 @@ function startScreen(context, feedFor) {
   }
 }
 
+// "💻 Claude Code · 15:27": who wrote a message, and when.
+const toneOf = (context, from) => colourOf(badgeOf(from).tone, context.themeMode)
+function Badge(props) {
+  const tone = () => toneOf(props.context, props.from)
+  const badge = badgeOf(props.from)
+  return (
+    <text fg={colours(props.context).ink3} wrapMode="none" flexShrink={0} selectable={false}>
+      <span style={{ fg: tone() }}>{badge.symbol}</span>
+      <span style={{ fg: tone(), bold: true }}>{` ${badge.name}`}</span>
+      {` · ${clock(props.at)}`}
+    </text>
+  )
+}
+
+// The first line selected whole, with the rest folded behind it, copies the whole message.
+function copiesAll(node, said) {
+  const own = node.getSelectedText.bind(node)
+  node.getSelectedText = () => {
+    const picked = own()
+    return picked && picked.length >= Math.min(firstLine(said).length, node.width) ? said.trim() : picked
+  }
+}
+
+// A message that isn't the person's: its badge and first line, the rest behind a click (or the key for all of them).
+const BAR = { topLeft: "", bottomLeft: "", vertical: "┃", topRight: "", bottomRight: "", horizontal: " ", bottomT: "", topT: "", cross: "", leftT: "", rightT: "" }
+function SentMessage(props) {
+  const c = () => colours(props.context)
+  const { from, said } = props
+  const more = moreLines(said)
+  const shut = () => folds(said) && !props.open()
+  const [over, setOver] = createSignal(false)
+  const rest = () => `${more ? `+ ${more} line${more === 1 ? "" : "s"}` : "+ the rest"}${props.hint() ? " · click or ctrl+x o" : ""}`
+  return (
+    <box {...(props.bar ? { border: ["left"], borderColor: toneOf(props.context, from), customBorderChars: BAR, paddingLeft: 2 } : {})} paddingRight={2} flexDirection="column" flexShrink={0}
+      onMouseOver={() => setOver(true)} onMouseOut={() => setOver(false)}
+      onMouseUp={() => { if (folds(said) && !props.context.renderer.getSelection?.()?.getSelectedText()) props.toggle() }}>
+      <Badge context={props.context} from={from} at={props.at} />
+      <Show when={shut()} fallback={<text fg={c().ink2} wrapMode="word">{said.trim()}</text>}>
+        <box flexDirection="row" gap={2}>
+          <text ref={(node) => copiesAll(node, said)} fg={c().ink2} wrapMode="none" truncate flexShrink={1} minWidth={0}>{firstLine(said)}</text>
+          <text fg={over() ? c().ink : c().ink3} wrapMode="none" flexShrink={0} selectable={false}>{rest()}</text>
+        </box>
+      </Show>
+      <Show when={folds(said) && !shut()}><text fg={over() ? c().ink : c().ink3} flexShrink={0} selectable={false}>− less</text></Show>
+    </box>
+  )
+}
+
+// Each message on the screen gets its badge: OpenCode's row is found by its message (lib/rows.js) and ghost's drawing put in
+// it. OpenCode's own line is only hidden, so whatever goes wrong here, or once ghost is gone, the screen is OpenCode's again.
+function senders(context, owner) {
+  const placed = new Map() // the row's node -> undo
+  const [open, setOpen] = createSignal({ all: false, turned: new Set() }) // turned: the messages that are the other way round than `all`
+  const [hinted, setHinted] = createSignal(null) // the session's first folded message, which says how to open it
+  const isOpen = (id) => open().all !== open().turned.has(id)
+  const turn = (id) => setOpen(({ all, turned }) => { const next = new Set(turned); if (!next.delete(id)) next.add(id); return { all, turned: next } })
+  const records = new Map() // session -> the names its record gives the messages that came before ghost drew badges
+  const namesOf = (session) => records.get(session) ?? records.set(session, namedIn(process.env.GHOST_EVENTS ? readEvents(process.env.GHOST_EVENTS, session, { limit: Infinity }).events : [])).get(session)
+  const undo = (node) => {
+    const off = placed.get(node)
+    placed.delete(node)
+    try {
+      off()
+    } catch {}
+  }
+  // `hides`: the node of OpenCode's that ours stands for; `pad`: the row's own left edge while ours is there.
+  function put(host, draw, { hides = null, pad = null } = {}) {
+    createRoot((dispose) => {
+      const ours = draw()
+      const left = host.paddingLeft
+      const off = () => {
+        if (hides && !hides.isDestroyed) hides.visible = true
+        if (pad !== null && !host.isDestroyed) host.paddingLeft = left ?? 3
+        try {
+          host.remove?.(ours.id)
+        } catch {}
+        dispose()
+      }
+      try {
+        host.add(ours, 0)
+        if (hides) hides.visible = false
+        if (pad !== null) host.paddingLeft = pad
+        placed.set(host, off)
+      } catch {
+        off()
+      }
+    }, owner.current)
+  }
+  function look() {
+    for (const node of [...placed.keys()]) if (node.isDestroyed) undo(node)
+    const route = context.ui.router.current()
+    if (route.type !== "session" || !owner.current) return
+    const session = route.sessionID
+    const messages = context.data.session.message.list(session) ?? []
+    const old = messages.some((message) => message.type === "user" && OLD_LABEL.test(message.text ?? "")) ? namesOf(session) : new Map()
+    const child = Boolean(context.data.session.get(session)?.parentID)
+    const who = (message) => (message.type === "synthetic" ? sentBy(message.metadata) : message.type === "user" ? wroteIt(message, { first: child && message === messages[0], by: old.get(message.id) }) : null)
+    setHinted(messages.find((message) => folds(who(message)?.said ?? ""))?.id ?? null)
+    for (const { message, sent, node } of messageRows(context.renderer.root, messages)) {
+      const { from, said } = sent ?? who(message)
+      // The bar has its writer's colour; OpenCode's says which job answers, and is put back by it now and then.
+      if (!sent && !context.data.session.input?.has?.(session, message.id)) node.parent.borderColor = toneOf(context, from)
+      if (placed.has(node)) continue
+      const at = message.time?.created ?? Date.now()
+      if (typeof said !== "string") put(node, () => <Badge context={context} from={from} at={at} />)
+      else
+        put(node, () => <SentMessage context={context} from={from} said={said} at={at} bar={Boolean(sent)} open={() => isOpen(message.id)} toggle={() => turn(message.id)} hint={() => hinted() === message.id} />,
+          sent ? { hides: node.getChildren().find((line) => line.getChildren?.()[1]?.plainText === message.description), pad: 0 } : { hides: node.getChildren().find((line) => line.plainText === message.text) })
+    }
+  }
+  const timer = setInterval(() => {
+    try {
+      look()
+    } catch {}
+  }, 100)
+  timer.unref?.()
+  context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.messages.toggle", bind: "<leader>o", title: "Messages from programs and ghosts: open or fold them all", group: "ghost", palette: true, run: () => setOpen(({ all }) => ({ all: !all, turned: new Set() })) }] }))
+  return () => {
+    clearInterval(timer)
+    for (const node of [...placed.keys()]) undo(node)
+  }
+}
+
 // The session on screen, for ghost to say how to go on with it once OpenCode has quit (bin/ghost.mjs, packages/brand
 // epilogue.js): { version, session, title } while a session is open, nothing on the home screen. Written only when it
 // changes, and only when ghost asked for it (GHOST_EXIT_NOTE). OpenCode's own epilogue is held back as it quits, and
@@ -2168,6 +2332,7 @@ export default {
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
+    const sessionOwner = { current: null } // what ghost draws among a session's messages is drawn with, as homeOwner is
     const offs = [
       registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip),
       registerTimeline(context, feedFor, useWork, NextTurn, "next", "Next turn"),
@@ -2176,7 +2341,7 @@ export default {
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
       registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
       registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
-      startScreen(context, feedFor), exitNote(context), offTyped,
+      startScreen(context, feedFor), exitNote(context), offTyped, senders(context, sessionOwner),
     ]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {
@@ -2186,7 +2351,7 @@ export default {
         return <HomeFooter context={context} />
       } }),
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
-      context.ui.slot({ append: "session.composer.top", render: (input) => (
+      context.ui.slot({ append: "session.composer.top", render: (input) => ((sessionOwner.current = getOwner()),
         <box flexShrink={0}>
           <Working context={context} sessionID={input.sessionID} useWork={useWork} />
           <Show when={strip.visible}><FleetStrip context={context} sessionID={input.sessionID} feedFor={feedFor} useWork={useWork} /></Show>
@@ -2200,15 +2365,17 @@ export default {
         </box>
       ) }),
     )
+    const opened = openedFor()
     // A toast when work changes hands: the receiving job's mark first.
-    const parentName = (session) => whoOf(session?.parentID ? context.data.session.get(session.parentID) : null).name
+    const parentName = (session) => whoOf(session?.parentID ? context.data.session.get(session.parentID) : null).short
     offs.push(
       context.data.on("session.created", (event) => {
-        const { parentID, title } = event.data ?? {}
+        const { parentID, title, sessionID } = event.data ?? {}
+        if (goesThere({ opened, session: sessionID, route: context.ui.router.current(), draft: context.renderer.currentFocusedEditor?.plainText })) context.ui.router.navigate({ type: "session", sessionID })
         if (!parentID) return
         const session = context.data.session.get(event.data.sessionID) ?? { ...event.data, id: event.data.sessionID }
         const who = whoOf(session)
-        context.ui.toast.show({ title: `${who.mark.glyph} ${who.name}`, message: `${parentName(session)} → ${who.name}: ${(title ?? "").replace(/^[^:]*:\s*/, "")}`, variant: "info", duration: 4000 })
+        context.ui.toast.show({ title: `${who.mark.glyph} ${who.name}`, message: `${parentName(session)} → ${who.short}: ${(title ?? "").replace(/^[^:]*:\s*/, "")}`, variant: "info", duration: 4000 })
       }),
     )
     for (const [type, word, variant] of [["session.execution.succeeded", "done", "success"], ["session.execution.failed", "failed", "error"]]) {

@@ -127,7 +127,10 @@ export function fakeHost({ directory, options = {} } = {}) {
     return synthetic.length > before
   }
 
-  return { ctx, registered, synthetic, interrupted, call, context, idle, subscribers: bus.count }
+  /** A message put into a session's inbox: the person's, or a program's or session's with `metadata`. */
+  const enqueue = (item, sessionID = "ses_1") => bus.emit({ type: "session.inbox.enqueued", data: { sessionID, inboxID: `in_${++counter}`, item } })
+
+  return { ctx, enqueue, emit: bus.emit, registered, synthetic, interrupted, call, context, idle, subscribers: bus.count }
 }
 
 export function textOf(result) {

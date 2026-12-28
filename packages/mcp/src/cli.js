@@ -9,6 +9,7 @@
 //                                       jobs may call them (--read-only a,b names them yourself; --none clears)
 //   ghost mcp auth <name>               sign in to a remote server (OpenCode's OAuth: CIMD, PKCE, iss checked)
 //   ghost mcp logout <name>             forget that sign-in
+//   ghost mcp serve [--add | --remove]  the other way round: ghost as a server for Claude Code and Codex (packages/talk)
 //
 // A header or variable value written as {env:NAME} is filled from your environment when ghost starts OpenCode,
 // so the secret stays out of ghost.json.
@@ -24,7 +25,8 @@ export const MCP_USAGE = `usage: ghost mcp add <name> --url <url> [--header Name
        ghost mcp list
        ghost mcp trust <name> [--read-only tool,tool | --none]
        ghost mcp auth <name>
-       ghost mcp logout <name>`
+       ghost mcp logout <name>
+       ghost mcp serve [--add [--once] | --remove]`
 
 const VALUED = ["--url", "--header", "--env", "--scope", "--client-id", "--oauth-metadata", "--protocol", "--cwd"]
 const REPEATED = new Set(["--header", "--env"])

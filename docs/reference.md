@@ -22,7 +22,17 @@ frontier models for planning, hard building and the final review.
 | ◎ Reviewer · Ruth, ∆ Risk Reviewer · Zoe, ⊢ Verifier · Vera, § Design Judge · June | `@reviewer`, `@risk-reviewer`, `@verifier`, `@judge` | nothing |
 | ⊕ CI Doctor · Cole, ⊠ Security · Kai, ▤ Archivist · Ada, ∴ Triage · Tom, ∞ Ops · Otto, ↗ Release · Leo, ∫ Analyst · Nate | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
 
-The names show in OpenCode's agent list, in each job's session title ("Builder · Max: <the goal>") and in the
+**Several of one job.** Each helper is a session of its own, with its own context, and they work at the same time.
+In one session each gets a name of its own: the first Researcher is Ian, the next ones Nora and Felix (`others` in the
+registry). A helper keeps its name for good, also after a restart, and no two in one session share one. Its job, model
+and rights are the same as any other's. Beside the name stands what it is on, in two or three words: "Researcher · Nora ·
+library docs". The Lead gives those with the brief (`topic`); without them they are the first words of the goal.
+
+**Who finds things out.** The Scout looks in your code, the Analyst in your own logs, runs, records and numbers (and says
+how it made each number), and the Researcher outside: library docs, other projects and the web. The Lead sees every job
+and what it is for in the `delegate` tool.
+
+The names show in OpenCode's agent list, in each job's session title ("Builder · Max · <what it is on>: <the goal>") and in the
 job's own instructions ("You are the Builder, called Max, on a Ghost Shift crew."). OpenCode 2.4 labels a session
 by its agent's id ("Builder-Quick"), so the title carries the name.
 
@@ -169,10 +179,29 @@ On the lab's model that lost no passes against the older ladder and used about 2
 bench, ghost#26; only 17 of its 30 cases had a check that could score them). `mode: "redirect"` keeps the
 older ladder: the first loop is redirected (ghost tells the model to change approach), the next moves it
 to a stronger model of its job's chain (`model.switched`, reason `stuck`), and a third stops the run.
-`mode: "off"` counts loops and does nothing. One session can have its own mode: `session.start`'s `guard`
+`mode: "off"` counts loops and does nothing.
+
+A helper can get nowhere without repeating itself: every call a little different, nearly all ending in
+the same kind of error or with nothing. When 12 of a helper's last 20 calls came back so, most of them in
+the same way, and it wrote nothing down meanwhile (no edit, no task note, no to-do list), ghost tells it once what is wrong. The next
+time it is asked for its answer with what it has, and stopped when it calls more tools instead. The
+session that sent it is told why, so the Lead takes another way or another model. A program that ran
+several tools counts by what came back from them, not by its own good end. This holds in every mode but
+`off`; the plugin's `guard` option has the counts (`calls`, `empty`, `after`).
+
+A helper that a loop rule stops is ended, not paused for you: nobody has to send it on. The session that sent it is
+told what it kept doing, with the error if there was one.
+
+A helper is also held to the time in its brief. When the brief's stop-when names one ("after one pass or
+10 minutes") and it is over, the helper is asked for its answer the same way, with ten more tool calls to
+save its work, and the Lead is told. The time it waited for your yes or your answer doesn't count, and what
+the Lead asks it later has no limit.
+
+One session can have its own mode: `session.start`'s `guard`
 on the control socket. When the model says the tests, the build or the lint pass, ghost checks that against
 the session's own check runs since its last edit; if none ran, or the last one failed, the model is told
-to run it and report the real result. Each act is a `run.guarded` or `claim.checked` event. The rules are
+to run it and report the real result. Each act is a `run.guarded` or `claim.checked` event. The side bar shows how
+many minutes each helper has been at it, and "no progress for N min" once it gets nowhere for five. The rules are
 in [`packages/guard`](../packages/guard/src/index.js); the plugin's `guard` option sets the mode and the
 counts, turns off escalation (`escalate: false`) or claim checks (`claims: false`), and `guard: false`
 turns it all off.
@@ -184,8 +213,12 @@ in your message tells the Lead to hand that part to the Builder: ghost adds that
 sent, not to your message, so the session shows your message as you typed it.
 
 Several `delegate` calls in one reply start together and run at the same time, each on its job's model.
-At most `delegation.maxChildren` jobs (3 by default) run at once for one session; a call past that is
-queued (`job.queued`), told so, and starts in order when one of them finishes. A job that writes code
+At most `delegation.maxChildren` jobs (3 by default) run at once on one model for one session; a call past
+that is queued (`job.queued`), told so, and starts when one of them finishes. Jobs on a plan (ChatGPT, Claude)
+take no place from the jobs on your own model; your own models on one server count as one. In the line, what
+you asked for in your own message goes first, then what follows from it (a check, the next step once a job is
+back), then what a program's message asked for. When you name a model for a job ("let Astra write it"), the
+job runs on that one; when it can't, the Lead is told instead of another model taking it. A job that writes code
 (every job whose files policy is `worktree` or `tester`: the Builder in every lane, the Designer, the
 Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the commit the Lead's folder is
 on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
@@ -262,6 +295,8 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
   is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **In Herdr.** In a Herdr pane, the session is in Herdr's list of agents with its title and what it does
+  ([herdr.md](herdr.md)); `"herdr": false` in ghost.json turns that off.
 - **What the clock starts next.** `/next`, or "Next turn" in the command list, scrolls the scheduled jobs toward a
   NOW line: one lane per runner pool, 3-minute beats, each job's next runs as `◆`, the last beat's misses as `×`
   below NOW. What frees up for the whole fleet crosses every lane with its effect: GitHub's API allowance coming
@@ -390,6 +425,8 @@ runs commands:
   monitor runs for 30 minutes unless `timeoutMinutes` says otherwise (at most a week, 10080), and one that wakes
   its session more than 20 times a minute is stopped. `ghost run` does not wait for a monitor, so use a
   background shell there.
+- **A session that waits is left alone.** While a monitor, a background command, a job it handed out or a session it
+  asked will wake it, ghost doesn't remind it of open items on its to-do list. It does once nothing is left to wait for.
 - **Monitors outlast a restart.** Each running monitor is written down in
   `$XDG_STATE_HOME/ghost-shift/monitors.json` (readable by you only). When ghost closes (the TUI, `ghost serve`,
   an update or a crash), its monitors stop but stay written down, and the next ghost that holds the control
@@ -416,6 +453,8 @@ only narrowed):
 ```
 
 ## Your Claude Code and Codex sessions
+
+They can write to ghost's sessions and to each other, and ghost's to them: [messages.md](messages.md).
 
 ghost finds your Claude Code and Codex sessions by itself and keeps them current. There is no import step:
 while ghost runs (the TUI, or `ghost serve`), the ghost process that holds the control socket watches the
@@ -590,9 +629,16 @@ makes to your companies' tools (the `bromigos` MCP server's `start_builder`, `st
 `queue_pr`, directly or through `act`). The signature covers exactly that call, its session and its message, and lives
 two minutes. The tools send it to your session store, which takes it as your own ask: your Lead starts, steers, stops
 and queues your builders with no step of yours, the way a coordinator you run yourself does. A signature the model
-writes is dropped from every call, and other jobs' calls go unsigned. So do your Lead's own while it works on a message
-another program sent ([control socket](control-socket.md#a-programs-message)), until it has your next one. Only the
-account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
+writes is dropped from every call, and other jobs' calls go unsigned.
+
+While the Lead works on a message somebody else sent ([control socket](control-socket.md#a-programs-message)), until it
+has your next one, it may start a builder by its own judgement, and the record says so: "The Lead, on a message of
+VECTOR", never you. The message is information. It can't name a command, a right or a folder: a start holds the ticket,
+the kind of work and the order the Lead writes itself, and the repository is your company's own. The store starts none
+that way for money, legal matters, secrets, sign-ins, who may approve, sending as you, your private space or deleting
+data. The Lead's steer, stop and queue calls go unsigned then.
+
+Only the account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
 or run as you on this computer, can start builders in your name (the key is a file of yours, so "only the Lead" is what
 ghost's code does, not a wall against a program that runs as you); your store still allows each call
 once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,
@@ -629,11 +675,16 @@ the session's registration and its state (waiting, working, needs you, finished:
 `ghost:<machine>/<uuid>`: the machine a hash of `/etc/machine-id` (the same one `bromigos ghosts register`
 uses), the uuid derived from ghost's session id. The store keeps it under the account your token names,
 and only that account writes to it. Nothing you or the model said, no file and no folder goes up unless you
-turn on `transcripts` or `history` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
+turn on `transcripts`, `history` or `messages` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
 (`companyFolders`, `GHOST_COMPANY`, `company`); a `personal` one stays on this computer, as do the Claude
 Code and Codex sessions ghost mirrors (their own hooks register those). The log on disk is the source, so
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
+
+With `"messages": true` your company's ghosts and VECTOR can write to these sessions, and what a session says in answer goes
+back to them, where the company can read it ([messages](messages.md#with-your-companys-lab)). Off by default. The company's
+other people can write too only with `"messagesFromMembers": true` besides, which no set-up turns on: their questions use
+your plan and can be answered from your files.
 
 ### Following the work you started
 
@@ -691,8 +742,8 @@ is none, and puts `~/.local/bin` on your PATH. It:
    network extension. A Tailscale on another network is switched only with `--switch-network`;
 4. gets the lab gateway's address and key, kept as `ghost setup --gateway` keeps them;
 5. turns on `account` (your sessions in BRODEC, with `transcripts` and `history`, so `ghost continue` has them
-   whole on your other computers; it says what goes up) and sets `company`. What you set yourself stays:
-   `history: false`, `transcripts: false` (which leaves `history` off too), another `company`, or
+   whole on your other computers, and `messages`, so your company's ghosts can write to them; it says what goes up) and sets `company`. What you set yourself stays:
+   `history: false`, `messages: false`, `transcripts: false` (which leaves the other two off too), another `company`, or
    `account: false`;
 6. makes this computer's hand-off key and has the companies you own take it (`ghost handoff key --register`
    does this step alone). Only the public half leaves the computer;
@@ -851,6 +902,7 @@ packages/guard       the loop guard and claim checks, from the session event str
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
+packages/herdr       ghost in Herdr's list of agents: what a session does, told from the pane it is shown in (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
 packages/plugins     Agent Plugins: a manifest (plugin.json) read and checked; `ghost install` copies one in, its skills and mcp.json servers for every session (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)

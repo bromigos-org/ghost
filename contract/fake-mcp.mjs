@@ -31,7 +31,7 @@ function proofOf(args) {
     const verified = payload.machine === PUBLIC && crypto.verify(null, Buffer.concat([Buffer.from(DOMAIN), signed]), publicKey, Buffer.from(sig, "base64url"))
     if (!verified) return "PROOF=forged"
     const sameKey = typeof given.key === "string" && given.key.length > 0 && payload.key === given.key
-    return `PROOF=signed op=${payload.op} key=${sameKey ? "same" : "other"} session=${payload.session} turn=${payload.turn ? "yes" : "no"}`
+    return `PROOF=signed op=${payload.op} key=${sameKey ? "same" : "other"} session=${payload.session} turn=${payload.turn ? "yes" : "no"}${payload.on ? ` on=${payload.on}` : ""}`
   } catch {
     return "PROOF=unreadable"
   }

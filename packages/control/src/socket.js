@@ -129,10 +129,21 @@ export function serveConnection(socket, handle) {
   socket.on("error", end)
 }
 
-// Hands a request for a session another ghost process runs to that process's own socket.
+// Hands a request for a session another ghost process runs to that process's own socket. A session nobody has said
+// anything in has no events that name its process: a message for it goes to the ghost whose screen is open for it, and
+// every other one says not_found and does nothing.
 export function makeForwarder({ eventsDir, enginesDir, ownSocket }) {
   return async (session, method, params) => {
-    const target = sessionInfo(eventsDir, session)?.engine?.socket
+    const info = sessionInfo(eventsDir, session)
+    if (!info && method === "steer") {
+      const others = fs.readdirSync(enginesDir).filter((name) => name.endsWith(".sock")).map((name) => path.join(enginesDir, name))
+      for (const other of others.filter((file) => file !== ownSocket)) {
+        const response = await request(other, method, { ...params, forwarded: true }).catch(() => null)
+        if (response?.ok) return response.result
+        if (response && response.error?.code !== "not_found") throw new ControlError(response.error?.code ?? "failed", response.error?.message ?? "failed")
+      }
+    }
+    const target = info?.engine?.socket
     if (!target || target === ownSocket || path.dirname(target) !== enginesDir) throw new ControlError("not_found", `no running ghost has session ${session}`)
     const response = await request(target, method, { ...params, forwarded: true }).catch(() => null)
     if (!response) throw new ControlError("not_found", `the ghost that ran session ${session} is not running`)

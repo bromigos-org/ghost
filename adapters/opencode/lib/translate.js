@@ -11,6 +11,7 @@ import { fromAgentId, traitsOf } from "../../../packages/jobs/src/index.js"
 import { redact, redactDeep, TEXT_LIMITS } from "../../../packages/session/src/index.js"
 import { describePermission } from "../../../packages/control/src/index.js"
 import { isHardDeny } from "./permissions.js"
+import { sentBy } from "./senders.js"
 
 export const SUBSCRIBED = [
   "session.created",
@@ -124,7 +125,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
   const questions = new Map() // form id -> { session, sessions?, offered, values, machineOnly? }
   const calls = new Map() // tool call id -> { session, tool }, while the call runs
   const rules = new Map() // session -> the session's own permission rules
-  const expected = new Map() // session -> [{ text, actor, by }]
+  const expected = new Map() // session -> [{ text, actor }]
   const answeredBy = new Map() // request id -> { actor, option }
   const lastText = new Map() // session -> the last text it answered with
 
@@ -146,6 +147,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     await emit(session, "session.started", {
       job: job?.job ?? null,
       lane: job?.lane ?? null,
+      ...(meta.name ? { name: meta.name, topic: meta.topic ?? null } : {}),
       agent,
       model: info.model?.id ?? null,
       parent: info.parentID ?? null,
@@ -184,6 +186,11 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "session.inbox.cancelled": async (data) => taken(data, false),
     "session.inbox.enqueued": async (data) => {
       const item = data.item ?? {}
+      const sent = item.type === "synthetic" ? sentBy(item.payload?.metadata) : null
+      if (sent) {
+        onMessage({ session: data.sessionID, text: sent.said, actor: "remote" })
+        return emit(data.sessionID, "message.user", { text: redact(sent.said), by: sent.from.name, sender: sent.from.kind, ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "remote")
+      }
       if (item.type !== "user" && data.inboxID) notMessages.add(data.inboxID)
       if (item.type === "synthetic") return backgroundEnded(data.sessionID, item.payload ?? {})
       if (item.type !== "user") return
@@ -192,9 +199,9 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       // A session that stands for a mirrored one gets its new turns in front of the message (server.js, the prompt hook).
       const starts = waiting.findIndex((entry) => text.startsWith(entry.text))
       const index = starts >= 0 ? starts : waiting.findIndex((entry) => text.endsWith(entry.text))
-      const { actor, by } = index >= 0 ? waiting.splice(index, 1)[0] : { actor: "person" }
+      const { actor } = index >= 0 ? waiting.splice(index, 1)[0] : { actor: "person" }
       onMessage({ session: data.sessionID, text, actor })
-      await emit(data.sessionID, "message.user", { text: redact(text), ...(by ? { by } : {}), ...(data.inboxID ? { inbox: data.inboxID } : {}) }, actor)
+      await emit(data.sessionID, "message.user", { text: redact(text), ...(data.inboxID ? { inbox: data.inboxID } : {}) }, actor)
     },
     "session.execution.started": async (data) => {
       await emit(data.sessionID, "run.started", {})
@@ -244,7 +251,9 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "permission.asked": async (data) => {
       const tool = toolNames.get(data.source?.id) ?? data.action
       const command = SHELL_TOOLS.has(data.action) || SHELL_TOOLS.has(tool) ? String(data.metadata?.command ?? data.resources?.[0] ?? "") : undefined
-      const request = { id: data.id, tool, action: data.action, resources: data.resources ?? [], command }
+      // An MCP or plugin tool names no resource: what it is called with says what for.
+      const input = command === undefined && String(data.resources) === "*" && data.metadata?.input ? JSON.stringify(data.metadata.input) : undefined
+      const request = { id: data.id, tool, action: data.action, resources: data.resources ?? [], command, input }
       const offered = describePermission(request, { rejectsOthers: true, redact, hardDeny: command !== undefined && isHardDeny(command) })
       permissions.set(data.id, { session: data.sessionID, request, offered })
       await emit(data.sessionID, "permission.asked", offered)
@@ -397,9 +406,9 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       await handler(data)
     },
     // A message ghost or a remote client is about to send, so its message.user gets the right actor.
-    expectMessage(session, text, actor, by) {
+    expectMessage(session, text, actor) {
       if (!expected.has(session)) expected.set(session, [])
-      expected.get(session).push({ text: String(text), actor, by })
+      expected.get(session).push({ text: String(text), actor })
     },
     answering(requestId, actor, option) {
       answeredBy.set(requestId, { actor, option })

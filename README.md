@@ -106,6 +106,8 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 - 🔌 **Scriptable.** A local control socket lists sessions, follows their events, steers them and answers
   their questions. `ghost serve` keeps one running with no screen, for programs that start sessions
   themselves ([docs/control-socket.md](docs/control-socket.md)).
+- 🪟 **In Herdr's list.** In a [Herdr](https://herdr.dev) pane, a session shows in its list of agents with its title: at
+  work, waiting for you or done ([docs/herdr.md](docs/herdr.md)).
 - 🔓 **Open, on an unmodified OpenCode.** MIT or Apache-2.0. ghost uses only OpenCode's documented plugin
   API, so OpenCode's own updates keep working.
 
@@ -142,8 +144,8 @@ reset.
 
 The Lead hands out three goals in one reply, and the Scout, the Researcher and a quick Builder run at the
 same time, each on its job's model. The Builder works in a git worktree of its own on a `ghost/` branch,
-so jobs that write never share a checkout. At most three jobs run at once per session by default; set
-`delegation.maxChildren` in `ghost.json` to change that.
+so jobs that write never share a checkout. At most three jobs run at once on one model per session by default; set
+`delegation.maxChildren` in `ghost.json` to change that. What you asked for goes first in the line.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/fanout-dark-still.svg">
@@ -226,12 +228,13 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, the Lead's when your ChatGPT plan runs out; `--lead` puts the Lead on it first, `--account FOLDER` another plan of yours that takes over when one runs out. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
-| How many jobs run at once | `delegation.maxChildren` (3 by default). A `delegate` call past that is queued and starts in order when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
+| How many jobs run at once | `delegation.maxChildren` (3 by default), counted per model. A `delegate` call past that is queued and starts when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | A git worktree for each job that writes code | `delegation.worktrees` (on by default). `false` has the job work in the Lead's folder instead ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | How long a claimed task lasts | `tasks.claimMs` (10 minutes by default). Anything the job's session does renews it, and a claim whose job went quiet is given back ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | When a review goes heavy | `review.lightMaxLines` (150 changed lines by default). Past it the Reviewer runs the checks and the Risk Reviewer is asked too ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | Continue a session on another of your computers, whole (optional) | `account.history: true` where it runs (ghost, Claude Code or Codex), then `ghost continue` on the other, signed in to the same account ([docs/reference.md](docs/reference.md#continue-a-session-on-another-of-your-computers)) |
 | A Lead that runs commands, and monitors | `jobs`, e.g. `{ "lead": { "shell": "full" } }` (the hard denies stay); `monitor` sets how long a monitor runs ([docs/reference.md#long-waits-background-shells-and-monitors](docs/reference.md#long-waits-background-shells-and-monitors)) |
+| Herdr's list of agents | On by itself in a Herdr pane; `"herdr": false` turns it off ([docs/herdr.md](docs/herdr.md)) |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | Your instructions and skills from other tools | Read by default: AGENTS.md, CLAUDE.md, your own instructions file, and the Agent Skills of Claude Code, Codex, Copilot, Cursor and Gemini CLI. `ghost context` shows them; `context` turns parts off ([docs/context.md](docs/context.md)) |
 | An Agent Plugin (skills and MCP servers in one folder) | `ghost install <folder>` copies it into ghost's folder, adds its skills to every session and its servers to `mcp` ([docs/context.md](docs/context.md#install-an-agent-plugin)) |

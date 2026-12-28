@@ -3,7 +3,7 @@
 // the event stream once, through one attached instance, and serves the control socket once.
 
 import { blankKeys } from "../../../packages/keys/src/index.js"
-import { createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
+import { answersWakes, createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
 import { accountSwitched, createClaudeModels } from "./claude.js"
@@ -11,14 +11,19 @@ import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
+import { rankOf } from "./asked.js"
+import { createNames } from "./names.js"
 import { createRelay } from "./relay.js"
 import { createPerson } from "./yes.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
 import { createCutOff } from "./cutoff.js"
+import { createTalkTool } from "./talk.js"
+import { waitsInRun } from "./runwait.js"
+import { createLabTurn } from "./labturn.js"
 import { permissionRules } from "./permissions.js"
-import { fromAgentId, policyOf } from "../../../packages/jobs/src/index.js"
+import { fromAgentId, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
@@ -67,7 +72,7 @@ function createHub(options, { applySteer, tool, forget }) {
     // Whether this process has read that folder's settings already: it does not read them again.
     loaded: (folder) => instances.some((instance) => instance.ctx.location?.directory === folder),
     ctxFor: (folder) => (instances.find((instance) => folder && instance.ctx.location?.directory === folder) ?? instances[0]).ctx,
-    applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers }),
+    applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers, pending: (session) => hub.mirror?.pending(session).catch((error) => (console.error(`ghost: ${error.message}`), null)) }),
     engineSocket: () => control?.engineSocket ?? null,
     async ownedElsewhere(session) {
       const socket = options.events ? sessionInfo(options.events, session)?.engine?.socket : null
@@ -120,14 +125,32 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
       })
     : null
 
-  // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
   hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
-  hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
+  hub.names = createNames({ eventsOf: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
+  // Delegated jobs running at once per caller, at most delegation.maxChildren on one model (lib/children.js), and whose
+  // ask a new one is (lib/asked.js).
+  hub.rank = (session) => rankOf(options.events ? readEvents(options.events, session, { limit: Infinity }).events : [])
+  const offMoves = log.subscribe(({ type, session, data }) => type === "model.switched" && data?.to && hub.children.moved(session, data.to))
+  hub.children = createChildren({ max: maxChildren(options.delegation), seat: (model) => seatOf(model, options.models ?? {}, servers.names), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
   const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
+
+  // A turn a message from the company's lab began asks before everything but reading (lib/labturn.js).
+  hub.labTurn = createLabTurn({
+    mcp: options.mcpReadOnly ?? {},
+    events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
+    metadata: async (sessionID) => {
+      const info = await hub.ctx()?.session.get({ sessionID })
+      return (info?.data ?? info)?.metadata?.ghostShift ?? null
+    },
+    deny: async (session, request_id, message) => {
+      if (await hub.engine().pendingPermission(session, request_id)) await hub.engine().replyPermission({ session, request_id, option: "deny", message })
+    },
+  })
+  const offLabTurn = log.subscribe((event) => void hub.labTurn.seen(event))
 
   // Monitors: shell commands left running whose output wakes their session (lib/monitor.js). The command is
   // decided by the rules the session runs under: its job's (with ghost.json's "jobs") and its own.
@@ -137,8 +160,8 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
     rulesFor: (session, agent) => {
       const job = fromAgentId(String(agent ?? ""))?.job
       const own = hub.translator.rules.get(session) ?? []
-      if (!job) return own
-      return [...permissionRules(policyOf(job, options.jobs), { delegateTool: tool, mcp: options.mcpReadOnly ?? {} }), ...own]
+      if (!job) return hub.labTurn.rules(session, own)
+      return hub.labTurn.rules(session, [...permissionRules(policyOf(job, options.jobs), { delegateTool: tool, mcp: options.mcpReadOnly ?? {} }), ...own])
     },
     // Written down beside the sessions folder, so the next ghost starts them again after this one closes.
     options: { ...(options.events ? { store: path.join(path.dirname(options.events), "monitors.json") } : {}), ...(options.monitor ?? {}) },
@@ -182,6 +205,22 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         if (cut.length) console.error(`ghost: ${cut.length} session${cut.length === 1 ? " was" : "s were"} cut off when ghost ended; send ${cut.length === 1 ? "it" : "them"} on with a message`)
       })
       .catch((error) => console.error(`ghost: sessions cut off could not be marked: ${error.message}`))
+
+  // Messages between this computer's sessions (lib/talk.js); what waited while no ghost ran goes to ghost's sessions now.
+  // With an account, also those of the company's lab (packages/talk lab.js): kept by the process with the control socket.
+  const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
+  hub.talk = createTalkTool({ options, ctx: hub.ctx, account, held: (session) => hub.labTurn.holds(session), active: () => !control || control.isPrimary(), onError: (error) => console.error(`ghost: messages from your lab: ${error.message}`) })
+  let labWatch = null
+
+  // What will wake a session that has gone quiet (packages/session wakes.js), the one place that knows it. OpenCode's own
+  // background shells and child sessions are the asker's to see; a job in line, one still starting, or one that runs in
+  // its own worktree without being a child is known only here.
+  const offWakes = answersWakes((session) => {
+    if (hub.monitors.wakes(session)) return "a monitor"
+    if (hub.children.running(session) + hub.children.queued(session) > 0) return "a job it handed out"
+    if (hub.talk?.wakes(session)) return "an answer from another session"
+    return null
+  })
 
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
@@ -288,6 +327,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         monitorResume.unref?.()
         resumeMonitors()
         sayCutOff()
+        if (primary()) void hub.talk?.deliverKept().catch((error) => console.error(`ghost: messages kept for your sessions were not delivered: ${error.message}`))
       }
       // Watched once the control socket is settled: only the process holding it keeps the mirror.
       if (hub.mirror && !mirrorWatch) {
@@ -304,7 +344,6 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         mirrorWatch = hub.mirror.watch({ active })
         mirrorWatch.first.then(make)
       }
-      const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
       if (account && !accountWatch) {
         accountWatch = account.watch({
           active: () => !control || control.isPrimary(),
@@ -313,7 +352,12 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
           },
           onError: (error) => console.error(`ghost: sessions to your account: ${error.message}`),
         })
-        offAccount = log.subscribe(() => accountWatch?.nudge())
+        offAccount = log.subscribe((event) => {
+          accountWatch?.nudge()
+          if (labWatch) hub.talk.lab.seen(event)
+        })
+        // `ghost run` ends with its own work; it takes no messages.
+        if (hub.talk?.lab && !waitsInRun()) labWatch = hub.talk.lab.watch()
       }
       subscribe()
     }
@@ -328,13 +372,20 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         hub.monitors.stopAll()
         hub.claude?.close()
         offTasks()
+        offLabTurn()
+        hub.labTurn.stop()
         offReviews()
+        offMoves()
+        offWakes()
         hub.fallover?.close()
         hub.guard?.close()
         hub.runWait?.close()
         hub.runWait = null
         offMade()
         offAccount()
+        hub.talk?.lab?.stop()
+        await labWatch
+        labWatch = null
         await accountWatch?.stop()
         accountWatch = null
         importer?.stop()

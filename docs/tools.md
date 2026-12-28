@@ -14,7 +14,8 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
 | `todowrite` (the session's own list), `question` (waits for a person) | yes | no | no |
 | `edit` (OpenCode's write, edit, patch, multiedit, apply_patch) | no | yes | no |
 | `shell` (any command) | no | yes | no |
-| `shell` running a plain search (`rg`, `grep`, `git log`, `git diff`, `ls`, `cat`, ... with no pipe, redirect or chain) | yes | no | yes |
+| `shell` running a plain search (`rg`, `grep`, `git log`, `git diff`, `ls`, `cat`, ... alone, in a pipe or in a chain) | yes | no | yes |
+| `shell` reading GitHub's records with `gh` (`gh run`, `workflow`, `pr`, `issue` or `release` with `list` or `view`; `gh pr checks`, `gh pr diff`) | yes | no | yes |
 | `delegate` (hands work to another job) | no | no | yes |
 | `subagent` (the host's own; every job is denied it) | no | no | yes |
 | `tasks` (the goal's shared task list: claims live with the session, and every change takes the list's lock) | yes | no | yes |
@@ -25,9 +26,15 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
 - **Registration.** `validateRegistry` refuses a tool without all three labels, a label that isn't `true` or
   `false`, and a tool that is both read-only and destructive. `npm test` holds the list to that.
 - **Read-only jobs.** Each tool policy says whether it is read-only (`readOnly` in `POLICIES`). Today that is
-  `readOnly` and `readOnlyWeb`. A read-only policy may reach only read-only tools, and `validateRegistry`
+  `readOnly`, `readOnlyWeb` and `readOnlyRecords` (the Analyst's: it may also read GitHub's runs, pull requests
+  and issues with `gh`). A read-only policy may reach only read-only tools, and `validateRegistry`
   checks that. The OpenCode adapter denies every other tool to such a job, whatever its other rules allow.
   `readOnlyRun` writes no file but runs commands such as tests, so it is not a read-only job.
+- **A shell that only searches.** Such a job's shell runs the commands listed in `packages/jobs/src/search.js`, alone,
+  in a pipe or in a chain. A command that would write a file or start a program (`>`, `find -delete`, `rg --pre`,
+  `git log --output`, a variable set on the way, ...) is refused with one sentence that names the plain way.
+  `2>/dev/null` and `2>&1` stay. The same check decides the label above. It doesn't look at file names: `rg x *`
+  runs as it is, so in a folder with a file named like an option, write `rg x -- *`.
 - **Destructive calls are logged.** A `tool.started` event whose call is destructive carries
   `destructive: true` in the session's record ([control-socket.md](control-socket.md)). In ASK mode such calls
   also wait for an answer, as every edit and command already does.

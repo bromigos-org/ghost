@@ -22,6 +22,7 @@ import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limi
 import { probeServer, serverMap, tryModel } from "./servers.js"
 import { routeOf } from "../../../packages/keys/src/index.js"
 import { TRY_TEXT } from "./claude.js"
+import { ownWords } from "./senders.js"
 
 export const FALLOVER_EVENTS = ["session.execution.failed", "session.retry.scheduled", "session.execution.succeeded"]
 export const CONTINUE_TEXT = "Your previous model hit its plan limit, so this session moved to another model. Carry on from where you stopped."
@@ -293,7 +294,7 @@ export function createFallover({
         )
         const text = limit?.why === "signed_out" ? SIGNED_OUT_TEXT : limit ? CONTINUE_TEXT : DOWN_TEXT
         translator?.expectMessage(sessionID, text, "ghost")
-        await ctx().session.prompt({ sessionID, text })
+        await ctx().session.prompt({ sessionID, text, metadata: ownWords() })
       } catch (error) {
         // The move failed after the turn was stopped: nothing carries the job on, so the interruption is its
         // end after all. The hub has not read it yet, and reads it as the end once this mark is gone.
@@ -335,7 +336,7 @@ export function createFallover({
             ? `This session's server answers again, so it carries on ${home ? "on its first model" : `on ${to}`}. Carry on from where you stopped.`
             : CONTINUE_TEXT.replace("moved to another model", "is back on its first model")
           translator?.expectMessage(sessionID, text, "ghost")
-          await ctx().session.prompt({ sessionID, text })
+          await ctx().session.prompt({ sessionID, text, metadata: ownWords() })
         }
         if (home) done.push(sessionID)
         else moved.set(sessionID, { ...entry, current: to, paused: false })

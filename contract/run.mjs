@@ -12,8 +12,9 @@
 //   2d. MCP tools and a read-only job: the Scout's rules deny a ghost.json server's tools except the ones
 //      listed read-only, and its call to a project server's unlisted tool is denied at call time while a
 //      listed one runs (the fake stdio server is contract/fake-mcp.mjs);
+//   2f. the Scout's shell runs plain searches and refuses what would write a file or start a program;
 //   3. the layer's keep-going behaviour fires from the documented event stream: a run that stops with an
-//      open todo gets a reminder and finishes it;
+//      open todo gets a reminder and finishes it, and one that waits for its monitor gets it only after that;
 //   4. the control socket: it is private to the user; a session started over it runs in ASK mode; its
 //      permission requests and question reach the event stream typed, with the options ghost offers; an
 //      answer that picks anything else is refused; "always" adds a session-only rule (nothing is saved for
@@ -52,7 +53,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths, request } from "../packages/control/src/index.js"
 import { agentId, parseRung, qualify, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
-import { FANOUT_MS, LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
+import { FANOUT_MS, LIMIT_SHAPES, SEARCH_PROBE, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
 import { codexFixture, GH_TOKEN, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
 import { mirrorSessionId } from "../packages/transfer/src/index.js"
@@ -292,9 +293,11 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 2c. The Lead files a ticket through the ticket service (docs/tickets.md).
     await ticketChecks({ check, api, messagesText, tickets, eventsDir })
+    await labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime })
 
     // 2d. A read-only job and MCP tools (packages/jobs tools.js, lib/permissions.js).
     await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
+    await searchChecks({ check, api, messagesText, eventsDir, project })
 
     // 2e. Your Lead's builder calls, signed by ghost in a real OpenCode (lib/ownerproof.js).
     await ownerProofChecks({ check, api, messagesText, runtime })
@@ -305,6 +308,13 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await api("POST", `/api/session/${buildID}/prompt`, { text: "Start the contract work." })
     const finished = await until("the reminded run", async () => ((await messagesText(buildID)) ?? "").includes("ALL-DONE"), { timeout: 60_000 }).catch(() => false)
     check("a run that stops with an open todo is reminded and finishes it", finished)
+    const waits = await api("POST", "/api/session", { agent: "builder", title: "contract: waiting" })
+    const waitsID = waits.data?.id ?? waits.id
+    await api("POST", `/api/session/${waitsID}/prompt`, { text: "WAIT-PROBE: look at the run when it has finished." })
+    const waited = await until("the run after the wait", async () => ((await messagesText(waitsID)) ?? "").includes("WAIT-DONE"), { timeout: 60_000 }).catch(() => false)
+    const turns = model.requests.concat(desk.server.requests ?? []).map((r) => JSON.stringify(r.body)).filter((body) => body.includes("WAIT-PROBE"))
+    const early = turns.filter((body) => /still open/i.test(body) && !body.includes("<monitor id="))
+    check("a session that waits for its monitor is not reminded, and is once the monitor is done", waited && early.length === 0, waited ? `${early.length} reminders while it waited` : "it was never reminded")
 
     // 4. The control socket.
     await controlChecks({ check, project, eventsDir, runtime, api })
@@ -682,6 +692,35 @@ async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
   check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
 }
 
+// In a turn a message from the company's lab began nothing but reading runs unasked (lib/labturn.js): not ghost's own ticket
+// tool, which asks nobody itself, nor an MCP tool, which OpenCode asks for. The Lead's own start of a builder does.
+async function labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime }) {
+  const control = controlPaths({ XDG_RUNTIME_DIR: runtime }).control
+  const before = tickets.sent.length
+  const turn = async (title, text, action, option) => {
+    const lead = await api("POST", "/api/session", { agent: "lead", title })
+    const session = lead.data?.id ?? lead.id
+    const steered = await request(control, "steer", { session, kind: "message", by: "Builder", sender: "ghost", text })
+    const asked = await until(`the question about ${action}`, async () => readEvents(eventsDir, session).events.find((event) => event.type === "permission.asked" && event.data.action === action)?.data, { timeout: 45_000 }).catch(() => null)
+    const sent = tickets.sent.length
+    if (asked) await request(control, "permission.reply", { session, request_id: asked.request_id, option })
+    return { session, asked, sent, steered }
+  }
+  const no = await turn("contract: lab ticket", "TICKET-PROBE: file the cart rounding for later", "ticket", "deny")
+  await until("the end of the denied turn", async () => readEvents(eventsDir, no.session).events.some((event) => event.type === "run.ended"), { timeout: 45_000 }).catch(() => null)
+  check("a message from the company's lab: the ticket it asks for waits for a yes, and a no files nothing", no.asked && no.sent === before && tickets.sent.length === before, no.asked?.summary ?? JSON.stringify(no.steered))
+  // The Lead's start is signed as its own act and asks nobody; the stop, through act, asks.
+  const builders = await turn("contract: lab builder", "OWNER-PROBE: start a builder on EXA-9, then stop one", "bromigos_act", "deny")
+  const { events } = readEvents(eventsDir, builders.session)
+  const asks = events.filter((event) => event.type === "permission.asked").map((event) => event.data.action)
+  const started = events.find((event) => event.type === "tool.finished" && event.data.tool === "bromigos_start_builder")?.data
+  check(
+    "and the Lead's start of a builder goes through, signed as its own act, while its stop asks",
+    asks.join() === "bromigos_act" && started?.ok === true && /PROOF=signed op=start .* on=ghost:Builder/.test(started.summary ?? ""),
+    `${asks.join() || JSON.stringify(builders.steered)}; ${started?.summary ?? "no start"}`,
+  )
+}
+
 async function ownerProofChecks({ check, api, messagesText, runtime }) {
   const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: owner proof" })
   const id = lead.data?.id ?? lead.id
@@ -701,8 +740,8 @@ async function ownerProofChecks({ check, api, messagesText, runtime }) {
   await api("POST", `/api/session/${id}/prompt`, { text: "OWNER-PROBE: start a builder on EXA-3, then stop one" })
   const mine = programs === null ? null : ((await answer("EXA-3")) ?? "").split(" | ")
   check(
-    "after another program's message the Lead's builder calls go unsigned, and signed again after the person's next one",
-    programs !== null && programs.trim() === "PROOF=none | PROOF=none" && /From a-script, a program on this computer/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop"),
+    "after another program's message the Lead's start is signed as its own, naming that program, its stop not at all, and both as before after the person's next one",
+    programs !== null && /^PROOF=signed op=start .* on=script:a-script \| PROOF=none$/.test(programs.trim()) && /<ghost-message from=\\*"a-script/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop") && !mine.join().includes(" on="),
     programs === null ? `no answer (${JSON.stringify(sent.error ?? null)})` : `${programs} || ${mine?.join(" | ")}`,
   )
 }
@@ -733,6 +772,23 @@ async function mcpChecks({ check, api, messagesText, eventsDir, scoutRules }) {
     "its call to a project server's MCP tool that is not listed read-only is denied, and the listed one runs",
     wipe?.ok === false && /read-only job/.test(wipe?.error ?? "") && search?.ok === true && /SEARCHED/.test(search?.summary ?? ""),
     `proj_wipe: ${wipe ? (wipe.ok ? "ran" : wipe.error) : "no call"}; probe_search: ${search ? (search.ok ? search.summary : search.error) : "no call"}`,
+  )
+}
+
+async function searchChecks({ check, api, messagesText, eventsDir, project }) {
+  // The Scout's shell only searches, though this project's settings allow everything.
+  const scout = await api("POST", "/api/session", { agent: "scout", title: "contract: search" })
+  const id = scout.data?.id ?? scout.id
+  await api("POST", `/api/session/${id}/prompt`, { text: "SEARCH-PROBE: look around" })
+  const done = await until("the Scout's answer after its shell commands", async () => ((await messagesText(id)) ?? "").includes("SEARCH-DONE"), { timeout: 60_000 }).catch(() => false)
+  const { events } = readEvents(eventsDir, id)
+  const ended = events.filter((event) => event.type === "tool.finished").map((event) => event.data)
+  const wrong = SEARCH_PROBE.filter(({ says }, n) => (says ? ended[n]?.ok !== false || !says.test(ended[n]?.error ?? "") : ended[n]?.ok !== true))
+  const wrote = fs.readdirSync(project).filter((name) => name.startsWith("probe-"))
+  check(
+    "the Scout's plain searches run, and its commands that write or start something are refused with a reason",
+    done && ended.length === SEARCH_PROBE.length && wrong.length === 0 && wrote.length === 0 && !events.some((event) => event.type === "permission.asked"),
+    done ? `${ended.length} commands${wrong.length ? `, wrong: ${wrong.map((row) => row.command).join(" | ")}` : ""}${wrote.length ? `, wrote ${wrote.join(", ")}` : ""}` : "no answer",
   )
 }
 

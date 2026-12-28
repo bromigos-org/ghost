@@ -36,6 +36,8 @@
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
 //   ghost ctl <method> [json params]    call the control socket, e.g. `ghost ctl sessions.list`,
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
+//   ghost pane --session <id> [--label "<name>"] -- <command>   run a command that shows a session of another process
+//                                       (tmux attach), with that session in Herdr's list of agents (docs/herdr.md)
 //   ghost import <file> --company <c>   a Claude Code, Codex, Copilot CLI, Gemini CLI or Cursor session file kept outside
 //                                       their usual folders into ghost (or --to claude-code|codex); the ones there
 //                                       ghost finds by itself and keeps current (/sessions, `ghost ctl sessions.list`)
@@ -69,6 +71,8 @@
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
 //                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
 //                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`
+//   ghost mcp serve [--add | --remove]  ghost as an MCP server for Claude Code and Codex: their sessions and ghost's list,
+//                                       ask and answer each other (docs/messages.md); --add puts it into both
 //
 // Gateway: `ghost setup` keeps its URL (and a private CA) in ghost.json and its key in the login keyring, or
 // in a 0600 file where there is none. GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY in the environment override
@@ -152,6 +156,7 @@ import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/sr
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
 import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/index.js"
 import { mcpCommand } from "../packages/mcp/src/cli.js"
+import { offerCommand, serveMcp } from "../packages/talk/src/index.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
 import { accountFolder, claudeBehindLead, claudeConfig, claudeStatus, plannedFolder, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
@@ -163,6 +168,7 @@ import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { TYPED } from "../packages/account/src/said.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
+import { followNote, paneHere, showInHerdr } from "../packages/herdr/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand, historyClient, historyCommand } from "../packages/account/src/index.js"
 import { importContinued } from "../adapters/opencode/lib/continued.js"
@@ -185,6 +191,7 @@ import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
+import { toolHere } from "../packages/session/src/sender.js"
 import { evaluateCommand } from "../packages/company/src/evaluate-cli.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 import { afterExit, readNote } from "../packages/brand/src/epilogue.js"
@@ -224,7 +231,11 @@ async function ctl(method, raw) {
     return 2
   }
   // What a script sends this way is never taken for the person's own words, also when it doesn't say who it is.
-  if (params && typeof params === "object" && (method === "session.start" || (method === "steer" && params.kind === "message"))) params.by ??= "ghost ctl"
+  if (params && typeof params === "object" && (method === "session.start" || (method === "steer" && params.kind === "message"))) {
+    const tool = toolHere()
+    if (tool && params.by === undefined) params.sender ??= "session"
+    params.by ??= tool ?? "ghost ctl"
+  }
   const client = await connect(paths.control).catch(() => null)
   if (!client) {
     console.error(`ghost: no ghost is running (${paths.control})`)
@@ -237,6 +248,39 @@ async function ctl(method, raw) {
   client.close()
   return response.ok ? 0 : 1
 }
+
+// `ghost pane --session <id> [--label <name>] -- <command>`: runs a command that shows a ghost session of another process,
+// such as `tmux attach`, and shows that session in Herdr's list while the command runs (packages/herdr).
+async function paneCommand(args) {
+  const at = args.indexOf("--")
+  const flags = at < 0 ? [] : args.slice(0, at)
+  const [command, ...rest] = at < 0 ? [] : args.slice(at + 1)
+  const value = (name) => (flags.includes(name) ? flags[flags.indexOf(name) + 1] : null)
+  const session = value("--session")
+  if (!command || !/^ses_[A-Za-z0-9_]{1,120}$/.test(session ?? "")) {
+    console.error('usage: ghost pane --session <id> [--label "<name>"] -- <command> [arguments]')
+    return 2
+  }
+  const child = spawn(command, rest, { stdio: "inherit" })
+  const keep = () => {}
+  process.on("SIGINT", keep)
+  // A ghost.json that can't be read is no reason to keep the session from you.
+  let herdr = null
+  try {
+    herdr = herdrPane()
+  } catch {}
+  const line = herdr ? showInHerdr({ at: herdr, events: path.join(stateHome, "ghost-shift", "sessions"), session, label: value("--label") }) : null
+  const code = await new Promise((resolve) => {
+    child.on("error", (error) => (console.error(`ghost: ${error.message}`), resolve(127)))
+    child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)))
+  })
+  process.off("SIGINT", keep)
+  await line?.end()
+  return code
+}
+
+// The Herdr pane this terminal is in, unless ghost.json says "herdr": false or no screen is shown here.
+const herdrPane = () => (process.stdin.isTTY && process.stdout.isTTY && userConfig().herdr !== false ? paneHere() : null)
 
 // The gateway now: environment first, then what `ghost setup` kept (packages/gateway). Its address and CA only: the
 // key is read by gatewayKey(), and only by what talks to a model.
@@ -304,7 +348,7 @@ export function userConfig(file = userConfigPath()) {
   const delegation = config.delegation ?? {}
   if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 3, "worktrees": true }`)
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
-    throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once, a whole number of 1 or more`)
+    throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once on one model, a whole number of 1 or more`)
   if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
   const tasks = config.tasks ?? {}
   if (typeof tasks !== "object" || Array.isArray(tasks) || ("claimMs" in tasks && !(Number.isInteger(tasks.claimMs) && tasks.claimMs >= 1000)))
@@ -324,6 +368,7 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  if ("herdr" in config && typeof config.herdr !== "boolean") throw new Error(`${file}: "herdr" is true (in Herdr's list of agents, the default) or false`)
   if ("opencodeModels" in config && !(Array.isArray(config.opencodeModels) && config.opencodeModels.every((id) => typeof id === "string" && id.trim())))
     throw new Error(`${file}: "opencodeModels" names the models on OpenCode's own host you want, e.g. ["big-pickle"]; none unless you name them`)
   const accountProblems = validateAccounts(config.accounts)
@@ -700,6 +745,9 @@ function writeOnce(file, text, { replace = false } = {}) {
   fs.renameSync(temp, file)
 }
 
+// How another program starts this ghost: by name where that finds it, else by its file.
+const ownCommand = () => ((process.env.PATH ?? "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, "ghost"))) ? "ghost" : fileURLToPath(import.meta.url))
+
 async function main(argv) {
   const [command, ...rest] = argv
   if (command === "doctor") {
@@ -743,6 +791,7 @@ async function main(argv) {
     return 0
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
+  if (command === "pane") return paneCommand(rest)
   if (command === "setup" && rest[0] === "bromigos") return bromigosCommand(rest.slice(1))
   if (command === "setup") {
     // Another account or plan may be behind the same model now: each is asked again.
@@ -821,6 +870,12 @@ async function main(argv) {
       log: (line) => console.log(line),
       error: (line) => console.error(line),
     })
+  }
+  // ghost as an MCP server for Claude Code, Codex and other tools here (docs/messages.md); stdout is the protocol's.
+  if (command === "mcp" && rest[0] === "serve") {
+    const stateDir = path.join(stateHome, "ghost-shift")
+    if (rest.length > 1) return offerCommand(rest.slice(1), { stateDir, ghost: ownCommand() })
+    return serveMcp({ stateDir, config: userConfig(), version: JSON.parse(fs.readFileSync(path.join(HARNESS, "package.json"), "utf8")).version, log: (line) => console.error(line) })
   }
   if (command === "mcp") {
     return mcpCommand(rest, {
@@ -1038,9 +1093,22 @@ function splash(argv) {
   const term = terminal({ stream: process.stderr })
   process.stderr.write(`\n${banner({ term, columns: term.columns })}\n\n`)
 }
+// A start that waits says what for, once it has taken longer than most do.
+async function waiting(argv, what, work) {
+  const say = process.stderr.isTTY && !NO_SPLASH.has(argv[0])
+  const timer = say ? setTimeout(() => process.stderr.write(`  ${painter(terminal({ stream: process.stderr }))("muted", `waiting for ${what}…`)}\n`), 1500) : null
+  try {
+    return await work
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const TAKES_VALUE = new Set(["--prompt", "-p", "--session", "-s", "--server", "--log-level", "--completions"])
 const NO_MODEL_NEEDED = new Set(["mcp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 const NO_SPLASH = new Set(["run", "serve", "mcp", "acp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
+
+// The session named on the command line: --session ID, --session=ID or -s ID.
+const openedSession = (argv) => argv.map((arg, at) => (["-s", "--session"].includes(arg) ? argv[at + 1] : arg.match(/^--session=(.*)$/)?.[1])).find((id) => /^ses_[A-Za-z0-9_]{1,120}$/.test(id ?? "")) ?? null
 
 // The folders with your own settings, which are not a repository's, wherever a session runs.
 const ownSettings = () => [path.join(configHome, "opencode"), path.join(configHome, "ghost-shift"), ROOT]
@@ -1179,22 +1247,26 @@ async function runHost(all, { session = true } = {}) {
   const box = session ? sandboxFlags(all, { say: (line) => console.error(line), extra: claudeFolders }) : { on: false, argv: all }
   const argv = box.argv
   const host = opencodeHost()
-  if (box.on) return sandboxed(box, host)
+  if (box.on) {
+    const herdr = session && !NO_SPLASH.has(argv[0]) && !(TYPED in process.env) ? herdrPane() : null
+    const line = herdr ? showInHerdr({ at: herdr, events: null, label: "ghost · sandbox" }) : null
+    return sandboxed(box, host).finally(() => line?.end())
+  }
   const project = await projectSettings(argv)
   if (session) splash(argv)
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers({ keys: session })
-  const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
+  const lists = !session ? { live: null } : named.length ? await waiting(argv, "your model servers", allLives().then(({ lives, info }) => ({ lives, info }))) : gatewayUrl() ? await waiting(argv, `your model gateway (${new URL(gatewayUrl()).host})`, gatewayModels().then(({ models, info }) => ({ live: models, info }))) : { live: null }
   // The rules of the company whose folder the session is in (`ghost FOLDER` names another than this one).
   const sessionFolder = project.folder ?? process.cwd()
   if (session) {
-    await companyRulesNow(sessionFolder)
+    await waiting(argv, "your company's rules", companyRulesNow(sessionFolder))
     // A ghost that keeps running (the TUI, `ghost serve`) looks every 15 minutes and reads them again once the copy
     // is an hour old; its sessions read the file. A ghost.json that can't be read meanwhile changes nothing.
     setInterval(() => void companyRulesNow(sessionFolder).catch(() => null), 15 * 60_000).unref()
   }
-  const claude = session ? await claudeNow() : null
+  const claude = session ? await waiting(argv, "Claude Code's answer", claudeNow()) : null
   const config = prepareConfigHome({ ...lists, claude }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
   // host that keeps running (`ghost serve`) stays up, and refuses each session until one can. A model you name
@@ -1222,6 +1294,7 @@ async function runHost(all, { session = true } = {}) {
   // one started inside another ghost.
   const typed = session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) && !(TYPED in process.env) ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `typed-${process.pid}.json`) : ""
   if (typed) fs.rmSync(typed, { force: true })
+  const onScreen = session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0])
   // OpenCode's run ends with an error once any turn failed, also when ghost moved the session past a spent plan and it
   // finished there; the plugin notes that it did (adapters/opencode/lib/fallover.js).
   const runNote = argv[0] === "run" ? path.join(process.env.XDG_RUNTIME_DIR || stateHome, "ghost-shift", `run-${process.pid}.json`) : null
@@ -1229,7 +1302,10 @@ async function runHost(all, { session = true } = {}) {
   const env = { ...withoutKeys(), [TYPED]: typed, ...(runNote ? { GHOST_RUN_NOTE: runNote } : {}), ...(exitNote ? { GHOST_EXIT_NOTE: exitNote, GHOST_EXIT_NONCE: exitNonce } : {}), XDG_CONFIG_HOME: config.home, OPENCODE_CONFIG: config.file, OPENCODE_DB: path.join(ROOT, "ghost.db"), GHOST_OPENCODE_BIN: host.binary, GHOST_NODE: process.execPath, GHOST_RUN: argv[0] === "run" ? "1" : "", OPENCODE_DISABLE_AUTOUPDATE: "1",
     // A repository's settings load only after a yes, and only as they were then: nothing is read again while ghost runs.
     OPENCODE_DISABLE_FILEWATCHER: "1", OPENCODE_FILEWATCHER_DISABLE: "1", OPENCODE_CONFIG_PROJECT_DISABLE: project.load ? "0" : "1", OPENCODE_DISABLE_PROJECT_CONFIG: project.load ? "0" : "1", GHOST_PROJECT_ROOT: project.load ? project.root : "", GHOST_PROJECT_FOLDER: project.load ? project.folder : "",
-    GHOST_SCREEN: session && process.stdin.isTTY && process.stdout.isTTY && !NO_SPLASH.has(argv[0]) ? "1" : "",
+    // The session the screen is opened for, which a program's message may be the first of (adapters/opencode/lib/engine.js).
+    GHOST_OPENED: onScreen && openedSession(argv) ? JSON.stringify({ session: openedSession(argv), folder: sessionFolder }) : "",
+    GHOST_SCREEN: onScreen ? "1" : "",
+    GHOST_EVENTS: path.join(stateHome, "ghost-shift", "sessions"),
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
     // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
     // never shows a kept sign-in's company in its place.
@@ -1265,6 +1341,10 @@ async function runHost(all, { session = true } = {}) {
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())
   // `ghost run` is shown as ghost shows it (bin/run-view.mjs), unless OpenCode's own JSON was asked for.
   const viewed = argv[0] === "run" && !argv.some((arg, at) => arg === "--format=json" || (arg === "--format" && argv[at + 1] === "json"))
+  // A screen of your own in a Herdr pane is in Herdr's list; one started inside another ghost is that one's.
+  const herdr = onScreen && !(TYPED in process.env) ? herdrPane() : null
+  const line = herdr ? showInHerdr({ at: herdr, events: env.GHOST_EVENTS, session: openedSession(argv) }) : null
+  const offNote = line && exitNote ? followNote(exitNote, (text) => readNote(text, exitNonce), (session, title) => line.on(session, title), { opened: openedSession(argv) }) : null
   const child = spawn(host.binary, hostArgs(argv), { stdio: viewed ? ["inherit", "pipe", "pipe"] : "inherit", env })
   // OpenCode prints its steps and tools on stderr and the answers on stdout; each keeps its own stream.
   if (viewed) {
@@ -1278,6 +1358,8 @@ async function runHost(all, { session = true } = {}) {
   let code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
   process.off("SIGINT", keep)
   held?.close()
+  offNote?.()
+  await line?.end()
   if (typed) fs.rmSync(typed, { force: true })
   if (runNote) {
     let ran = null

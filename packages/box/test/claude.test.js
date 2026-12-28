@@ -17,6 +17,7 @@ import { requireSealed } from "../../../test/sealed.js"
 requireSealed(import.meta.url)
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
+// In a private namespace (sealed tests) this is the session's own /tmp; elsewhere the machine's.
 const temp = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-cc-box-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -98,12 +99,14 @@ test("the program: a script that starts another brings that one's folder; a sign
   fs.writeFileSync(path.join(named, "claude"), "binary", { mode: 0o755 })
   assert.deepEqual(claudeProgram(path.join(named, "claude"), { home: path.join(dir, "home") }).binds, [["--ro-bind", path.join(named, "claude"), path.join(named, "claude")]])
   // A script that starts a link to the program (as npm's bin/claude is): the link's name is the program in the box.
-  const link = path.join(dir, "linked", "claude")
-  fs.mkdirSync(path.dirname(link))
+  // The link is in the system's /tmp, one of the box's own places, even where that is not os.tmpdir() (TMPDIR).
+  const inTmp = fs.mkdtempSync("/tmp/ghost-cc-box-")
+  t.after(() => fs.rmSync(inTmp, { recursive: true, force: true }))
+  const link = path.join(inTmp, "claude")
   fs.symlinkSync(path.join(install, "claude"), link)
   const viaLink = path.join(dir, "wrapper", "via-link")
   fs.writeFileSync(viaLink, `#!/bin/sh\nexec '${link}' "$@"\n`, { mode: 0o755 })
-  // Here that name is in /tmp, one of the box's own places: it is not laid over them.
+  // That name is in /tmp: it is not laid over the box's own places.
   assert.ok(!claudeProgram(viaLink, { home: path.join(dir, "home") }).binds.some(([, , at]) => at === link))
   // Elsewhere it is.
   const outside = fs.mkdtempSync(path.join(ROOT, ".claude-link-test-"))

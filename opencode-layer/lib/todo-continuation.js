@@ -5,26 +5,36 @@
 // tool `execute.after`. When a session's run ends (the documented `session.execution.succeeded` event,
 // read in lib/idle-watch.js), a synthetic message starts the next run. A plugin that always admits input
 // must bound its own loop, so this one stops after
-// `maxIdleWithoutProgress` idles in a row with nothing done, or `maxInjections` in total.
+// `maxIdleWithoutProgress` idles in a row with nothing done, or `maxInjections` reminders. Both counts start anew when the
+// person or another session writes, and when work was done since: an item of the list closed, or a file changed. Another
+// kind of tool call is no such work, or a model that reads one file after each reminder would never be let go.
 
 import { hasTool, MARK } from "./util.js"
 
 const OPEN = new Set(["pending", "in_progress"])
 
 export function todoContinuation(options, tools, host) {
+  const anew = (state) => Object.assign(state, { stopped: false, injections: 0, idleWithoutProgress: 0 })
   return {
+    message: (event, state) => void anew(state),
+
     after(event, state) {
       // Any finished tool call is progress; a todowrite also replaces the list we watch.
       state.progress = true
-      if (event.status !== "completed" || !hasTool(tools.todo, event.tool)) return
+      if (event.status !== "completed") return
+      if ([tools.write, tools.edit, tools.patch].some((names) => hasTool(names, event.tool))) anew(state)
+      if (!hasTool(tools.todo, event.tool)) return
       const todos = todosOf(event)
-      if (todos) state.todos = todos
+      if (!todos) return
+      const closed = todos.filter((todo) => !OPEN.has(todo.status)).length
+      if (closed > state.closed) anew(state)
+      Object.assign(state, { todos, closed })
     },
 
     async idle(event, state) {
       if (state.stopped) return
-      // The session's own shells and subagents wake it when they finish, and this hook runs
-      // again then (packages/plugin/src/promise/session.ts:190-201); nothing to add meanwhile.
+      // Whatever it waits for wakes it: its own shells and subagents, and what ghost knows of (a monitor, a job in
+      // line, a session it asked). This runs again then, or when that is gone (lib/idle-watch.js).
       const waiting = (event.background ?? []).some((work) => work && work.sessionID === event.sessionID)
       if (waiting) return
       const open = state.todos.filter((todo) => OPEN.has(todo.status))
@@ -37,12 +47,13 @@ export function todoContinuation(options, tools, host) {
       state.progress = false
       if (state.idleWithoutProgress >= options.maxIdleWithoutProgress || state.injections >= options.maxInjections) {
         state.stopped = true
+        state.stops += 1
         const why =
           state.injections >= options.maxInjections
             ? `${state.injections} reminders sent, the most allowed`
             : `${state.idleWithoutProgress} idles in a row with nothing done`
         host.notice(
-          `todo-stop:${event.sessionID}`,
+          `todo-stop:${event.sessionID}:${state.stops}`,
           `stopped reminding about ${open.length} open todo${open.length === 1 ? "" : "s"} (${why}); the run may end with them open.`,
         )
         host.log("todo continuation stopped", {

@@ -10,7 +10,7 @@
 //   4. the models     the store hands this account its lab gateway's address and key (POST /v1/me/gateway),
 //                     kept as `ghost setup --gateway` keeps one, never in ghost.json
 //   5. your sessions  ghost.json "account" (the store, with `transcripts` and `history` so `ghost continue` has
-//                     them whole on your other computers) and "company"
+//                     them whole on your other computers, and `messages` with your company's ghosts) and "company"
 //   6. hand-offs      this computer's hand-off key (made here, its private half never leaves) registered for
 //                     each company you own, so their leads take a session you hand over from here
 //   7. your companies on a Mac with Apple silicon: bromigos-mcp, their tickets, sessions and pages as tools in
@@ -36,6 +36,13 @@ export const COMPANY_TOOLS = {
   url: "https://github.com/bromigos-org/bromigOS/releases/download/mcp-v0.1.0/install.sh",
   sha256: "c07e26d090f9d41756a26d552a119580118e8c2a7b045576b18991e95c5ffcdc",
 }
+
+// Who reads what, said when it is turned on.
+const MESSAGES_WORDS = [
+  "Only sessions in your company's folders, never a personal folder's. A message approves nothing for you.",
+  "What the session says in answer goes to the one who asked, and your company can read it.",
+  'To turn it off: "account": { "messages": false } in ghost.json.',
+]
 
 export const COMPUTER_USAGE = "usage: ghost setup bromigos [--company NAME] [--switch-network] [--no-network] [--no-tools] [--store keyring|file]"
 
@@ -309,12 +316,17 @@ export async function computerCommand(args, {
       const transcripts = config.account?.transcripts ?? true
       // Whoever keeps their words here keeps the rest here too.
       const history = config.account?.history ?? transcripts
-      const next = { ...config, account: { ...(config.account ?? {}), store: lab.store, transcripts, history }, company: config.company ?? lab.company }
+      const messages = config.account?.messages ?? transcripts
+      const next = { ...config, account: { ...(config.account ?? {}), store: lab.store, transcripts, history, messages }, company: config.company ?? lab.company }
       if (JSON.stringify(next) !== JSON.stringify(config)) writeConfig(next)
       if (history) {
         done("your sessions show in BRODEC, and ghost continue has them whole on your other computers")
         for (const line of HISTORY_WORDS) log(`      ${line}`)
       } else done(transcripts ? "your sessions show in BRODEC, and ghost continue has their words on your other computers" : 'your sessions show in BRODEC; their words stay here ("transcripts" is false)')
+      if (messages) {
+        done("your company's ghosts and VECTOR can write to your ghost sessions, and get an answer")
+        for (const line of MESSAGES_WORDS) log(`      ${line}`)
+      }
     }
 
     // 6. hand-offs
@@ -335,8 +347,11 @@ export async function computerCommand(args, {
           if (tools.declined) log("  - your companies' tools are not connected: you did not allow them. To be asked again, run this again")
           else {
             const now = readConfig()
-            if (!now.mcp?.servers?.bromigos)
-              writeConfig({ ...now, mcp: { ...(now.mcp ?? {}), servers: { ...(now.mcp?.servers ?? {}), bromigos: { type: "local", command: tools.command, environment: { BROMIGOS_STORE_URL: lab.store }, readOnlyTools: ["flow", "search"] } } } })
+            const has = now.mcp?.servers?.bromigos
+            const server = has ?? { type: "local", command: tools.command, environment: { BROMIGOS_STORE_URL: lab.store } }
+            // The list an older ghost wrote gets `read` too; one the person changed stays theirs.
+            if (!has || JSON.stringify(has.readOnlyTools) === '["flow","search"]')
+              writeConfig({ ...now, mcp: { ...(now.mcp ?? {}), servers: { ...(now.mcp?.servers ?? {}), bromigos: { ...server, readOnlyTools: ["flow", "read", "search"] } } } })
             done("your companies' tickets, sessions and pages are tools in ghost")
           }
         } catch (failure) {
