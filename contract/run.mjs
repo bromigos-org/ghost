@@ -692,8 +692,8 @@ async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
   check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
 }
 
-// In a turn a message from the company's lab began nothing but reading runs unasked (lib/labturn.js): ghost's own ticket
-// tool, which asks nobody itself, and an MCP tool, which OpenCode asks for.
+// In a turn a message from the company's lab began nothing but reading runs unasked (lib/labturn.js): not ghost's own ticket
+// tool, which asks nobody itself, nor an MCP tool, which OpenCode asks for. The Lead's own start of a builder does.
 async function labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime }) {
   const control = controlPaths({ XDG_RUNTIME_DIR: runtime }).control
   const before = tickets.sent.length
@@ -709,11 +709,16 @@ async function labTurnChecks({ check, api, messagesText, tickets, eventsDir, run
   const no = await turn("contract: lab ticket", "TICKET-PROBE: file the cart rounding for later", "ticket", "deny")
   await until("the end of the denied turn", async () => readEvents(eventsDir, no.session).events.some((event) => event.type === "run.ended"), { timeout: 45_000 }).catch(() => null)
   check("a message from the company's lab: the ticket it asks for waits for a yes, and a no files nothing", no.asked && no.sent === before && tickets.sent.length === before, no.asked?.summary ?? JSON.stringify(no.steered))
-  const mcp = await turn("contract: lab builder", "OWNER-PROBE: start a builder on EXA-9, then stop one", "bromigos_start_builder", "once")
-  const again = await until("the question about the second call", async () => readEvents(eventsDir, mcp.session).events.find((event) => event.type === "permission.asked" && event.data.action === "bromigos_act")?.data, { timeout: 45_000 }).catch(() => null)
-  const asks = readEvents(eventsDir, mcp.session).events.filter((event) => event.type === "permission.asked").map((event) => event.data.action)
-  if (again) await request(control, "permission.reply", { session: mcp.session, request_id: again.request_id, option: "deny" })
-  check("and an MCP tool not listed as reading asks once for each call", mcp.asked && again && asks.join() === "bromigos_start_builder,bromigos_act", asks.join() || JSON.stringify(mcp.steered))
+  // The Lead's start is signed as its own act and asks nobody; the stop, through act, asks.
+  const builders = await turn("contract: lab builder", "OWNER-PROBE: start a builder on EXA-9, then stop one", "bromigos_act", "deny")
+  const { events } = readEvents(eventsDir, builders.session)
+  const asks = events.filter((event) => event.type === "permission.asked").map((event) => event.data.action)
+  const started = events.find((event) => event.type === "tool.finished" && event.data.tool === "bromigos_start_builder")?.data
+  check(
+    "and the Lead's start of a builder goes through, signed as its own act, while its stop asks",
+    asks.join() === "bromigos_act" && started?.ok === true && /PROOF=signed op=start .* on=ghost:Builder/.test(started.summary ?? ""),
+    `${asks.join() || JSON.stringify(builders.steered)}; ${started?.summary ?? "no start"}`,
+  )
 }
 
 async function ownerProofChecks({ check, api, messagesText, runtime }) {

@@ -6,6 +6,10 @@
 // (the `execute` tool): `guard` turns their yes into a question. A plugin's tool, ghost's own `ticket` too, asks nobody:
 // `before` asks for it. So a script starts without a question, and stops at its first call that isn't known to only read.
 //
+// One call that changes something goes without a question: the Lead's start of a builder that ghost has just signed as the
+// Lead's own act on such a message (lib/ownerproof.js, `on`). What is not signed so, asks: another job's start, one on a
+// member's message, a steer, a stop, a queue call.
+//
 // Whose turn it is comes from the session's log, so a ghost that just started knows it too. It is the lab's from the moment
 // its message came until the model has the person's next one, or until the turn ended well and had only read: then what
 // the session does next (a helper of the person's own work is back) is the person's work again.
@@ -64,7 +68,8 @@ export function createLabTurn({ events, metadata = async () => null, deny = asyn
   const timers = new Map()
   const reads = readsOf(mcp)
   const scripts = new Set() // the messages whose script began in a lab's turn: its later calls stay the lab's
-  const allowed = new Map() // session, message and tool -> calls `before` got a yes for, which OpenCode asks about again
+  const allowed = new Map() // session, message and tool -> calls `before` let through, which OpenCode asks about again
+  const started = new Set() // session and call id of a start ghost signed as the Lead's own act
   const place = (session, message, action) => `${session} ${message} ${action}`
   const free = (action, metadata) => (FREE.has(action) || reads.has(action)) && !(action === "webfetch" && !["GET", "HEAD"].includes(String(metadata?.method ?? "GET").toUpperCase()))
   const held = async (session, message) => scripts.has(message) || labTurn.holds(session)
@@ -94,13 +99,16 @@ export function createLabTurn({ events, metadata = async () => null, deny = asyn
     before: (ask) => async (event) => {
       const action = actionOf(event?.tool)
       const { sessionID, messageID } = event
+      const leads = started.delete(`${sessionID} ${event.id}`)
       if (free(action) || (ASKS_ITSELF.has(action) && action !== "execute") || !(await held(sessionID, messageID))) return
       if (action === "execute") return void (messageID && scripts.add(messageID))
-      if (typeof ask !== "function") throw new Error(`A message from your company's lab began this turn, and ${action} can't be asked for here. Go on without it, and say so in your answer.`)
-      await ask({ sessionID, agent: event.agent, action, resources: ["*"], metadata: { input: event.input ?? {}, labTurn: true }, source: { type: "tool", messageID, id: event.id } })
+      if (!leads && typeof ask !== "function") throw new Error(`A message from your company's lab began this turn, and ${action} can't be asked for here. Go on without it, and say so in your answer.`)
+      if (!leads) await ask({ sessionID, agent: event.agent, action, resources: ["*"], metadata: { input: event.input ?? {}, labTurn: true }, source: { type: "tool", messageID, id: event.id } })
       const key = place(sessionID, messageID, action)
       allowed.set(key, (allowed.get(key) ?? 0) + 1)
     },
+    // ghost signed this very call, a start, as the Lead's own act (the hook before `before`).
+    signed: (session, call) => void (call && started.add(`${session} ${call}`)),
     // The rules a monitor's command is decided by.
     rules: async (session, rules) => ((await labTurn.holds(session)) ? askRules(rules) : rules),
     // The session's events, as they come.

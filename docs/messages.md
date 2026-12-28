@@ -64,7 +64,9 @@ you turn it on, for it sends words: `"messages": true` in ghost.json's
   only read, also in a session in AUTO mode and in the helpers it starts. An edit, a command, a ticket, a skill, any tool of
   your own plugins: each asks. An MCP tool runs unasked only when ghost.json lists it under the server's `readOnlyTools`
   ([mcp.md](mcp.md)). Handing work to a helper doesn't ask, since the helper does, and a
-  script the model writes asks at the first call in it that isn't known to only read. That holds until you write in the session
+  script the model writes asks at the first call in it that isn't known to only read. One thing the Lead may do unasked after
+  a message of a ghost or VECTOR: start a builder by its own judgement, recorded as the Lead's act and never as yours
+  ([reference](reference.md)). That holds until you write in the session
   again, or until the turn ends having only read. A request nobody answers for ten minutes is turned down, so a question at
   night doesn't hold up your own work. Nor can such a turn write to your other sessions, where nothing might ask.
 - **Other people of the company can't write to you**, unless you add `"messagesFromMembers": true`. **Their questions then use

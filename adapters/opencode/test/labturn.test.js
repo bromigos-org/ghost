@@ -6,6 +6,9 @@ import { test } from "node:test"
 import { tempDir } from "../../../test/temp.js"
 import { permissionRules, effectOf } from "../lib/permissions.js"
 import { createLabTurn, labHolds } from "../lib/labturn.js"
+import { ownerProofHook } from "../lib/ownerproof.js"
+import { ownerKey } from "../../../packages/account/src/ownerproof.js"
+import { createSaid } from "../../../packages/account/src/said.js"
 import plugin, { delegate, liveRows } from "../server.js"
 
 let n = 0
@@ -114,6 +117,52 @@ test("a yes for one of two calls at once is not the other's", async () => {
   const { call, asked } = host(labTurn, (request) => request.metadata.input.title === "one")
   const [one, two] = await Promise.allSettled(["one", "two"].map((title) => call("asked", "acme_file_ticket", { input: { title } })))
   assert.deepEqual([one.status, two.status, asked.length], ["fulfilled", "rejected", 2])
+})
+
+test("the Lead's start that ghost signs as its own act asks nobody; everything else to the builders does", async () => {
+  const signer = { key: ownerKey(tempDir("lt-key-")), sub: "owner-sub" }
+  const logs = {}
+  const labTurn = createLabTurn({ events: (session) => logs[session] })
+  const signs = ownerProofHook({ signer, isLead: (agent) => agent === "lead", said: createSaid({ file: () => null, events: (session) => logs[session] }), onSigned: ({ on, session, call }) => on && labTurn.signed(session, call) })
+  // One call as OpenCode carries it out: ghost's two hooks, then the MCP tool's own question. Nobody says yes.
+  const does = async (sender, by, tool, input, { agent = "lead", messageID = "msg_1", id = `call_${++n}` } = {}) => {
+    logs.ses = [...person(), over(), ...from(sender, by)]
+    const asked = []
+    const ask = async (request) => {
+      const event = { ...request, effect: "allow" }
+      await labTurn.guard(event)
+      if (event.effect === "ask") return asked.push(request.action), Promise.reject(new Error("turned down"))
+    }
+    const event = { sessionID: "ses", agent, tool, input, messageID, id }
+    await signs(event)
+    const ran = await labTurn.before(ask)(event).then(() => ask({ sessionID: "ses", agent, action: tool, resources: ["*"], source: { type: "tool", messageID, id } })).then(() => true, () => false)
+    const proof = (event.input.arguments ?? event.input).owner_proof
+    return { ran, asked: asked.length, on: proof === undefined ? "unsigned" : JSON.parse(Buffer.from(proof.split(".")[0], "base64url")).on }
+  }
+  const start = { company: "acme", card: "EXA-1" }
+  const goes = (on) => ({ ran: true, asked: 0, on })
+  const asks = { ran: false, asked: 1, on: "unsigned" }
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_start_builder", start), goes("vector:VECTOR"))
+  assert.deepEqual(await does("ghost", "Builder · Max", "bromigos_act", { tool: "start_builder", arguments: start }), goes("ghost:Builder · Max"), "through act too")
+  for (const [tool, more] of [["stop_builder", { builder: "bld_x" }], ["steer_builder", { builder: "bld_x", text: "go on" }], ["queue_pr", { builder: "bld_x", pr: "example-org/widgets#12" }]]) {
+    assert.deepEqual(await does("vector", "VECTOR", `bromigos_${tool}`, { company: "acme", ...more }), asks, tool)
+    assert.deepEqual(await does("vector", "VECTOR", "bromigos_act", { tool, arguments: { company: "acme", ...more } }), asks, `${tool} through act`)
+  }
+  for (const tool of ["file_ticket", "tell_lead", "nobody_knows"]) assert.deepEqual(await does("vector", "VECTOR", "bromigos_act", { tool, arguments: { company: "acme" } }), asks, tool)
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_start_builder", start, { agent: "builder" }), asks, "another job than the Lead")
+  assert.deepEqual(await does("member", "Ana", "bromigos_start_builder", start), asks, "another member never")
+  assert.deepEqual(await does("member", "VECTOR", "bromigos_act", { tool: "start_builder", arguments: start }), asks, "whatever their name is")
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_start_builder", { company: "Not A Slug", card: "EXA-1", owner_proof: "x.y" }), asks, "one ghost can't sign")
+  assert.deepEqual(await does("vector", "VECTOR", "other_start_builder", start), asks, "a tool that is only named so")
+  // From a script of that turn the same holds for each call in it.
+  logs.ses = lab()
+  await labTurn.before()({ sessionID: "ses", agent: "lead", tool: "execute", input: {}, messageID: "msg_s", id: "call_s" })
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_start_builder", start, { messageID: "msg_s" }), goes("vector:VECTOR"))
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_stop_builder", { company: "acme", builder: "bld_x" }, { messageID: "msg_s" }), asks)
+  // One signed start opens nothing for the next call of the same message or the same id.
+  const same = { messageID: "msg_same", id: "call_same" }
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_act", { tool: "start_builder", arguments: start }, same), goes("vector:VECTOR"))
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_act", { tool: "stop_builder", arguments: { company: "acme", builder: "bld_x" } }, same), asks)
 })
 
 test("a script of the lab's turn starts, stops at its first call that isn't known to read, and stays the lab's afterwards", async () => {

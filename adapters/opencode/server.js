@@ -365,6 +365,8 @@ export async function setup(ctx) {
             const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
             return folder && own !== PERSONAL ? own : null
           },
+          // A start signed as the Lead's own act asks nobody (lib/labturn.js).
+          onSigned: ({ on, session, call }) => on && hub.labTurn.signed(session, call),
         }),
       ),
     )
