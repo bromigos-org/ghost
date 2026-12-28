@@ -52,6 +52,8 @@ export const CAPABILITIES = {
   control: { state: "not_enabled", say: "Not enabled.", open: null },
 }
 
+const MESSAGES = { state: "available", say: "It reads a message between its steps, or starts a turn with it. The answer comes back.", open: null }
+
 // The store's uuid for a ghost session: the same for the same session on every pass and every computer.
 export function sessionUuid(session) {
   const hex = crypto.createHash("sha256").update(`ghost.session.v1|${session}`).digest("hex")
@@ -85,12 +87,12 @@ const paneOf = (session) => session.replace(/[^A-Za-z0-9._:%-]/g, "-").replace(/
 // The store's events for one session's new log events. `started` is the session.started event (from this
 // pass or an earlier one); null when the log has none, so nothing goes up for it yet.
 // Nothing is built on an anchor the store would refuse (parseAnchor).
-export function storeEvents(events, { started, machine, shareTitles = false }) {
+export function storeEvents(events, { started, machine, shareTitles = false, messages = false }) {
   if (!started || started.data?.mirror) return []
   const anchor = checkedAnchor(started.session, machine)
   if (!anchor) return []
   const uuid = parseAnchor(anchor).session
-  const session = { anchor, kind: "interactive", origin: "interactive", capabilities: CAPABILITIES }
+  const session = { anchor, kind: "interactive", origin: "interactive", capabilities: messages ? { ...CAPABILITIES, message: MESSAGES } : CAPABILITIES }
   if (shareTitles) {
     session.share_titles = true
     const title = typeof started.data?.title === "string" ? started.data.title.trim().slice(0, 120) : ""
@@ -270,7 +272,7 @@ export async function sendBatch({ store, company, token, events, fetchImpl = fet
 // One pass over the events folder. Answers { sent, sessions, refused: [{ session, reason }], skipped, error }.
 // `token()` answers the access token to send (or null: nothing is sent). The cursor file keeps, per session,
 // the log's size and the last seq sent (by the log's file name), so an unchanged session costs one stat.
-export async function syncOnce({ eventsDir, cursorFile, store, token, machine, companyOf = companyResolver(), shareTitles = false, transcripts = false, fetchImpl = fetch }) {
+export async function syncOnce({ eventsDir, cursorFile, store, token, machine, companyOf = companyResolver(), shareTitles = false, transcripts = false, messages = false, fetchImpl = fetch }) {
   const result = { sent: 0, sessions: 0, refused: [], skipped: 0, error: null, ...(transcripts ? { lines: 0 } : {}) }
   const bearer = await token()
   if (!store || !bearer) return { ...result, error: bearer ? null : "signed_out" }
@@ -318,7 +320,7 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
     }
     const fresh = events.filter((event) => event.seq > entry.seq)
     const upTo = events.reduce((max, event) => Math.max(max, event.seq ?? 0), entry.seq)
-    const out = storeEvents(fresh, { started, machine, shareTitles })
+    const out = storeEvents(fresh, { started, machine, shareTitles, messages })
     const lines = transcripts ? transcriptLines(events.filter((event) => event.seq > (entry.lines ?? 0))) : []
     if (!work.has(company)) work.set(company, [])
     work.get(company).push({ name, session, anchor, out, upTo, size, lines })

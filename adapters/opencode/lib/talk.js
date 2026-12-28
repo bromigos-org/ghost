@@ -1,9 +1,9 @@
 // The `message_session` tool: a ghost session writes to another session on this computer, Claude Code's and Codex's among
-// them (packages/talk, docs/messages.md). And the messages kept for ghost's sessions while no ghost ran.
+// them, and to the work of its company's ghosts in the lab (packages/talk, docs/messages.md). And the messages kept for ghost's sessions while no ghost ran.
 
 import path from "node:path"
 import { controlPaths } from "../../../packages/control/src/index.js"
-import { createTalk, current, nameOf } from "../../../packages/talk/src/index.js"
+import { createLab, createTalk, current, nameOf } from "../../../packages/talk/src/index.js"
 import { waitsInRun } from "./runwait.js"
 
 export const TALK_TOOL = "message_session"
@@ -14,6 +14,8 @@ export const TALK_DESCRIPTION = [
   "What it answers wakes you later as a message: don't wait or check. Its session sees nothing of this one, so say all it needs. A session that isn't open",
   "gets it at its next start. Don't use it to answer a message you were just sent: what you say in your turn goes back by itself.",
 ].join(" ")
+const LAB_DESCRIPTION = " In the company's lab, `to` takes the work a ghost is on (GS-12, as `list` shows it): the ghost there reads it between its steps or at its next run. Ask only what it alone can know."
+const LAB_WORK = /^GS-\d{1,9}$/i
 
 export const TALK_INPUT = {
   type: "object",
@@ -21,6 +23,7 @@ export const TALK_INPUT = {
     action: { type: "string", enum: ["send", "list"], description: "default send" },
     to: { type: "string", description: "send: the session's id, or a part of its name that fits only one (default: the one that wrote to you last)" },
     text: { type: "string", description: "send: the message" },
+    answers: { type: "string", description: "send: the id (msg_…) of the question this answers, when several came at once" },
   },
   additionalProperties: false,
 }
@@ -28,12 +31,17 @@ export const TALK_INPUT = {
 // How long a session counts as waiting for what another one says to its message: that one need not answer at all.
 export const ANSWER_MS = 30 * 60_000
 
-export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?? process.env, codex, now = Date.now }) {
+// account: createAccountSync's, with ghost.json's "account"; null without.
+export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?? process.env, codex, account = null, active, onError, now = Date.now }) {
   if (!options.events) return null
   const talk = createTalk({ stateDir: path.dirname(options.events), paths: controlPaths(controlEnv), config: { company: options.company ?? null, companyFolders: options.companyFolders ?? {} }, codex })
+  const mail = account ? createLab({ stateDir: path.dirname(options.events), account: options.account, token: account.token, machine: account.machine, companyOf: account.companyOf, talk, active, onError }) : null
+  const lab = mail?.on ? mail : null
   const asked = new Map() // session -> the messages it sent whose answer would wake it: [{ id, to, at }]
 
   return {
+    lab: mail,
+    description: `${TALK_DESCRIPTION}${lab ? LAB_DESCRIPTION : ""}`,
     // Whether an answer to a message of this session is still to come. Only another tool's session writes back by
     // itself; one that isn't open has not even read it.
     wakes(sessionID) {
@@ -45,7 +53,7 @@ export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?
       return left.length > 0
     },
 
-    async execute({ action = "send", to, text }, { sessionID }) {
+    async execute({ action = "send", to, text, answers }, { sessionID }) {
       const info = await ctx().session.get({ sessionID }).catch(() => null)
       const session = info?.data ?? info
       const folder = session?.location?.directory
@@ -54,7 +62,19 @@ export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?
       const me = { address: sessionID, tool: "ghost", folder, name: nameOf({ tool: "ghost", job: "lead", title: session.title }) }
       if (action === "list") {
         const shown = current(await talk.all(me)).slice(0, 40)
-        return shown.map((one) => talk.describe(one, me)).join("\n")
+        // A lab that doesn't answer leaves this computer's sessions out of nothing.
+        const work = lab ? await lab.work(folder).catch((error) => [`(The lab's work can't be listed now: ${error.message})`]) : []
+        return [...shown.map((one) => talk.describe(one, me)), ...work].join("\n")
+      }
+      if (answers) {
+        if (!lab) throw new Error("No question has come here from a lab.")
+        return `Your answer went to ${await lab.answer(me, { answers, text })}.`
+      }
+      if (LAB_WORK.test(to ?? "")) {
+        if (!lab) throw new Error("This ghost has no lab to write to: ghost.json's \"account\" needs \"messages\": true.")
+        const sent = await lab.send(me, { to, text })
+        if (sent.answered) return `It had asked this session: your message went to ${sent.answered} as the answer.`
+        return `${sent.state === "held" ? "Too many messages went there lately: it is held until an owner lets it through." : (sent.say ?? "Sent. The ghost there reads it before its next step, or at its next run if that starts within a day.")} The answer wakes you as a message; without one you hear that after a day.`
       }
       const wrote = to ? null : talk.store.list().findLast((message) => message.to === sessionID && message.from.address)
       if (!to && !wrote) throw new Error("No session has written to this one. Say which one in `to`; `list` shows them.")

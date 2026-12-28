@@ -667,11 +667,14 @@ the session's registration and its state (waiting, working, needs you, finished:
 `ghost:<machine>/<uuid>`: the machine a hash of `/etc/machine-id` (the same one `bromigos ghosts register`
 uses), the uuid derived from ghost's session id. The store keeps it under the account your token names,
 and only that account writes to it. Nothing you or the model said, no file and no folder goes up unless you
-turn on `transcripts` or `history` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
+turn on `transcripts`, `history` or `messages` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
 (`companyFolders`, `GHOST_COMPANY`, `company`); a `personal` one stays on this computer, as do the Claude
 Code and Codex sessions ghost mirrors (their own hooks register those). The log on disk is the source, so
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
+
+With `"messages": true` your company's ghosts, VECTOR and its people can write to these sessions, and what a session says in
+answer goes back to them, where the company can read it ([messages](messages.md#with-your-companys-lab)). Off by default.
 
 ### Following the work you started
 
@@ -729,8 +732,8 @@ is none, and puts `~/.local/bin` on your PATH. It:
    network extension. A Tailscale on another network is switched only with `--switch-network`;
 4. gets the lab gateway's address and key, kept as `ghost setup --gateway` keeps them;
 5. turns on `account` (your sessions in BRODEC, with `transcripts` and `history`, so `ghost continue` has them
-   whole on your other computers; it says what goes up) and sets `company`. What you set yourself stays:
-   `history: false`, `transcripts: false` (which leaves `history` off too), another `company`, or
+   whole on your other computers, and `messages`, so your company's ghosts can write to them; it says what goes up) and sets `company`. What you set yourself stays:
+   `history: false`, `messages: false`, `transcripts: false` (which leaves the other two off too), another `company`, or
    `account: false`;
 6. makes this computer's hand-off key and has the companies you own take it (`ghost handoff key --register`
    does this step alone). Only the public half leaves the computer;

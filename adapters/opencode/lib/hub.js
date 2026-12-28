@@ -20,6 +20,7 @@ import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
 import { createCutOff } from "./cutoff.js"
 import { createTalkTool } from "./talk.js"
+import { waitsInRun } from "./runwait.js"
 import { permissionRules } from "./permissions.js"
 import { fromAgentId, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
@@ -191,7 +192,10 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
       .catch((error) => console.error(`ghost: sessions cut off could not be marked: ${error.message}`))
 
   // Messages between this computer's sessions (lib/talk.js); what waited while no ghost ran goes to ghost's sessions now.
-  hub.talk = createTalkTool({ options, ctx: hub.ctx })
+  // With an account, also those of the company's lab (packages/talk lab.js): kept by the process with the control socket.
+  const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
+  hub.talk = createTalkTool({ options, ctx: hub.ctx, account, active: () => !control || control.isPrimary(), onError: (error) => console.error(`ghost: messages from your lab: ${error.message}`) })
+  let labWatch = null
 
   // What will wake a session that has gone quiet (packages/session wakes.js), the one place that knows it. OpenCode's own
   // background shells and child sessions are the asker's to see; a job in line, one still starting, or one that runs in
@@ -324,7 +328,6 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         mirrorWatch = hub.mirror.watch({ active })
         mirrorWatch.first.then(make)
       }
-      const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
       if (account && !accountWatch) {
         accountWatch = account.watch({
           active: () => !control || control.isPrimary(),
@@ -333,7 +336,12 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
           },
           onError: (error) => console.error(`ghost: sessions to your account: ${error.message}`),
         })
-        offAccount = log.subscribe(() => accountWatch?.nudge())
+        offAccount = log.subscribe((event) => {
+          accountWatch?.nudge()
+          if (labWatch) hub.talk.lab.seen(event)
+        })
+        // `ghost run` ends with its own work; it takes no messages.
+        if (hub.talk?.lab && !waitsInRun()) labWatch = hub.talk.lab.watch()
       }
       subscribe()
     }
@@ -357,6 +365,9 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         hub.runWait = null
         offMade()
         offAccount()
+        hub.talk?.lab?.stop()
+        await labWatch
+        labWatch = null
         await accountWatch?.stop()
         accountWatch = null
         importer?.stop()

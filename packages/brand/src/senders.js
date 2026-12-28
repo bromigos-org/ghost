@@ -18,6 +18,7 @@ export const BADGES = {
   session: { nerd: "\uf120 ", emoji: "💻", plain: "⧉", tone: "info" },
   vector: { nerd: "◆", emoji: "🔷", plain: "◆", tone: "accent" },
   ghost: { nerd: "\ueefe", emoji: "👻", plain: "·", tone: "violet" },
+  member: { nerd: "\uf0c0", emoji: "👥", plain: "○", tone: "ink2" },
   script: { nerd: "\uf1c9", emoji: "📜", plain: "»", tone: "ink3" },
 }
 export const ICONS = ["nerd", "emoji", "plain"]

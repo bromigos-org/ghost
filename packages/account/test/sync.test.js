@@ -123,13 +123,14 @@ test("this computer's id is a hash of its machine id, or one made once and kept"
 test("ghost.json account: off by default, checked, GHOST_STORE_URL overrides", () => {
   assert.equal(accountConfig({}, { env: {} }), null)
   assert.equal(accountConfig({ account: false }, { env: { GHOST_STORE_URL: "https://s.example.org" } }), null)
-  assert.deepEqual(accountConfig({ account: { store: "https://s.example.org/" } }, { env: {} }), { store: "https://s.example.org", shareTitles: false, transcripts: false, history: false })
-  assert.deepEqual(accountConfig({}, { env: { GHOST_STORE_URL: "https://t.example.org" } }), { store: "https://t.example.org", shareTitles: false, transcripts: false, history: false })
+  assert.deepEqual(accountConfig({ account: { store: "https://s.example.org/" } }, { env: {} }), { store: "https://s.example.org", shareTitles: false, transcripts: false, history: false, messages: false })
+  assert.deepEqual(accountConfig({}, { env: { GHOST_STORE_URL: "https://t.example.org" } }), { store: "https://t.example.org", shareTitles: false, transcripts: false, history: false, messages: false })
   assert.throws(() => accountConfig({ account: { store: "https://x", history: "yes" } }, { env: {} }), /account.history" is true or false/)
   assert.throws(() => accountConfig({ account: { store: "ftp://x" } }, { env: {} }), /account.store/)
   assert.throws(() => accountConfig({ account: { store: "https://user:pw@x" } }, { env: {} }), /account.store/)
   assert.throws(() => accountConfig({ account: { url: "https://x" } }, { env: {} }), /has no "url"/)
   assert.throws(() => accountConfig({ account: { store: "https://x", shareTitles: "yes" } }, { env: {} }), /shareTitles/)
+  assert.throws(() => accountConfig({ account: { store: "https://x", messages: "yes" } }, { env: {} }), /account.messages" is true or false/)
 })
 
 test("ghost sync sends now and says what it did; the plugin's sync is off without a store", async () => {
