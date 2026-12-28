@@ -3,12 +3,12 @@ import fs from "node:fs"
 import path from "node:path"
 import test from "node:test"
 import { tempDir } from "../../../test/temp.js"
-import { BADGES, badgeOf, colourOf, ICONS, iconSet } from "../../../packages/brand/src/senders.js"
+import { BADGES, badgeOf, colourOf, ICONS, iconSet, roleOf } from "../../../packages/brand/src/senders.js"
 import { contrast, MARKS, terminal, TOKENS } from "../../../packages/brand/src/index.js"
 import { programAtWork } from "../../../packages/account/src/said.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
-import { messageRows } from "../lib/rows.js"
-import { namedIn, ownWords, sendersMessage, sentBy, wroteIt } from "../lib/senders.js"
+import { endRows, messageRows } from "../lib/rows.js"
+import { ghostsNote, monitorsNote, namedIn, ownWords, sendersMessage, sentBy, withoutIds, wroteIt } from "../lib/senders.js"
 import { STEER_SCHEMA } from "../../../packages/session/src/index.js"
 import { applySteer } from "../server.js"
 import { createTranslator } from "../lib/translate.js"
@@ -100,4 +100,48 @@ test("a row on the screen is a message only by its very words, and the same word
   const root = node({}, first, others, answer, second, node({ placeholder: "" }, node({ plainText: "yes" })))
   const rows = messageRows(root, [{ id: "1", type: "user", text: "yes" }, { id: "2", type: "synthetic", text, description, metadata }, { id: "3", type: "user", text: "yes" }, { id: "4", type: "synthetic", description: "a shell ended", metadata: {} }])
   assert.deepEqual(rows.map(({ message, node }) => [message.id, node]), [["3", second.getChildren()[0]], ["2", others], ["1", first.getChildren()[0]]])
+})
+
+test("what ghost says about a helper, a queued job or a monitor stands under their name, and no id reaches the drawn line", () => {
+  const drawn = (note) => [note.description, note.metadata.ghostShift.said].join("\n")
+  const monitor = { id: "mon_abcdef12", session: "ses_lead01", description: "finished runs" }
+  const notes = {
+    stopped: ghostsNote("ses_lead01", "ghost: Scout · Finn (session ses_1234567890) was ended because its time was up (8 min).", { name: "Scout · Finn", job: "scout", session: "ses_1234567890", end: "overtime", said: "Stopped: its time was up (8 min)." }),
+    working: ghostsNote("ses_lead01", "ghost: Scout · Finn (session ses_1234567890) is still working.", { name: "Scout · Finn", job: "scout", session: "ses_1234567890", said: "Still working.", quiet: true }),
+    answer: ghostsNote("ses_lead01", "Answer from the Builder (session ses_1234567890):\n\nSee page:acme/pg_abcdefgh12.", { name: "Builder · Max", job: "builder", session: "ses_1234567890", said: "See page:acme/pg_abcdefgh12.", answer: true }),
+    queued: ghostsNote("ses_lead01", "The job did not start: request req_abcdefgh12 failed.", { name: "Builder", job: "builder" }),
+    monitor: monitorsNote(monitor, "Monitor mon_abcdef12 (finished runs): run ses_1234567890 done", "run ses_1234567890 done"),
+  }
+  for (const [kind, note] of Object.entries(notes)) {
+    assert.doesNotMatch(drawn(note), /\b(?:ses|pg|mon|req)_/, kind)
+    assert.doesNotMatch(drawn(note), /ghost:/, kind)
+    assert.match(note.text, /\b(?:ses|mon|req)_/, `${kind}: the model still gets it`)
+    assert.equal(note.metadata.ghostShift.from.kind, "ghost", `${kind}: ghost's note, not the person's words`)
+    assert.ok(sentBy(note.metadata).note, kind)
+  }
+  assert.match(notes.stopped.description, /Scout · Finn · /)
+  assert.match(notes.monitor.description, /Monitor · finished runs · /)
+  assert.deepEqual([notes.working.resume, notes.working.metadata.ghostShift.quiet, "resume" in notes.stopped], [false, true, false])
+  assert.deepEqual(["stopped", "answer", "monitor"].map((kind) => roleOf({ kind: "ghost" }, sentBy(notes[kind].metadata).note)), ["note", "answer", "Machine report"])
+  assert.deepEqual([roleOf({ kind: "session" }), roleOf({ kind: "person" })], ["Program", ""])
+  assert.deepEqual([badgeOf({ kind: "ghost", name: "Scout · Finn" }, { icons: "emoji", job: "scout" }).symbol, badgeOf({ kind: "ghost", name: "Scout · Finn" }, { icons: "emoji" }).symbol], [MARKS.scout.glyph, "👻"])
+})
+
+test("an id in a sentence becomes what it is, one that only names a thing goes whole, and other words stay", () => {
+  assert.equal(withoutIds("Look at session ses_1234567890 and page:acme/pg_abcdefgh12 (monitor mon_abcdef12)."), "Look at a session and a page.")
+  for (const text of ["run_records of today", "a pg_restore of it", "call_me later", "ses_x"]) assert.equal(withoutIds(text), text)
+})
+
+test("OpenCode's own line for a helper that ended is found by its message, cut or whole", () => {
+  const node = (props, ...kids) => {
+    const made = { ...props, getChildren: () => kids }
+    for (const kid of kids) kid.parent = made
+    return made
+  }
+  const cut = node({ plainText: "↳ Scout finished · Scout · Finn · How to at…" })
+  const other = node({ plainText: "↳ Scout finished · something else" })
+  const root = node({}, node({}, cut), node({}, other), node({}, node({ plainText: "↳ no such line" })))
+  const message = { id: "m1", type: "synthetic", description: "Scout · Finn · How to attach a page", metadata: { source: "subagent" } }
+  assert.deepEqual(endRows(root, [message, { id: "m2", type: "synthetic", description: "Scout · Finn", metadata: {} }]).map(({ message, text }) => [message.id, text]), [["m1", cut]])
+  assert.deepEqual(endRows(root, []), [])
 })

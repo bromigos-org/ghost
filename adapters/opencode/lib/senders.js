@@ -19,6 +19,40 @@ export const sendersMessage = (sessionID, text, from, { now = Date.now, before =
 // The metadata of what ghost itself writes to a session in the person's place (a task for a job, a job's result, a limit).
 export const ownWords = (name = "ghost") => ({ ghostShift: { from: { kind: "ghost", name } } })
 
+// What ghost says about somebody or something (a helper it stopped, a job that didn't start), or passes on from a helper: on
+// the screen under their own name and mark, not ghost's. `text` is the model's, ids and all; the person sees `said`, never
+// the text. `end`: how a helper was ended ("overtime", "no_result"), which the crew list shows too. `quiet`: it is
+// read with the next turn and starts none (lib/runwait.js).
+export const ghostsNote = (sessionID, text, { name, job = null, said = text, session = null, end = null, answer = false, monitor = null, quiet = false }, { now = Date.now } = {}) => {
+  const shown = withoutIds(said)
+  const from = { kind: "ghost", name }
+  const more = moreLines(shown)
+  return {
+    sessionID,
+    text,
+    description: `${badgeOf(from, { job }).symbol} ${name} · ${clock(now())}  ${firstLine(shown)}${more ? `  + ${more} line${more === 1 ? "" : "s"}` : ""}`,
+    metadata: { ghostShift: { from, said: shown, note: { job, session, end, ...(answer ? { answer } : {}), ...(monitor ? { monitor } : {}) }, ...(quiet ? { quiet } : {}) } },
+    ...(quiet ? { resume: false } : {}),
+  }
+}
+
+// The one rule for ids: the model gets them, a person never sees one on a drawn line. What only names one goes whole
+// ("(session ses_...)"), one in a sentence becomes what it is. An id has a digit in it: `run_records` and `pg_restore` are words.
+const KINDS = { ses: "a session", pg: "a page", mon: "a monitor", req: "a question", bld: "a builder", msg: "a message", run: "a run", prt: "a part", call: "a call", frm: "a question", per: "a question" }
+export const IDS = new RegExp(`\\b(?:${Object.keys(KINDS).join("|")})_(?=[\\w-]*\\d)[A-Za-z0-9][\\w-]{5,}`, "g")
+const REF = String.raw`(?:\w+:[\w-]+\/)?`
+export const withoutIds = (text) =>
+  String(text)
+    .replace(new RegExp(String.raw`\s*\((?:its |the )?(?:session|page|monitor|run|question)?:?\s*` + `${REF}${IDS.source}` + String.raw`\)`, "gi"), "")
+    .replace(new RegExp(`(?:\\b(?:session|page|monitor|run|question)\\s+)?${REF}(${IDS.source})`, "gi"), (all, id) => KINDS[id.split("_")[0]])
+
+// What a monitor brings: "Monitor · 20 finished runs", then what it printed.
+export const monitorsNote = (monitor, text, said) => {
+  const about = monitor.description.replace(/[^\p{L}\p{N} ._-]+/gu, " ").replace(/\s+/g, " ").trim()
+  const name = ["Monitor", about.length > 28 ? about.slice(0, 28).replace(/\s+\S*$/, "") : about].filter(Boolean).join(" · ")
+  return ghostsNote(monitor.session, text, { name, said, monitor: monitor.id })
+}
+
 const fromIn = (metadata) => {
   const from = metadata?.ghostShift?.from
   return from && isSender(from.kind) && isProgram(from.name) ? { kind: from.kind, name: from.name } : null
@@ -39,9 +73,10 @@ export function wroteIt({ text = "", metadata }, { first = false, by = null } = 
 // The record's names, by message: a message's id is the one it waited in the inbox with.
 export const namedIn = (events) => new Map(events.flatMap(({ type, data }) => (type === "message.user" && data?.by && data.inbox ? [[data.inbox, data.by]] : [])))
 
-// { from, said } of such a message's metadata, or null: any other message.
+// { from, said, note? } of such a message's metadata, or null: any other message. `note`: ghost's own, about somebody.
 export function sentBy(metadata) {
   const from = fromIn(metadata)
   const said = metadata?.ghostShift?.said
-  return from && typeof said === "string" ? { from, said } : null
+  const note = metadata?.ghostShift?.note
+  return from && typeof said === "string" ? { from, said, ...(note && from.kind === "ghost" ? { note } : {}) } : null
 }

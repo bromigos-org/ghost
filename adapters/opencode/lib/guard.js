@@ -17,10 +17,10 @@
 // it escalates.
 
 import { createGuard, doneSoFar, guardMessage } from "../../../packages/guard/src/index.js"
-import { getJob, isLab, parseRung, pickId, resolve } from "../../../packages/jobs/src/index.js"
+import { displayName, getJob, isLab, parseRung, pickId, resolve } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import { waitsInRun } from "./runwait.js"
-import { ownWords } from "./senders.js"
+import { ghostsNote, ownWords } from "./senders.js"
 
 // How long before an end the person set a helper is asked for its answer: the three that were cut on 27 December 2026 took 1.1
 // to 1.9 minutes to give theirs.
@@ -34,9 +34,9 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   const ends = new Map() // helper session -> the timers of the end the person set
   const ending = new Map() // helper session -> the action that ends it
 
-  const say = async (session, text, more = {}) => {
+  const say = async (session, text) => {
     translator?.expectMessage(session, text, "ghost")
-    await ctx().session.prompt({ sessionID: session, text, metadata: ownWords(), ...more })
+    await ctx().session.prompt({ sessionID: session, text, metadata: ownWords() })
   }
 
   // A stronger model for the job: its chain without the lab's models, the current one, or an out plan.
@@ -58,11 +58,21 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   }
 
   const nameOf = (job) => (job ? getJob(job)?.name : null) ?? "The session"
+  // A helper by its job and its own name in this session ("Scout · Finn").
+  async function whoIs(session, action) {
+    const info = await ctx().session.get?.({ sessionID: session })?.catch(() => null)
+    const name = (info?.data ?? info)?.metadata?.ghostShift?.name
+    return action.job && name ? displayName(action.job, null, { name }) : nameOf(action.job)
+  }
+
+  // About a helper, to whoever sent it: the model gets its session to go on with, and what to do; the person who it is and why.
+  const about = (session, action, { name, text, ...note }) =>
+    ctx().session.synthetic(ghostsNote(action.parent, `ghost: ${name} (session ${session}) ${text}`, { name, job: action.job, session, ...note }))
 
   // The two that end a helper: no_result and overtime.
   async function helperEnds(session, action) {
     await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, ...(action.kind === "no_result" ? { of: action.of, how: action.how, since: action.since } : action.until ? { until: action.until } : { most: action.most }), action: action.action, to: null }, { actor: "ghost" })
-    if (action.action === "go_on") return say(action.parent, `ghost: ${nameOf(action.job)} (session ${session}) is still working: ${doneSoFar(action.done)}. ${goesOn(action)}`, { resume: false, metadata: { ghostShift: { ...ownWords().ghostShift, quiet: true } } })
+    if (action.action === "go_on") return about(session, action, { name: await whoIs(session, action), text: `is still working: ${doneSoFar(action.done)}. ${goesOn(action)}`, said: `Still working: ${doneSoFar(action.done)}. The ${action.count} min of its brief are over; it goes on, for ${action.most} min in all at most.`, quiet: true })
     if (action.action === "stop") return ctx().session.interrupt({ sessionID: session }).catch(() => {})
     if (action.action === "finish") ending.set(session, action)
     return say(session, guardMessage(action))
@@ -114,8 +124,10 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     if (!action) return
     ending.delete(session)
     const last = outcome === "succeeded" ? null : translator?.lastText?.(session)
-    await log.emit(session, "note", { text: `${nameOf(action.job)} was ended: ${whyEnded(action)}.` }, { actor: "ghost" })
-    await say(action.parent, `ghost: ${nameOf(action.job)} (session ${session}) was ended because ${whyEnded(action)}. ${outcome === "succeeded" ? "Its answer says what it had." : last ? `It did not finish an answer. Its last words: ${last}` : "It gave no answer."} ${whatNext[action.loop ? "loop" : action.kind]}`)
+    const name = await whoIs(session, action)
+    const left = outcome === "succeeded" ? "Its answer says what it had." : last ? `It did not finish an answer. Its last words: ${last}` : "It gave no answer."
+    await log.emit(session, "note", { text: `${name} was ended: ${whyEnded(action)}.` }, { actor: "ghost" })
+    await about(session, action, { name, end: action.kind, text: `was ended because ${whyEnded(action)}. ${left} ${whatNext[action.loop ? "loop" : action.kind]}`, said: `Stopped: ${action.until ? `you needed it by ${action.until}` : whyEnded(action)}. ${left}` })
   }
 
   async function act(session, action) {

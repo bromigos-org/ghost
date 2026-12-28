@@ -187,7 +187,12 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "session.inbox.enqueued": async (data) => {
       const item = data.item ?? {}
       const sent = item.type === "synthetic" ? sentBy(item.payload?.metadata) : null
-      if (sent) {
+      if (sent?.note && !sent.note.monitor) {
+        const text = String(item.payload.text ?? "")
+        onMessage({ session: data.sessionID, text, actor: "ghost" })
+        return emit(data.sessionID, "message.user", { text: redact(text), ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "ghost")
+      }
+      if (sent && !sent.note) {
         onMessage({ session: data.sessionID, text: sent.said, actor: "remote" })
         return emit(data.sessionID, "message.user", { text: redact(sent.said), by: sent.from.name, sender: sent.from.kind, ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "remote")
       }

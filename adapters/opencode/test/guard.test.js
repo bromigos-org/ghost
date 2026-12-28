@@ -10,6 +10,7 @@ function rig(options = {}) {
   const ctx = {
     session: {
       prompt: async ({ sessionID, text }) => calls.push(sessionID === "s1" ? ["prompt", text] : ["prompt", text, sessionID]),
+      synthetic: async ({ sessionID, text }) => calls.push(sessionID === "s1" ? ["prompt", text] : ["prompt", text, sessionID]),
       switchModel: async ({ model }) => calls.push(["switch", model.id]),
       interrupt: async () => calls.push(["interrupt"]),
     },
@@ -203,7 +204,7 @@ test("a helper past its brief's time is asked for its answer at the end of it, a
   let now = Date.parse("2026-01-01T10:00:00Z")
   const log = createEventLog({ sinks: [sink], now: () => new Date(now).toISOString() })
   const calls = []
-  const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => {} } }
+  const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), synthetic: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => {} } }
   const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log })
   await log.emit("lead", "job.delegated", { child: "s1", brief: { stopWhen: "After one pass or 8 minutes" } }, { actor: "engine" })
   for (const [type, data] of [["session.started", { job: "researcher", model: "local", parent: "lead" }], ["run.started", {}]]) await log.emit("s1", type, data, { actor: "engine" })
@@ -255,7 +256,7 @@ test("a helper past its time that gets on is left to it: the Lead gets one line 
   const log = createEventLog({ sinks: [sink], now: () => new Date(now).toISOString() })
   const calls = []
   const kept = []
-  const ctx = { session: { prompt: async (input) => calls.push(input), interrupt: async () => {} } }
+  const ctx = { session: { prompt: async (input) => calls.push(input), synthetic: async (input) => calls.push(input), interrupt: async () => {} } }
   const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, usual: { took: (entry) => kept.push(entry) } })
   await log.emit("lead", "job.delegated", { child: "s1", minutes: 8, most: 20, brief: { stopWhen: "After 8 minutes" } }, { actor: "engine" })
   for (const [type, data] of [["session.started", { job: "scout", model: "local", parent: "lead" }], ["run.started", {}]]) await log.emit("s1", type, data, { actor: "engine" })
@@ -277,7 +278,7 @@ test("the end the person set: a helper that gets on is asked before it and stopp
     const sink = memorySink()
     const log = createEventLog({ sinks: [sink] })
     const emit = (session, type, data) => log.emit(session, type, data, { actor: "engine" })
-    const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => (calls.push(["stopped"]), emit("s1", "run.ended", { outcome })) } }
+    const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), synthetic: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => (calls.push(["stopped"]), emit("s1", "run.ended", { outcome })) } }
     const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, options: { mode: "off" }, translator: { expectMessage() {}, lastText: () => "Nine of twelve." } })
     await emit("lead", "job.delegated", { child: "s1", job: "scout", model: "local", until: new Date(Date.now() + 200).toISOString(), brief: { stopWhen: "1 minutes", until: "19:45" } })
     await emit("s1", "session.started", { job: "scout", model: "local", parent: "lead" })

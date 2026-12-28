@@ -36,4 +36,27 @@ export function messageRows(root, messages) {
   return rows
 }
 
+// [{ message, node, text }]: OpenCode's one line for a job that ended ("↳ Scout finished · Scout · Finn · How to attach…"),
+// newest first. It is cut to the screen's width, so what it starts with has to do; `text` is the node that holds it.
+export function endRows(root, messages) {
+  const ends = messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "subagent" && message.description)
+  if (!ends.length) return []
+  const rows = []
+  const nodes = all(root, (node) => /^[↳!] /.test(node.plainText ?? ""), [])
+  for (const node of nodes.reverse()) {
+    const said = /^[↳!] .+? (?:finished|failed|cancelled|\w+)(?: · (.*?)…?)?$/su.exec(node.plainText)?.[1]
+    const at = said === undefined ? -1 : ends.findLastIndex((message) => message.description.startsWith(said.trimEnd()))
+    if (at < 0 || !node.parent) continue
+    rows.push({ message: ends.splice(at, 1)[0], node: node.parent, text: node })
+  }
+  return rows
+}
+
+function all(node, fits, found, depth = 0) {
+  if (!node || depth > 60 || typeof node.placeholder === "string") return found
+  if (typeof node.plainText === "string" && fits(node)) found.push(node)
+  for (const child of children(node)) all(child, fits, found, depth + 1)
+  return found
+}
+
 export const barred = (node) => Array.isArray(node?.border) && node.border.length === 1 && node.border[0] === "left"

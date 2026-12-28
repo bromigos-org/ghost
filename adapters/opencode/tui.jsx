@@ -20,6 +20,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { TextRenderable } from "@opentui/core"
 import { barLines } from "../../packages/company/src/index.js"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
+import { topicOf } from "../../packages/delegate/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
 import { createKeys, noteTyped, TYPED } from "../../packages/account/src/said.js"
 import fs from "node:fs"
@@ -28,9 +29,12 @@ import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
 import { startScreen as startLayout } from "../../packages/brand/src/start.js"
 import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 import { goesThere, openedFor } from "./lib/opened.js"
-import { messageRows } from "./lib/rows.js"
-import { namedIn, OLD_LABEL, sentBy, wroteIt } from "./lib/senders.js"
-import { badgeOf, clock, colourOf } from "../../packages/brand/src/senders.js"
+import { endRows, messageRows } from "./lib/rows.js"
+import { claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
+import { callsOf, stepLines } from "./lib/doing.js"
+import { ticketTitles, titled } from "./lib/refs.js"
+import { namedIn, OLD_LABEL, sentBy, withoutIds, wroteIt } from "./lib/senders.js"
+import { badgeOf, roleOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
 import { nothingIn, NOTES, progressOf } from "../../packages/guard/src/index.js"
 
@@ -41,7 +45,7 @@ function whoOf(session) {
   const found = meta?.job ? { job: meta.job, lane: meta.lane ?? null } : session?.agent ? fromAgentId(session.agent) : null
   const job = found?.job && getJob(found.job) ? found.job : "lead"
   const name = typeof meta?.name === "string" ? meta.name : null
-  const topic = typeof meta?.topic === "string" ? meta.topic : null
+  const topic = typeof meta?.topic === "string" ? topicOf(meta) : null
   return {
     job, lane: found?.lane ?? null, character: name ?? getJob(job).character, topic, mark: markOf(job),
     short: displayName(job, found?.lane, { name }), name: displayName(job, found?.lane, { name, topic }),
@@ -120,7 +124,7 @@ function PromptLine(props) {
   )
 }
 
-// The jobs under a session, newest first: every session below its root.
+// The sessions below a session's root: every helper that worked for it.
 function crewOf(context, sessionID) {
   if (!sessionID) return []
   const root = context.data.session.root(sessionID)
@@ -132,21 +136,68 @@ function crewOf(context, sessionID) {
     .map((session) => ({ session, who: whoOf(session), status: context.data.session.status(session.id) }))
 }
 
-const stateWords = (row) => (row.status === "running" ? "working" : row.session.outcome === "failed" ? "failed" : row.session.outcome === "interrupted" ? "stopped" : "done")
+// How ghost ended one (lib/guard.js).
+const ENDS = { overtime: "out of time", no_result: "got nowhere", repeat_call: "got nowhere", repeat_failure: "got nowhere", no_progress: "got nowhere" }
+const stateWords = (row, end) => (row.status === "running" ? "working" : ENDS[end] ?? { failed: "failed", interrupted: "stopped" }[row.session.outcome] ?? "done")
 const goalOf = (row) => (row.session.title ?? "").replace(/^[^:]*:\s*/, "")
 
-// A job's latest steps, from its own session's messages: each tool call with what it works on, and the
-// first line of what it wrote. Newest last.
-function stepsOf(context, sessionID, limit) {
+// The crew as lib/crew.js takes it: each helper's state, when it ended, whether the Lead has had its result since, and the
+// task it is for. All of it stands in the Lead's own messages and the helpers' sessions; `claims` in the goal's record.
+function helpersOf(context, sessionID, { now, claims }) {
+  const rows = crewOf(context, sessionID)
+  const root = sessionID && context.data.session.root(sessionID)
+  const messages = (root && context.data.session.message.list(root)) ?? []
+  const ends = new Map() // helper -> how ghost ended it
+  const requests = []
+  const queued = new Map() // the call that handed a job out and had to wait -> its brief
+  let turned = 0 // when the Lead last worked on
+  for (const message of messages) {
+    const at = message.time?.created ?? 0
+    const sent = message.type === "synthetic" ? sentBy(message.metadata) : null
+    if (sent?.note) {
+      if (sent.note.session && sent.note.end) ends.set(sent.note.session, { end: sent.note.end, at })
+      // It did not start after all.
+      if (!sent.note.session && sent.note.job) queued.delete([...queued].find(([, brief]) => brief.job === sent.note.job)?.[0])
+    } else if (sent) requests.push({ id: message.id, at, text: sent.said })
+    else if (message.type === "user" && wroteIt(message).from.kind !== "ghost") requests.push({ id: message.id, at, text: message.text })
+    if (message.type !== "assistant") continue
+    turned = Math.max(turned, at)
+    for (const part of message.content ?? [])
+      if (part?.type === "tool" && part.name === "delegate" && /^Queued /.test(part.state?.content?.[0]?.text ?? "")) queued.set(part.id, { ...part.state.input, at })
+  }
+  const helpers = rows.map((row) => {
+    const { session, who } = row
+    const meta = session.metadata?.ghostShift ?? {}
+    queued.delete(meta.call)
+    const ended = session.time?.idle ?? session.time?.updated ?? 0
+    // One that went on afterwards (continue_job) ended by itself the next time.
+    const last = ends.get(session.id)
+    const state = stateWords(row, last && last.at > ended - 60_000 ? last.end : null)
+    const progress = state === "working" ? progressIn(context, session, now) : null
+    return {
+      id: session.id, job: who.job, short: who.short, topic: who.topic, mark: who.mark, state, ended, taken: turned > ended,
+      minutes: progress?.minutes, stuck: progress?.stuck, task: taskOf({ id: session.id, created: session.time?.created ?? 0, task: meta.task }, { claims, requests }),
+    }
+  })
+  for (const [id, brief] of queued) {
+    if (!getJob(brief.job)) continue
+    helpers.push({ id, job: brief.job, short: getJob(brief.job).name, topic: topicOf(brief), mark: markOf(brief.job), state: "waiting", task: taskOf({ id, created: brief.at, task: brief.task }, { claims, requests }) })
+  }
+  return helpers
+}
+
+// A job's latest steps, from its own session's messages: what each call does in words, the same ones in a row counted
+// together, and the first line of what it wrote. Newest last.
+function stepsOf(context, sessionID, limit, titleOf) {
   const steps = []
   for (const message of context.data.session.message.list(sessionID) ?? []) {
     if (message?.type !== "assistant") continue
     for (const part of message.content ?? []) {
-      if (part?.type === "tool") steps.push({ tool: part.name, text: toolTarget(part), state: part.state?.status })
-      else if (part?.type === "text" && part.text?.trim()) steps.push({ text: part.text.trim().split("\n")[0] })
+      if (part?.type === "tool") steps.push(...callsOf(part))
+      else if (part?.type === "text" && part.text?.trim()) steps.push({ said: titled(part.text.trim().split("\n")[0], titleOf) })
     }
   }
-  return steps.slice(-limit)
+  return stepLines(steps, { titleOf }).slice(-limit)
 }
 
 // How long a helper has been at it, and how long without getting anywhere (packages/guard progressOf).
@@ -167,24 +218,24 @@ function progressIn(context, session, now) {
   return progressOf({ started: session.time?.created, calls, now })
 }
 
-// What a tool call works on, in a few words: its command, file, pattern, address or description.
-function toolTarget(part) {
-  const input = part.state?.input
-  if (!input || typeof input !== "object") return ""
-  const value = input.command ?? input.filePath ?? input.file_path ?? input.path ?? input.pattern ?? input.query ?? input.url ?? input.description ?? ""
-  // A command that starts by changing to the job's own folder says only what it runs there.
-  return String(value).replace(/\s+/g, " ").replace(/^cd \S+ && /, "")
-}
-
-const STEP_MARKS = { running: "⋯", streaming: "⋯", error: "✗" }
+const STEP_MARKS = { running: "⋯", error: "✗" }
 
 // session.composer.top: each job working now, with its latest steps under it, so the pane shows the work as it
 // happens: six steps with one job working, three each with two, the job alone with more.
 function Working(props) {
   // Keep notifications running even with the sidebar hidden.
-  props.useWork(() => props.sessionID)
+  const work = props.useWork(() => props.sessionID)
   const c = () => colours(props.context)
   const rows = createMemo(() => crewOf(props.context, props.sessionID).filter((row) => row.status === "running"))
+  // The tickets' titles, from the company's cards, read only while someone works, and from the work this session started.
+  const [groups, setGroups] = createSignal([])
+  const folder = createMemo(() => (rows().length ? props.context.data.session.get(props.sessionID)?.location?.directory : null))
+  createEffect(() => {
+    const where = folder()
+    if (where) onCleanup(untrack(() => props.feedFor(where).subscribe((state) => setGroups(state.tickets?.groups ?? []))))
+  })
+  const titles = createMemo(() => ticketTitles(groups(), work().items))
+  const titleOf = (key) => titles().get(key) ?? null
   // The shared work tracker loads each job's messages, including the steps shown here.
   const depth = () => (rows().length === 1 ? 6 : rows().length === 2 ? 3 : 0)
   return (
@@ -195,18 +246,17 @@ function Working(props) {
             <box flexDirection="column">
               <text fg={c().ink3} wrapMode="none">
                 <Mark context={props.context} mark={row.who.mark} />
-                <span style={{ fg: c().ink }}>{` ${goalOf(row).startsWith(row.who.topic) ? row.who.short : row.who.name}`}</span>
+                <span style={{ fg: c().ink }}>{` ${row.who.short}`}</span>
                 <span style={{ fg: c().info }}> working</span>
-                {` · ${goalOf(row)}`}
+                {` · ${row.who.topic ?? withoutIds(goalOf(row))}`}
               </text>
-              <For each={depth() ? stepsOf(props.context, row.session.id, depth()) : []}>
+              <For each={depth() ? stepsOf(props.context, row.session.id, depth(), titleOf) : []}>
                 {(step) => (
                   <text fg={c().ink3} wrapMode="none">
                     {"  "}
-                    <Show when={step.tool} fallback={<span style={{ fg: c().ink2 }}>{`│ ${step.text}`}</span>}>
+                    <Show when={!step.said} fallback={<span style={{ fg: c().ink2 }}>{`│ ${step.said}`}</span>}>
                       <span style={{ fg: step.state === "error" ? c().red : step.state === "completed" ? c().ink3 : c().info }}>{`${STEP_MARKS[step.state] ?? "·"} `}</span>
-                      <span style={{ fg: c().ink2 }}>{step.tool}</span>
-                      {step.text ? `  ${step.text}` : ""}
+                      <span style={{ fg: c().ink2 }}>{step.text}</span>
                       <Show when={step.state === "error"}>
                         <span style={{ fg: c().red }}> failed</span>
                       </Show>
@@ -225,44 +275,111 @@ function Working(props) {
   )
 }
 
-// sidebar.content: the crew, the Lead first, then every job that worked in this session.
+// The heading of a section of the side bar: a click folds it or opens it, and it says so under the pointer, with its key.
+function Heading(props) {
+  const [over, hover] = createSignal(false)
+  const words = () => (over() ? `${props.collapsed ? "open" : "fold"} · ${props.bind}` : props.words)
+  return (
+    <box onMouseUp={props.toggle} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? props.c.s2 : undefined}>
+      <text fg={props.c.ink} wrapMode="none">
+        <b>{`${props.collapsed ? "▸" : "▾"} ${props.title}`}</b>
+        <span style={{ fg: over() ? props.c.info : props.c.ink3 }}>{` · ${words()}`}</span>
+      </text>
+    </box>
+  )
+}
+
+// A line that opens something, or folds it again.
+function FoldLine(props) {
+  const [over, hover] = createSignal(false)
+  return (
+    <box onMouseUp={props.toggle} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)} backgroundColor={over() ? props.c.s2 : undefined}>
+      <text fg={over() ? props.c.ink : props.c.ink3} wrapMode="none">{props.children}</text>
+    </box>
+  )
+}
+
+const RAIL = 37 // the side bar's columns
+const cutTo = (value, width) => (Bun.stringWidth(value) <= width ? value : `${value.slice(0, width - 1).trimEnd()}…`)
+
+// One helper: its mark, name and state, and what it is on: under its name while it works, beside it afterwards where both fit.
+function Helper(props) {
+  const c = () => props.c
+  const { short, topic, state, mark, minutes, stuck } = props.helper
+  const at = state === "working" || state === "waiting"
+  const below = topic && (at || Bun.stringWidth(`${short} · ${topic} ${state}`) > RAIL - 2)
+  const tone = { working: c().info, waiting: c().amberText, failed: c().red, "out of time": c().amberText, "got nowhere": c().amberText, stopped: c().ink3, done: c().done }[state]
+  if (props.times)
+    return (
+      <text fg={c().ink3} wrapMode="none">
+        <Mark context={props.context} mark={mark} />
+        <span style={{ fg: c().ink2 }}>{` ${short}`}</span>
+        {` ${props.times} times${props.early ? ` · ${props.early} stopped` : ""}`}
+      </text>
+    )
+  return (
+    <>
+      <text fg={c().ink3} wrapMode="none">
+        <Mark context={props.context} mark={mark} />
+        <span style={{ fg: at ? c().ink : c().ink2 }}>{` ${short}${topic && !below ? ` · ${topic}` : ""}`}</span>
+        <span style={{ fg: tone }}>{` ${state}`}</span>
+        {minutes ? ` ${minutes} min` : ""}
+      </text>
+      <Show when={below}><text fg={at ? c().ink2 : c().ink3} wrapMode="none">{`  ${topic}`}</text></Show>
+      <Show when={stuck}><text fg={c().amberText} wrapMode="none">{`  no progress for ${stuck} min`}</text></Show>
+    </>
+  )
+}
+
+// sidebar.content: the Lead, then the helpers under the task they work for (lib/crew.js says who shows and what folds).
 function Crew(props) {
   const c = () => colours(props.context)
-  const rows = createMemo(() => crewOf(props.context, props.sessionID))
-  const tone = (row) => ({ working: c().info, failed: c().red, stopped: c().ink3, done: c().done })[stateWords(row)]
-  const lead = whoOf(null)
   const [now, tick] = createSignal(Date.now())
   const timer = setInterval(() => tick(Date.now()), 30_000)
   onCleanup(() => clearInterval(timer))
+  const root = createMemo(() => props.sessionID && props.context.data.session.root(props.sessionID))
+  const count = createMemo(() => crewOf(props.context, props.sessionID).length)
+  // Who took which task of the Lead's list, read again when a helper joins and with the clock.
+  const claims = createMemo(() => {
+    count(), now()
+    return root() && process.env.GHOST_EVENTS ? claimsIn(readEvents(process.env.GHOST_EVENTS, root(), { limit: Infinity }).events) : new Map()
+  })
+  const helpers = createMemo(() => helpersOf(props.context, props.sessionID, { now: now(), claims: claims() }))
+  const [open, setOpen] = createSignal(new Set())
+  const turn = (key) => setOpen((keys) => {
+    const next = new Set(keys)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
+  const lines = createMemo(() => crewLines(helpers(), { now: now(), by: props.by, open: open(), room: props.room(), jobName: (job) => getJob(job)?.name ?? job }))
+  const lead = whoOf(null)
+  const fold = (line) => `${line.open ? "▾" : "▸"} ${line.words}`
   return (
     <box flexShrink={0}>
-      <text fg={c().ink}>
-        <b>Crew</b>
-        <span style={{ fg: c().ink3 }}>{` · ${rows().length ? `${rows().filter((row) => row.status === "running").length} working, ${rows().length} in all` : "no hand-offs yet"}`}</span>
-      </text>
-      <text fg={c().ink3} wrapMode="none">
-        <Mark context={props.context} mark={lead.mark} />
-        <span style={{ fg: c().ink }}>{` ${lead.name}`}</span>
-      </text>
-      <For each={rows()}>
-        {(row) => {
-          // One at work has what it is on under its name; once it is done, beside it where the side bar's 36 columns hold both.
-          const below = () => row.who.topic && (stateWords(row) === "working" || Bun.stringWidth(`${row.who.name} ${stateWords(row)}`) > 34)
-          const progress = createMemo(() => (stateWords(row) === "working" ? progressIn(props.context, row.session, now()) : null))
-          return (
-            <>
-              <text fg={c().ink3} wrapMode="none">
-                <Mark context={props.context} mark={row.who.mark} />
-                <span style={{ fg: c().ink }}>{` ${below() ? row.who.short : row.who.name}`}</span>
-                <span style={{ fg: tone(row) }}>{` ${stateWords(row)}`}</span>
-                {progress()?.minutes ? ` ${progress().minutes} min` : ""}
-              </text>
-              <Show when={below()}><text fg={c().ink2} wrapMode="none">{`  ${row.who.topic}`}</text></Show>
-              <Show when={progress()?.stuck}><text fg={c().amberText} wrapMode="none">{`  no progress for ${progress().stuck} min`}</text></Show>
-            </>
-          )
-        }}
-      </For>
+      <Heading c={c()} title="Crew" words={crewWords(helpers(), props.collapsed)} collapsed={props.collapsed} toggle={props.toggle} bind="ctrl+x k" />
+      <Show when={!props.collapsed}>
+        <text fg={c().ink3} wrapMode="none">
+          <Mark context={props.context} mark={lead.mark} />
+          <span style={{ fg: c().ink }}>{` ${lead.name}`}</span>
+        </text>
+        <For each={lines()}>
+          {(line) => {
+            if (line.kind === "helper") return <Helper context={props.context} c={c()} {...line} />
+            if (line.kind === "task" && !line.words) return <text fg={c().accentText} wrapMode="none">{cutTo(line.title, RAIL)}</text>
+            if (line.kind === "more") return <FoldLine c={c()} toggle={() => turn(line.key)}>{`  ${fold(line)}`}</FoldLine>
+            if (line.kind === "over") return <FoldLine c={c()} toggle={() => turn(line.key)}>{fold(line)}</FoldLine>
+            // The task's name is what matters: the count gets shorter before it does.
+            const words = [line.words, ...line.short].find((some) => Bun.stringWidth(`${line.title} · ${some}`) <= RAIL - 2) ?? line.short.at(-1)
+            return (
+              <FoldLine c={c()} toggle={() => turn(line.key)}>
+                {`${line.open ? "▾" : "▸"} `}
+                <span style={{ fg: c().ink2 }}>{cutTo(line.title, RAIL - Bun.stringWidth(words) - 5)}</span>
+                {` · ${words}`}
+              </FoldLine>
+            )
+          }}
+        </For>
+      </Show>
     </box>
   )
 }
@@ -440,7 +557,7 @@ function Company(props) {
     onCleanup(untrack(() => props.feedFor(where).subscribe(setState)))
   })
   const [over, hover] = createSignal(false)
-  const status = () => over() ? (props.collapsed ? "Expand" : "Collapse") : props.collapsed ? summary(state()) : ""
+  const status = () => over() ? (props.collapsed ? "open" : "fold") : props.collapsed ? summary(state()) : ""
   const unavailable = () => state().state === "unavailable"
   const statusTone = () => {
     if (over() || !props.collapsed || state().state === "loading") return c().info
@@ -587,7 +704,7 @@ function WorkStarted(props) {
           <text fg={c().ink} wrapMode="none">
             <b>{props.collapsed ? "▸ Work I started" : "▾ Work I started"}</b>
             <span style={{ fg: c().ink3 }}>{` · ${number(items().length)}`}</span>
-            <span style={{ fg: c().info }}>{over() ? props.collapsed ? " · Expand" : " · Collapse" : ""}</span>
+            <span style={{ fg: c().info }}>{over() ? props.collapsed ? " · open · ctrl+x j" : " · fold · ctrl+x j" : ""}</span>
             <Show when={props.collapsed && !over()}>
               <span style={{ fg: c().done }}>{live() ? ` · ${number(live())} live` : ""}</span>
               <span style={{ fg: c().red }}>{blocked() ? ` · ! ${number(blocked())}${live() ? "" : " blocked"}` : ""}</span>
@@ -2111,15 +2228,39 @@ function startScreen(context, feedFor) {
 }
 
 // "💻 Claude Code · 15:27": who wrote a message, and when.
-const toneOf = (context, from) => colourOf(badgeOf(from).tone, context.themeMode)
+const toneOf = (context, from, job) => colourOf(badgeOf(from, { job }).tone, context.themeMode)
 function Badge(props) {
-  const tone = () => toneOf(props.context, props.from)
-  const badge = badgeOf(props.from)
+  const tone = () => toneOf(props.context, props.from, props.note?.job)
+  const badge = badgeOf(props.from, { job: props.note?.job })
+  const end = ENDS[props.note?.end]
+  const role = roleOf(props.from, props.note)
   return (
     <text fg={colours(props.context).ink3} wrapMode="none" flexShrink={0} selectable={false}>
       <span style={{ fg: tone() }}>{badge.symbol}</span>
       <span style={{ fg: tone(), bold: true }}>{` ${badge.name}`}</span>
+      <span style={{ fg: colours(props.context).amberText }}>{end ? ` ${end}` : ""}</span>
+      <span style={{ fg: colours(props.context).ink3 }}>{role ? `  ${role}` : ""}</span>
       {` · ${clock(props.at)}`}
+    </text>
+  )
+}
+
+// A helper's run is over: "⌖ Scout · Finn finished · How to attach pictures". OpenCode's own line goes by the job alone, says
+// the title and cuts it; a click still opens the helper's session.
+const ENDED = { completed: "finished", error: "failed", cancelled: "stopped" }
+function EndLine(props) {
+  const c = () => colours(props.context)
+  const { message } = props
+  const session = props.context.data.session.get(message.metadata.childID)
+  const who = session ? whoOf(session) : null
+  const mark = who?.mark ?? markOf(message.metadata.agent)
+  const words = ENDED[message.metadata.state] ?? "finished"
+  return (
+    <text fg={c().ink3} wrapMode="none" truncate>
+      <Mark context={props.context} mark={mark} />
+      <span style={{ fg: c()[mark.tone] ?? c().ink, bold: true }}>{` ${who?.short ?? message.description.split(":")[0]}`}</span>
+      <span style={{ fg: words === "finished" ? c().done : c().amberText }}>{` ${words}`}</span>
+      {`${who?.topic ? ` · ${who.topic}` : ""} · ${clock(message.time?.created ?? Date.now())}`}
     </text>
   )
 }
@@ -2137,16 +2278,17 @@ function copiesAll(node, said) {
 const BAR = { topLeft: "", bottomLeft: "", vertical: "┃", topRight: "", bottomRight: "", horizontal: " ", bottomT: "", topT: "", cross: "", leftT: "", rightT: "" }
 function SentMessage(props) {
   const c = () => colours(props.context)
-  const { from, said } = props
+  const { from, note } = props
+  const said = withoutIds(props.said)
   const more = moreLines(said)
   const shut = () => folds(said) && !props.open()
   const [over, setOver] = createSignal(false)
   const rest = () => `${more ? `+ ${more} line${more === 1 ? "" : "s"}` : "+ the rest"}${props.hint() ? " · click or ctrl+x o" : ""}`
   return (
-    <box {...(props.bar ? { border: ["left"], borderColor: toneOf(props.context, from), customBorderChars: BAR, paddingLeft: 2 } : {})} paddingRight={2} flexDirection="column" flexShrink={0}
+    <box {...(props.bar ? { border: ["left"], borderColor: toneOf(props.context, from, note?.job), customBorderChars: BAR, paddingLeft: 2 } : {})} paddingRight={2} flexDirection="column" flexShrink={0}
       onMouseOver={() => setOver(true)} onMouseOut={() => setOver(false)}
       onMouseUp={() => { if (folds(said) && !props.context.renderer.getSelection?.()?.getSelectedText()) props.toggle() }}>
-      <Badge context={props.context} from={from} at={props.at} />
+      <Badge context={props.context} from={from} note={note} at={props.at} />
       <Show when={shut()} fallback={<text fg={c().ink2} wrapMode="word">{said.trim()}</text>}>
         <box flexDirection="row" gap={2}>
           <text ref={(node) => copiesAll(node, said)} fg={c().ink2} wrapMode="none" truncate flexShrink={1} minWidth={0}>{firstLine(said)}</text>
@@ -2198,6 +2340,15 @@ function senders(context, owner) {
       }
     }, owner.current)
   }
+  // A row of OpenCode's that isn't drawn: its own box (rows.js finds what is in it) and the one that keeps it apart.
+  function hide(node) {
+    if (placed.has(node)) undo(node)
+    const row = node.parent?.getChildren?.().length === 1 ? node.parent : node
+    row.visible = false
+    placed.set(node, () => {
+      if (!row.isDestroyed) row.visible = true
+    })
+  }
   function look() {
     for (const node of [...placed.keys()]) if (node.isDestroyed) undo(node)
     const route = context.ui.router.current()
@@ -2208,15 +2359,22 @@ function senders(context, owner) {
     const child = Boolean(context.data.session.get(session)?.parentID)
     const who = (message) => (message.type === "synthetic" ? sentBy(message.metadata) : message.type === "user" ? wroteIt(message, { first: child && message === messages[0], by: old.get(message.id) }) : null)
     setHinted(messages.find((message) => folds(who(message)?.said ?? ""))?.id ?? null)
+    const told = messages.filter((message) => sentBy(message.metadata)?.note?.end)
+    const saidAbout = (end) => told.some((message) => sentBy(message.metadata).note.session === end.metadata.childID && Math.abs((message.time?.created ?? 0) - (end.time?.created ?? 0)) < 60_000)
+    for (const { message, node, text } of endRows(context.renderer.root, messages)) {
+      // Where ghost itself says how this helper ended, that says it all: the line goes, with the space above it.
+      if (saidAbout(message)) hide(node)
+      else if (!placed.has(node)) put(node, () => <EndLine context={context} message={message} />, { hides: text })
+    }
     for (const { message, sent, node } of messageRows(context.renderer.root, messages)) {
-      const { from, said } = sent ?? who(message)
+      const { from, said, note } = sent ?? who(message)
       // The bar has its writer's colour; OpenCode's says which job answers, and is put back by it now and then.
       if (!sent && !context.data.session.input?.has?.(session, message.id)) node.parent.borderColor = toneOf(context, from)
       if (placed.has(node)) continue
       const at = message.time?.created ?? Date.now()
       if (typeof said !== "string") put(node, () => <Badge context={context} from={from} at={at} />)
       else
-        put(node, () => <SentMessage context={context} from={from} said={said} at={at} bar={Boolean(sent)} open={() => isOpen(message.id)} toggle={() => turn(message.id)} hint={() => hinted() === message.id} />,
+        put(node, () => <SentMessage context={context} from={from} said={said} note={note} at={at} bar={Boolean(sent)} open={() => isOpen(message.id)} toggle={() => turn(message.id)} hint={() => hinted() === message.id} />,
           sent ? { hides: node.getChildren().find((line) => line.getChildren?.()[1]?.plainText === message.description), pad: 0 } : { hides: node.getChildren().find((line) => line.plainText === message.text) })
     }
   }
@@ -2323,14 +2481,22 @@ export default {
     const toggle = () => update((draft) => { draft.collapsed = !draft.collapsed })
     const offTyped = typedNote(context)
     charts(context)
-    context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.company.toggle", title: "Company panel: show or hide", group: "ghost", palette: true, run: toggle }] }))
 
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
     const feeds = new Map()
     const feedFor = (folder) => feeds.get(folder) ?? feeds.set(folder, createCompanyFeed({ folder })).get(folder)
     const useWork = workTracker(context)
+    const [crewPanel, updateCrew] = context.storage.store("ghost.crew", { initial: { collapsed: false, by: "task" } })
+    const toggleCrew = () => updateCrew((draft) => { draft.collapsed = !draft.collapsed })
+    const turnCrew = () => updateCrew((draft) => { draft.by = draft.by === "job" ? "task" : "job" })
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
+    context.keymap.layer(() => ({ mode: "global", commands: [
+      { id: "ghost.crew.toggle", bind: "<leader>k", title: "Crew: fold or open", group: "ghost", palette: true, run: toggleCrew },
+      { id: "ghost.crew.view", bind: "<leader>v", title: "Crew: by task or by job", group: "ghost", palette: true, run: turnCrew },
+      { id: "ghost.work.toggle", bind: "<leader>j", title: "Work I started: fold or open", group: "ghost", palette: true, run: toggleWork },
+      { id: "ghost.company.toggle", bind: "<leader>h", title: "Company: fold or open", group: "ghost", palette: true, run: toggle },
+    ] }))
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
     const sessionOwner = { current: null } // what ghost draws among a session's messages is drawn with, as homeOwner is
     const offs = [
@@ -2353,17 +2519,25 @@ export default {
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
       context.ui.slot({ append: "session.composer.top", render: (input) => ((sessionOwner.current = getOwner()),
         <box flexShrink={0}>
-          <Working context={context} sessionID={input.sessionID} useWork={useWork} />
+          <Working context={context} sessionID={input.sessionID} useWork={useWork} feedFor={feedFor} />
           <Show when={strip.visible}><FleetStrip context={context} sessionID={input.sessionID} feedFor={feedFor} useWork={useWork} /></Show>
         </box>
       ) }),
-      context.ui.slot({ prepend: "sidebar.content", render: (input) => (
-        <box flexShrink={0}>
-          <Crew context={context} sessionID={input.sessionID} />
-          <WorkStarted context={context} sessionID={input.sessionID} useWork={useWork} collapsed={workPanel.collapsed} toggle={toggleWork} />
-          <Company context={context} sessionID={input.sessionID} feedFor={feedFor} collapsed={panel.collapsed} toggle={toggle} />
-        </box>
-      ) }),
+      context.ui.slot({ prepend: "sidebar.content", render: (input) => {
+        // What Work I started and Company take of the screen's lines is theirs: the crew folds before they are pushed out.
+        const size = useTerminalDimensions()
+        const [others, setOthers] = createSignal(0)
+        const room = () => size().height - others() - 8 // the title above, the folder below, the heading and the Lead
+        return (
+          <box flexShrink={0}>
+            <Crew context={context} sessionID={input.sessionID} collapsed={crewPanel.collapsed} toggle={toggleCrew} by={crewPanel.by} room={room} />
+            <box flexShrink={0} ref={(box) => { box.onSizeChange = () => setOthers(box.height) }}>
+              <WorkStarted context={context} sessionID={input.sessionID} useWork={useWork} collapsed={workPanel.collapsed} toggle={toggleWork} />
+              <Company context={context} sessionID={input.sessionID} feedFor={feedFor} collapsed={panel.collapsed} toggle={toggle} />
+            </box>
+          </box>
+        )
+      } }),
     )
     const opened = openedFor()
     // A toast when work changes hands: the receiving job's mark first.
@@ -2375,7 +2549,7 @@ export default {
         if (!parentID) return
         const session = context.data.session.get(event.data.sessionID) ?? { ...event.data, id: event.data.sessionID }
         const who = whoOf(session)
-        context.ui.toast.show({ title: `${who.mark.glyph} ${who.name}`, message: `${parentName(session)} → ${who.short}: ${(title ?? "").replace(/^[^:]*:\s*/, "")}`, variant: "info", duration: 4000 })
+        context.ui.toast.show({ title: `${who.mark.glyph} ${who.name}`, message: `${parentName(session)} → ${who.short}: ${who.topic ?? withoutIds(goalOf({ session: { title } }))}`, variant: "info", duration: 4000 })
       }),
     )
     for (const [type, word, variant] of [["session.execution.succeeded", "done", "success"], ["session.execution.failed", "failed", "error"]]) {

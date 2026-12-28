@@ -45,7 +45,7 @@ export async function continueJob({ ctx, children, relay, translator, log, rank 
   const start = () => {
     // Its end is written down, or its answer brought back, as at its first run.
     const tree = meta.worktree ? { directory: meta.worktree, branch: meta.branch } : null
-    if (tree) (job.parentID ? relay?.note(job.id, { caller: sessionID, tree }) : relay?.watch(job.id, { caller: sessionID, name, from: `${getJob(meta.job)?.name}${meta.name ? ` · ${meta.name}` : ""}`, tree }))
+    if (tree) (job.parentID ? relay?.note(job.id, { caller: sessionID, tree }) : relay?.watch(job.id, { caller: sessionID, name, from: `${getJob(meta.job)?.name}${meta.name ? ` · ${meta.name}` : ""}`, job: meta.job, tree }))
     return send()
   }
   const admitted = children.admit(sessionID, start, { model: meta.model ?? null, rank: rank(sessionID) })

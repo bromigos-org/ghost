@@ -53,6 +53,7 @@ function fakeCtx({ folder = null, move = true } = {}) {
         return { id }
       },
       prompt: async (input) => (prompts.push(input), { id: "msg" }),
+      synthetic: async (input) => (prompts.push(input), { id: "msg" }),
       remove: async ({ sessionID }) => removed.push(sessionID),
       ...(move ? { move: async ({ sessionID, location }) => (moved.push({ sessionID, directory: location.directory }), where.set(sessionID, location.directory)) } : {}),
     },
@@ -440,7 +441,7 @@ test("an OpenCode that cannot move a session: the Builder runs as a session of i
 test("a job that is OpenCode's child in a worktree: ghost records job.returned and sends no answer of its own", async () => {
   const prompts = []
   const emitted = []
-  const relay = createRelay({ ctx: () => ({ session: { prompt: async (input) => prompts.push(input) } }), translator: null, log: { emit: async (...args) => emitted.push(args) } })
+  const relay = createRelay({ ctx: () => ({ session: { synthetic: async (input) => prompts.push(input) } }), translator: null, log: { emit: async (...args) => emitted.push(args) } })
   const tree = { directory: "/state/worktrees/repo-1/builder-abc123", branch: "ghost/builder-abc123" }
   relay.note("ses_job", { caller: "ses_lead", tree })
   assert.equal(await relay.ended("ses_job", "succeeded"), false)
@@ -467,20 +468,19 @@ test("outside a git repository, or with worktrees off, a Builder works in the ca
 test("a job in its own worktree has its answer sent to the caller when it ends, once, with a job.returned event", async () => {
   const prompts = []
   const emitted = []
-  const expected = []
   const relay = createRelay({
-    ctx: () => ({ session: { prompt: async (input) => prompts.push(input) } }),
-    translator: { lastText: (s) => (s === "ses_job" ? "built.txt written and committed" : null), expectMessage: (...args) => expected.push(args) },
+    ctx: () => ({ session: { synthetic: async (input) => prompts.push(input) } }),
+    translator: { lastText: (s) => (s === "ses_job" ? "built.txt written and committed" : null) },
     log: { emit: async (...args) => emitted.push(args) },
   })
   const tree = { directory: "/state/worktrees/repo-1/builder-abc123", branch: "ghost/builder-abc123" }
-  relay.watch("ses_job", { caller: "ses_lead", name: "the Builder", tree })
+  relay.watch("ses_job", { caller: "ses_lead", name: "the Builder", from: "Builder · Max", tree })
   assert.equal(await relay.ended("ses_other", "succeeded"), false, "a session it does not watch is left alone")
   assert.equal(await relay.ended("ses_job", "succeeded"), true)
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].sessionID, "ses_lead")
   assert.match(prompts[0].text, /^Answer from the Builder \(session ses_job\), which finished\. It worked in its own git worktree \/state\/worktrees\/repo-1\/builder-abc123, on the branch ghost\/builder-abc123:\n\nbuilt\.txt written and committed$/)
-  assert.deepEqual(expected[0], ["ses_lead", prompts[0].text, "ghost"], "marked as ghost's message, not the person's")
+  assert.deepEqual(prompts[0].metadata.ghostShift.from, { kind: "ghost", name: "Builder · Max" }, "marked as the helper's answer, not the person's words")
   assert.deepEqual(emitted[0].slice(0, 3), ["ses_lead", "job.returned", { child: "ses_job", outcome: "succeeded", worktree: tree.directory, branch: tree.branch }])
   assert.equal(await relay.ended("ses_job", "succeeded"), false, "sent once")
   relay.watch("ses_job2", { caller: "ses_lead", name: "the Designer", tree })
@@ -532,8 +532,8 @@ test("three Researchers at once: each has a name of its own and what it is on, a
   const send = (names, extra = {}, to = context) => delegate(ctx, live, "lab", brief("researcher", extra), to, log, null, null, { children: createChildren(), names })
   const names = createNames({ eventsOf })
   const answers = await Promise.all([send(names, { topic: "review logs" }), send(names, { topic: "merge line" }), send(names)])
-  assert.deepEqual(ctx.created.map(({ metadata }) => [metadata.ghostShift.name, metadata.ghostShift.topic]), [["Ian", "review logs"], ["Nora", "merge line"], ["Felix", "Do the researcher part"]])
-  assert.equal(ctx.created[1].title, "Researcher · Nora · merge line: Do the researcher part.")
+  assert.deepEqual(ctx.created.map(({ metadata }) => [metadata.ghostShift.name, metadata.ghostShift.topic]), [["Ian", "Review logs"], ["Nora", "Merge line"], ["Felix", "Do the researcher part"]])
+  assert.equal(ctx.created[1].title, "Researcher · Nora · Merge line")
   assert.ok(ctx.created.every(({ agent }) => agent === "researcher"), "the job, its model and its rights are the same")
   assert.match(answers[1].content, /^Started the Researcher Nora on /)
   assert.match(ctx.prompts[1].text, /You are called Nora in this session/)

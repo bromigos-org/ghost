@@ -41,7 +41,7 @@ import {
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
 import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
-import { ownWords, sendersMessage } from "./lib/senders.js"
+import { ghostsNote, ownWords, sendersMessage } from "./lib/senders.js"
 import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
@@ -535,6 +535,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     return { content: `Not delegated: the ${entry.name} is unavailable on this host (chain: ${all?.chain.join(" > ")}).${entry.strict ? " It is strict, so it does not fall back to a weaker model." : ""}` }
   }
   const topic = topicOf(input)
+  const task = input.task?.trim() ? topicOf({ topic: input.task }) : null
   // The time its brief names, held against what such a job takes here (lib/usual.js).
   // The person's own end stands as it is.
   const until = untilOf(input.until)
@@ -580,8 +581,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const spec = {
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
-      title: `${displayName(input.job, input.lane, { name: called, topic })}: ${input.goal}`.slice(0, 80),
-      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+      title: displayName(input.job, input.lane, { name: called, topic }),
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, ...(task ? { task } : {}), ...(context.callID ? { call: context.callID } : {}), depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode
@@ -596,7 +597,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       await ctx.session.remove?.({ sessionID: childID }).catch(() => {})
       const alone = await ctx.session.create({ ...spec, location: { directory: place } })
       childID = alone?.id ?? alone?.data?.id
-      relay?.watch(childID, { caller: context.sessionID, name: name(), from: displayName(input.job, null, { name: called }), tree })
+      relay?.watch(childID, { caller: context.sessionID, name: name(), from: displayName(input.job, null, { name: called }), job: input.job, tree })
     } else if (tree?.directory && writes) relay?.note(childID, { caller: context.sessionID, tree })
     await log
       ?.emit(context.sessionID, "job.delegated", {
@@ -625,8 +626,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   }
   // To the Lead after its call has ended: why a job that waited did not start.
   const tell = async (said) => {
-    translator?.expectMessage(context.sessionID, said, "ghost")
-    await ctx.session.prompt({ sessionID: context.sessionID, text: said, metadata: ownWords() })
+    await ctx.session.synthetic(ghostsNote(context.sessionID, said, { name: [entry.name, called].filter(Boolean).join(" · "), job: input.job }))
   }
   const go = async () => {
     let queued = false

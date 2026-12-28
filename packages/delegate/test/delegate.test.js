@@ -45,12 +45,15 @@ test("the brief text names every field", () => {
 })
 
 test("what a helper is on: the brief's topic, else its goal's first words, never more than a side bar holds", () => {
-  assert.equal(topicOf({ ...brief, topic: "review logs" }), "review logs")
-  assert.equal(topicOf(brief), "Find where the gateway")
-  assert.equal(topicOf({ topic: "  ", goal: "Count: the runs · since\nMonday, by day" }), "Count the runs since")
-  assert.equal(topicOf({ topic: "x".repeat(60) }).length, 24)
+  assert.equal(topicOf({ ...brief, topic: "review logs" }), "Review logs")
+  assert.equal(topicOf(brief), "Find where the gateway key")
+  assert.equal(topicOf({ topic: "  ", goal: "Count: the runs · since\nMonday, by day" }), "Count the runs since Monday")
+  assert.equal(topicOf({ topic: "x".repeat(60) }).length, 32)
   assert.equal(topicOf({}), "")
+  assert.equal(topicOf({ topic: "Claim t28; then read run_records of ses_1234567890" }), "Read run_records")
+  assert.equal(topicOf({ goal: "Identify how to attach pictures to a page in the app" }), "Identify how to attach pictures")
   assert.match(validateBrief({ ...brief, topic: 7 }).join(), /topic/)
+  assert.match(validateBrief({ ...brief, task: 7 }).join(), /task/)
   assert.deepEqual(validateBrief({ ...brief, topic: "gateway key" }), [])
 })
 
