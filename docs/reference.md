@@ -163,7 +163,17 @@ On the lab's model that lost no passes against the older ladder and used about 2
 bench, ghost#26; only 17 of its 30 cases had a check that could score them). `mode: "redirect"` keeps the
 older ladder: the first loop is redirected (ghost tells the model to change approach), the next moves it
 to a stronger model of its job's chain (`model.switched`, reason `stuck`), and a third stops the run.
-`mode: "off"` counts loops and does nothing. One session can have its own mode: `session.start`'s `guard`
+`mode: "off"` counts loops and does nothing.
+
+A helper can get nowhere without repeating itself: every call a little different, nearly all ending in
+the same kind of error or with nothing. When 12 of a helper's last 20 calls came back so, most of them in
+the same way, and it wrote nothing down meanwhile (no edit, no task note, no to-do list), ghost tells it once what is wrong. The next
+time it is asked for its answer with what it has, and stopped when it calls more tools instead. The
+session that sent it is told why, so the Lead takes another way or another model. A program that ran
+several tools counts by what came back from them, not by its own good end. This holds in every mode but
+`off`; the plugin's `guard` option has the counts (`calls`, `empty`, `after`).
+
+One session can have its own mode: `session.start`'s `guard`
 on the control socket. When the model says the tests, the build or the lint pass, ghost checks that against
 the session's own check runs since its last edit; if none ran, or the last one failed, the model is told
 to run it and report the real result. Each act is a `run.guarded` or `claim.checked` event. The rules are
