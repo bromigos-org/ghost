@@ -22,7 +22,8 @@ export const DELEGATE_INPUT = {
   properties: {
     job: { type: "string", enum: CREW.map((entry) => entry.id), description: `The job to hand the work to:\n${CREW.map((entry) => `- ${entry.id}: ${entry.purpose}`).join("\n")}` },
     lane: { type: "string", enum: ["quick", "standard", "deep"], description: "Builder only: the lane. Default standard." },
-    topic: { type: "string", description: "What it is on, in two or three words, such as `review logs`: shown beside the job's name on the person's screen." },
+    task: { type: "string", description: "The piece of the person's work this is for, in two to five plain words, such as `Checkout redesign`. The person sees the crew under these headings, so give every job on one piece the same words. No codes or ids." },
+    topic: { type: "string", description: "What this job itself is on, in two to five plain words, such as `How to attach pictures`: shown beside its name on the person's screen. No codes or ids." },
     model: { type: "string", description: "Only when the person named the model for this job, such as `Astra`: the job then runs on that one, if its job can." },
     asked: { type: "boolean", description: "True when the person asked for this themselves but the message came through a program. Jobs from their own message go first in line anyway." },
     goal: { type: "string", description: "One goal, in one sentence: what must be true when the job is done." },
@@ -90,7 +91,8 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
     problems.push("`branch` is for a review only: a branch name such as ghost/builder-1a2b3c")
   if (brief.repo !== undefined && (typeof brief.repo !== "string" || !brief.repo.trim() || brief.repo.startsWith("/") || brief.repo.split(/[\\/]/).includes("..")))
     problems.push("`repo` is a path under this folder, such as ghost or apps/web")
-  if (brief.topic !== undefined && typeof brief.topic !== "string") problems.push("`topic` is two or three words, such as `review logs`")
+  if (brief.topic !== undefined && typeof brief.topic !== "string") problems.push("`topic` is two to five words, such as `How to attach pictures`")
+  if (brief.task !== undefined && typeof brief.task !== "string") problems.push("`task` is two to five words, such as `Checkout redesign`")
   if (brief.model !== undefined && (typeof brief.model !== "string" || !brief.model.trim())) problems.push("`model` is the model the person named, such as `Astra`; leave it out when they named none")
   if (brief.asked !== undefined && typeof brief.asked !== "boolean") problems.push("`asked` is true or false")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
@@ -98,17 +100,24 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
   return problems
 }
 
-// What a helper is on, for the screen: the brief's topic, else its goal's first words. Whole words, at most
-// 24 characters, without ":" and "·": in a title a ":" ends it, and "·" sets it apart from the name.
-const TOPIC = 24
+// What a helper is on, for the screen: the brief's topic, else its goal in short. Whole words, at most 32 characters,
+// without ":" and "·" (they set it apart from the name), and without what only the Lead reads: a task's code on its list
+// (t28), an order to take it ("Claim t28;"), an id.
+const TOPIC = 32
+const CODES = /\b(?:t\d+|(?:ses|pg|mon|req|bld|msg|run)_(?=[\w-]*\d)[\w-]+)\b/gi
+const CLAIM = /^\s*(?:claim|take|start|do|finish)\s+(?:task\s+)?t\d+\b[\s;,.:–—-]*(?:(?:and|then)\s+)*/i
+// Words a title must not end on: "Identify how to" says less than "Identify".
+const LOOSE = new Set(["a", "an", "the", "of", "to", "in", "on", "at", "for", "from", "by", "with", "and", "or", "how", "that", "which", "whether", "is", "are", "as", "into", "only", "its", "their", "each"])
 export function topicOf({ topic, goal } = {}) {
-  const words = String(topic?.trim() || goal || "").replace(/[:·\p{C}\s]+/gu, " ").trim().split(" ")
-  let text = ""
+  const words = String(topic?.trim() || goal || "").replace(CLAIM, "").replace(CODES, " ").replace(/[:·\p{C}\s]+/gu, " ").trim().split(" ")
+  const kept = []
   for (const word of words) {
-    if (text && text.length + word.length + 1 > TOPIC) break
-    text += (text && " ") + word.slice(0, TOPIC)
+    if (kept.length && [...kept, word].join(" ").length > TOPIC) break
+    kept.push(word.slice(0, TOPIC))
   }
-  return text.replace(/[\s.,;!?-]+$/, "")
+  while (kept.length > 1 && LOOSE.has(kept.at(-1).toLowerCase().replace(/[^a-z]/g, ""))) kept.pop()
+  const text = kept.join(" ").replace(/[\s.,;!?-]+$/, "")
+  return text && text[0].toUpperCase() + text.slice(1)
 }
 
 // `name`: the helper's own name in this session, when it isn't the one its job is known by.

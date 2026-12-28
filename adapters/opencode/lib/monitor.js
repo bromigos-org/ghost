@@ -29,6 +29,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { effectOf } from "./permissions.js"
+import { monitorsNote } from "./senders.js"
 
 export const MONITOR_TOOL = "monitor"
 
@@ -78,9 +79,10 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
 
   const emit = (session, type, data) => log?.emit(session, type, data, { actor: "ghost" }).catch(() => {})
 
-  async function wake(monitor, text, description) {
+  // The model reads `text`, the monitor's id in it; the person sees `said`.
+  async function wake(monitor, text, said) {
     await ctx()
-      .session.synthetic({ sessionID: monitor.session, text, description, metadata: { ghostShift: { monitor: monitor.id } } })
+      .session.synthetic(monitorsNote(monitor, text, said))
       .catch((error) => console.error(`ghost: monitor ${monitor.id} could not wake its session: ${error.message}`))
   }
 
@@ -94,7 +96,7 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
     monitor.wakes = monitor.wakes.filter((at) => now - at < 60_000)
     monitor.wakes.push(now)
     void emit(monitor.session, "monitor.event", { monitor: monitor.id, lines })
-    void wake(monitor, `<monitor id="${monitor.id}" description="${attr(monitor.description)}">\n${lines.join("\n")}\n</monitor>`, `monitor: ${monitor.description}`)
+    void wake(monitor, `<monitor id="${monitor.id}" description="${attr(monitor.description)}">\n${lines.join("\n")}\n</monitor>`, lines.join("\n"))
     if (monitor.wakes.length > settings.maxWakesPerMinute) stop(monitor.id, "too_many_events")
   }
 
@@ -126,7 +128,7 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
     void emit(monitor.session, "monitor.ended", { monitor: monitor.id, reason, exit_code: code ?? null, events: monitor.events, ...(resumes ? { resumes: true } : {}) })
     if (reason === "stopped" || reason === "closed") return
     const tail = monitor.stderr.length ? `\nIts last error output:\n${monitor.stderr.join("\n")}` : ""
-    void wake(monitor, `<monitor id="${monitor.id}" description="${attr(monitor.description)}" ended="${attr(how)}">\nThe monitor ${how} after ${monitor.events} ${monitor.events === 1 ? "event" : "events"}.${tail}\n</monitor>`, `monitor ended: ${monitor.description}`)
+    void wake(monitor, `<monitor id="${monitor.id}" description="${attr(monitor.description)}" ended="${attr(how)}">\nThe monitor ${how} after ${monitor.events} ${monitor.events === 1 ? "event" : "events"}.${tail}\n</monitor>`, `It ${how} after ${monitor.events} ${monitor.events === 1 ? "event" : "events"}.${tail}`)
   }
 
   function stop(id, reason = "stopped") {
@@ -217,7 +219,7 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
         done.ended.push(record.id)
         if (!why) return
         void emit(record.session, "monitor.ended", { monitor: record.id, reason, exit_code: null, events: 0 })
-        await wake({ id: record.id, session: record.session }, `<monitor id="${record.id}" description="${attr(record.description)}" ended="${attr(why)}">\nThe monitor ${why} while ghost was not running, so it was not started again. Start it again if the wait goes on.\n</monitor>`, `monitor ended: ${record.description}`)
+        await wake(record, `<monitor id="${record.id}" description="${attr(record.description)}" ended="${attr(why)}">\nThe monitor ${why} while ghost was not running, so it was not started again. Start it again if the wait goes on.\n</monitor>`, `It ${why} while ghost was not running, so it was not started again.`)
       }
       // A command still running from a ghost that crashed is ended first, whatever happens next, so it never runs
       // twice and never outlives its session: every process group whose environment names this monitor.

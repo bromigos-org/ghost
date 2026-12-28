@@ -26,13 +26,14 @@ frontier models for planning, hard building and the final review.
 In one session each gets a name of its own: the first Researcher is Ian, the next ones Nora and Felix (`others` in the
 registry). A helper keeps its name for good, also after a restart, and no two in one session share one. Its job, model
 and rights are the same as any other's. Beside the name stands what it is on, in two or three words: "Researcher · Nora ·
-library docs". The Lead gives those with the brief (`topic`); without them they are the first words of the goal.
+Library docs". The Lead gives those with the brief (`topic`); without them they are the first words of the goal, in whole
+words and without task numbers. With `task` the Lead names, in plain words, the piece of work several helpers belong to.
 
 **Who finds things out.** The Scout looks in your code, the Analyst in your own logs, runs, records and numbers (and says
 how it made each number), and the Researcher outside: library docs, other projects and the web. The Lead sees every job
 and what it is for in the `delegate` tool.
 
-The names show in OpenCode's agent list, in each job's session title ("Builder · Max · <what it is on>: <the goal>") and in the
+The names show in OpenCode's agent list, in each job's session title ("Builder · Max · <what it is on>") and in the
 job's own instructions ("You are the Builder, called Max, on a Ghost Shift crew."). OpenCode 2.4 labels a session
 by its agent's id ("Builder-Quick"), so the title carries the name.
 
@@ -305,9 +306,22 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   tokens, the same as Bromigos' other apps; [`tokens.js`](../packages/brand/src/tokens.js) says where each set
   comes from, and the tests check every text colour reads at 4.5:1 or more.
 - **The crew.** Each job has a mark of one character (the table above) and its "Job · Character" name, in the
-  agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
-  is working, done, failed or stopped), and a short notice
+  agent list, the session titles, the sidebar's **Crew**, and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+  **Crew** has the helpers under the task they work for: the words the Lead gave with the order (`task`), else the task it
+  took from the Lead's list, else your request; without one, "Other". `ctrl+x v` lists them by job instead. Whoever works or
+  waits is always shown. One that is done goes to a line that counts them two minutes later; one that failed or was stopped
+  early only once the Lead has had its result. A task whose helpers are all over is one line, and when the screen is short
+  they share one, so that Work I started and Company keep their place. Click a line to open it. The three sections fold and
+  open by a click on their heading or by `ctrl+x k` (Crew), `ctrl+x j` (Work I started) and `ctrl+x h` (Company), and
+  stay as you left them, also after a restart. A folded Crew still says how many are working.
+- **What a helper does.** Under the conversation, each helper at work with its latest steps in words: "reads 3 run records",
+  "searches the web for …", "looks up “<the ticket's title>”". A script is told by the calls it makes; equal steps in a row are counted
+  together, and one that failed stands alone.
+- **Who a message is about.** What ghost says about a helper (stopped early, still working, its answer), a job that did not
+  start or a monitor stands under that one's name with its own mark, the word for what it is beside it ("note", "answer",
+  "Machine report"; "Program" for another program's message), and "out of time" where its time was up. It is ghost's note, not the helper's
+  words. Session, page, monitor and request ids are not drawn; the model still gets them.
 - **In Herdr.** In a Herdr pane, the session is in Herdr's list of agents with its title and what it does
   ([herdr.md](herdr.md)); `"herdr": false` in ghost.json turns that off.
 - **What the clock starts next.** `/next`, or "Next turn" in the command list, scrolls the scheduled jobs toward a

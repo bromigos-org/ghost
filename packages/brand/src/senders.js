@@ -45,10 +45,14 @@ export function iconSet(env = process.env, { defaults = PACKAGED } = {}) {
 // "Builder · Max" is the Builder's.
 const jobOf = (name) => JOBS.find((job) => job.name.toLowerCase() === name.split(" · ")[0].trim().toLowerCase())?.id
 
-export function badgeOf({ kind, name }, { icons = iconSet() } = {}) {
+// What kind of sender it is, as a word beside the name, so that a colour or a sign never has to say it alone.
+export const roleOf = ({ kind }, note = null) => (note?.monitor ? "Machine report" : note ? (note.answer ? "answer" : "note") : kind === "session" || kind === "script" ? "Program" : "")
+
+// `job`: a helper of this session has its job's own mark and colour in every set, as in the side bar.
+export function badgeOf({ kind, name }, { icons = iconSet(), job = null } = {}) {
   const badge = BADGES[kind] ?? BADGES.script
-  const job = kind === "ghost" && icons === "plain" ? jobOf(name) : null
-  return { symbol: job ? markOf(job).glyph : badge[icons], name: kind === "person" ? "You" : name, tone: badge.tone }
+  const mark = job ?? (kind === "ghost" && icons === "plain" ? jobOf(name) : null)
+  return { symbol: mark ? markOf(mark).glyph : badge[icons], name: kind === "person" ? "You" : name, tone: job ? markOf(job).tone : badge.tone }
 }
 export const colourOf = (tone, mode) => (tone === "violet" ? VIOLET[mode === "light" ? "light" : "dark"] : tokensFor(mode)[tone])
 

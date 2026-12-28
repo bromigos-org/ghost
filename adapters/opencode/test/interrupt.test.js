@@ -57,6 +57,7 @@ function fakeOpenCode() {
         running.add(input.sessionID)
         return { id: "msg" }
       },
+      synthetic: async (input) => void prompts.push(input),
       switchModel: async ({ sessionID, model }) => {
         calls.push(["switch", model.id])
         if (fail.switch) throw new Error(fail.switch)
