@@ -179,7 +179,8 @@ export function createCopies({ list = [], env = process.env, now = Date.now, exe
   // Everything of a repository that has another address now.
   async function drop(entry) {
     for (const name of folders(entry)) await erase(entry, at(entry, "at", name))
-    for (const name of ["mirror.git", "at", "current", "state.json"]) await fs.promises.rm(at(entry, name), { recursive: true, force: true })
+    // Again when git's own housekeeping, still running there, writes a file meanwhile: a mirror half gone would be taken for the new one.
+    for (const name of ["mirror.git", "at", "current", "state.json"]) await fs.promises.rm(at(entry, name), { recursive: true, force: true, maxRetries: 10 })
   }
 
   async function tidy(entry, commit) {

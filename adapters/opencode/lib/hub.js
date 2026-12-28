@@ -28,6 +28,7 @@ import { createLabTurn } from "./labturn.js"
 import { permissionRules } from "./permissions.js"
 import { fromAgentId, isLab, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
+import fs from "node:fs"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
@@ -36,7 +37,8 @@ import { createSaid, TYPED } from "../../../packages/account/src/said.js"
 import { keyFor } from "../../../packages/keys/src/index.js"
 
 const HUBS = Symbol.for("ghost-shift.harness.hubs")
-export const VERSION = "0.2.0"
+// ghost's own version, as `hello` on the control socket says it.
+export const VERSION = JSON.parse(fs.readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version
 
 export function hubFor(options, { applySteer, tool }) {
   const hubs = (globalThis[HUBS] ??= new Map())
