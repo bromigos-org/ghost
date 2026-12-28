@@ -50,7 +50,7 @@ import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard, searchGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
-import { TALK_DESCRIPTION, TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
+import { TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { leaveOut, needsYes } from "./lib/yes.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
@@ -280,7 +280,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
         input: DELEGATE_INPUT,
         options: { codemode: false },
-        execute: (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person }),
       })
       // The goal's shared task list: jobs claim a task before they work on it (lib/tasks.js).
       editor.add({
@@ -304,7 +304,7 @@ export async function setup(ctx) {
         },
       })
       // Messages to the other sessions on this computer (lib/talk.js).
-      if (hub.talk) editor.add({ name: TALK_TOOL, description: TALK_DESCRIPTION, input: TALK_INPUT, options: { codemode: false }, execute: async (input, context) => ({ content: await hub.talk.execute(input, context) }) })
+      if (hub.talk) editor.add({ name: TALK_TOOL, description: hub.talk.description, input: TALK_INPUT, options: { codemode: false }, execute: async (input, context) => ({ content: await hub.talk.execute(input, context) }) })
       // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
       if (options.tickets)
         editor.add({
@@ -327,6 +327,8 @@ export async function setup(ctx) {
     const rulesOf = (job) => permissionRules(policyOf(job, options.jobs ?? {}), { delegateTool: TOOL, mcp: options.mcpReadOnly ?? {} })
     registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies, jobs: options.jobs ?? {} })))
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
+    // After the denies: in a turn the company's lab began, all but reading asks (lib/labturn.js).
+    registrations.push(await ctx.permission.hook("evaluate", hub.labTurn.guard))
   }
 
   // A job whose shell only searches: a command that writes or starts something all the same is refused before it runs.
@@ -363,9 +365,13 @@ export async function setup(ctx) {
             const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
             return folder && own !== PERSONAL ? own : null
           },
+          // A start signed as the Lead's own act asks nobody (lib/labturn.js).
+          onSigned: ({ on, session, call }) => on && hub.labTurn.signed(session, call),
         }),
       ),
     )
+    // Last, on the call as it will run: a plugin's tool asks nobody by itself (lib/labturn.js).
+    registrations.push(await ctx.tool.hook("execute.before", hub.labTurn.before(ctx.permission?.assert)))
   }
 
   // What a tool gives back carries no key ghost holds, to the model or into the session's history.
@@ -483,7 +489,7 @@ export async function moveSession(ctx, sessionID, directory) {
 const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -491,7 +497,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, rank, named, names, worktrees, relay, servers, person, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
     const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer", model: undefined }, context, log, translator, fallover, more)
@@ -558,7 +564,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
       title: `${displayName(input.job, input.lane, { name: called, topic })}: ${input.goal}`.slice(0, 80),
-      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, depth: 1, caller: context.sessionID, model: pickId(row), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode

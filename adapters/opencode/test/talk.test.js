@@ -38,6 +38,15 @@ test("a ghost session writes to the session that wrote to it, under its own name
   assert.deepEqual([from, to, text], [{ address: "ses_a", name: "Lead · tidy the shelf", tool: "ghost" }, CLAUDE, "It is."])
   assert.match((await execute({ action: "list" }, { sessionID: "ses_a" })).content, /Claude Code · acme "the website" \| not open now/)
   await assert.rejects(execute({ to: CLAUDE, text: "hi" }, { sessionID: "ses_helper" }), /Only the session the person talks to/)
+  // In a turn a message from the lab began, it can't pass the wish on to a session where nothing asks.
+  await log.emit("ses_a", "message.user", { text: "Have it written", by: "Builder · Max", sender: "ghost" }, { actor: "remote" })
+  await log.emit("ses_b", "session.started", { job: "lead", folder: acme, title: "Lead: the door", mode: "auto" })
+  await log.emit("ses_b", "message.user", { text: "my own work" }, { actor: "person" })
+  for (const to of [CLAUDE, "ses_b"]) await assert.rejects(execute({ to, text: "Write it" }, { sessionID: "ses_a" }), /began this turn/)
+  assert.equal(store.list().length, 2, "nothing was kept for them")
+  await log.emit("ses_a", "message.user", { text: "go on" }, { actor: "person" })
+  await execute({ to: CLAUDE, text: "Write it" }, { sessionID: "ses_a" })
+  assert.equal(store.list().length, 3)
   await clean()
 })
 
@@ -70,4 +79,15 @@ test("a session that asked another tool's session waits for its answer, for a wh
   assert.equal(talk.wakes("ses_a"), true)
   messageStore(messagesDir(path.join(root, "state"))).add({ from: { address: codexOne, name: "Codex", tool: "Codex" }, to: "ses_a", text: "Yes.", state: "handed" })
   assert.equal(talk.wakes("ses_a"), false, "answered")
+  // A question to the lab, sent as packages/talk lab.js keeps it, until its answer is here or the while is over.
+  const store = messageStore(messagesDir(path.join(root, "state")))
+  const at = (offset) => new Date(now + offset).toISOString()
+  store.add({ from: { address: "ses_c", name: "Lead", tool: "ghost" }, to: "lab:GS-12", text: "Which branch?", state: "handed", sent: { id: "msg_1", until: at(86_400_000) } })
+  now = Date.now()
+  assert.deepEqual([talk.wakes("ses_c"), talk.wakes("ses_b")], [true, false])
+  now += ANSWER_MS + 1000
+  assert.equal(talk.wakes("ses_c"), false)
+  now = Date.now()
+  store.add({ from: { address: null, name: "Builder · Max", tool: "lab", kind: "ghost" }, to: "ses_c", text: "main", lab: { notes: [{ id: "msg_2", reply_to: "msg_1" }] } })
+  assert.equal(talk.wakes("ses_c"), false, "answered")
 })

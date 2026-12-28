@@ -1,7 +1,8 @@
 // One session's side of the talk: who it can reach, sending, waiting for an answer, starting and stopping. Used by
 // `ghost mcp serve` for Claude Code, Codex and other tools (serve.js) and by ghost's own sessions (adapters/opencode).
 //
-// Who a message is from is decided here, never by the model that writes it. A message goes as `sender: "session"`, so
+// Who a message is from is decided here, never by the model that writes it. A message goes as `sender: "session"` (one from
+// the company's lab as what the store says its sender is, lab.js), so
 // nothing it says counts as the person's (docs/control-socket.md "A program's message"), and there is no way here to answer
 // a permission request or a question.
 
@@ -43,7 +44,7 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
       if (message?.state !== "kept") return { state: message?.state ?? "failed", why: message?.why }
       let result
       if (partsOf(message.to).tool === "ghost") {
-        const answer = await control("steer", { session: message.to, kind: "message", id, text: forGhost(message), by: message.from.name, sender: "session" })
+        const answer = await control("steer", { session: message.to, kind: "message", id, text: forGhost(message), by: message.from.name, sender: message.from.kind ?? "session" })
         // `not_found`: no ghost that runs now has it.
         result = answer.ok ? { state: "handed" } : answer.away || answer.error?.code === "not_found" ? { state: "kept" } : { state: "failed", why: answer.error?.message }
       } else result = await handToTool({ message, paths, env, codex })
@@ -117,9 +118,10 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
     },
 
     // Messages kept for sessions `wants` takes, handed over now that they are there: how many.
+    // Not those of the lab: lab.js hands them in, each in its own time.
     async deliverKept(wants) {
       let count = 0
-      for (const message of store.list()) if (message.state === "kept" && wants(message.to) && (await deliver(message.id)).state === "handed") count++
+      for (const message of store.list()) if (message.state === "kept" && !message.lab && wants(message.to) && (await deliver(message.id)).state === "handed") count++
       return count
     },
   }

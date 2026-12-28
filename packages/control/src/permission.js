@@ -60,12 +60,12 @@ export function permissionOptions({ category = "normal", rejectsOthers = true, e
 }
 
 // The `permission.asked` event data for one request. `request` is engine-neutral:
-//   { id, tool, action, resources, command?, files? }
+//   { id, tool, action, resources, command?, input?, files? }
 export function describePermission(request, { rejectsOthers = true, redact = (text) => text, hardDeny = false } = {}) {
   const resources = (request.resources ?? []).map(String)
-  const detail = request.command ?? (resources.join("\n") || request.action)
+  const detail = request.command ?? request.input ?? (resources.join("\n") || request.action)
   const category = categorize({ action: request.action, resources, detail })
-  const what = request.command ? `run \`${firstLine(request.command)}\`` : resources.length ? `${request.action} ${resources.slice(0, 3).join(", ")}${resources.length > 3 ? ` and ${resources.length - 3} more` : ""}` : request.action
+  const what = request.command ? `run \`${firstLine(request.command)}\`` : request.input ? `use ${request.action} with ${redact(request.input, 2000).slice(0, 200)}` : resources.length ? `${request.action} ${resources.slice(0, 3).join(", ")}${resources.length > 3 ? ` and ${resources.length - 3} more` : ""}` : request.action
   return {
     request_id: request.id,
     tool: request.tool ?? request.action,

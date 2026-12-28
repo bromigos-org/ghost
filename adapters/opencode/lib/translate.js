@@ -251,7 +251,9 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     "permission.asked": async (data) => {
       const tool = toolNames.get(data.source?.id) ?? data.action
       const command = SHELL_TOOLS.has(data.action) || SHELL_TOOLS.has(tool) ? String(data.metadata?.command ?? data.resources?.[0] ?? "") : undefined
-      const request = { id: data.id, tool, action: data.action, resources: data.resources ?? [], command }
+      // An MCP or plugin tool names no resource: what it is called with says what for.
+      const input = command === undefined && String(data.resources) === "*" && data.metadata?.input ? JSON.stringify(data.metadata.input) : undefined
+      const request = { id: data.id, tool, action: data.action, resources: data.resources ?? [], command, input }
       const offered = describePermission(request, { rejectsOthers: true, redact, hardDeny: command !== undefined && isHardDeny(command) })
       permissions.set(data.id, { session: data.sessionID, request, offered })
       await emit(data.sessionID, "permission.asked", offered)

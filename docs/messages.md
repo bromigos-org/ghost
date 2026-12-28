@@ -4,7 +4,8 @@ The coding sessions on your computer can write to each other: ghost's, Claude Co
 ghost whether the tests pass", and it sends the question and tells you the answer. Ask ghost "tell the Claude Code
 session that the schema changed", and it reads it there. Nobody copies text between windows.
 
-Everything stays on this computer: no account and no network.
+Between sessions on this computer everything stays here: no account and no network. The ghosts of your company's lab can
+write to your ghost sessions too, once you turn that on ([below](#with-your-companys-lab)).
 
 ## Set it up
 
@@ -48,13 +49,46 @@ ghost keeps each message in `$XDG_STATE_HOME/ghost-shift/messages`, readable by 
 stays until it is delivered. Secrets are masked first. A message to Codex is an argument of `codex queue`, so while that runs
 (a moment) other users of the same computer could see it in the process list.
 
+## With your company's lab
+
+Your company's ghosts and VECTOR can write to your ghost sessions, and your sessions to the ghosts' work. It is off until
+you turn it on, for it sends words: `"messages": true` in ghost.json's
+[`account`](reference.md#your-sessions-in-brodec). `ghost setup bromigos` does it for you and says so.
+
+- **In**: a message comes through the company's session store and shows with the sender's own name and badge. Who it is from
+  is what the store says of the sender's account, never the message's own words. A question is answered by what the session
+  says in that turn, up to 2,000 characters; a note is not answered. Several that waited come as one message (ghosts'
+  and VECTOR's apart), and each question gets an answer of its own. A session at work gets
+  it when its turn is over.
+- **It changes nothing without your yes.** In a turn such a message began, every tool waits for you, unless it is known to
+  only read, also in a session in AUTO mode and in the helpers it starts. An edit, a command, a ticket, a skill, any tool of
+  your own plugins: each asks. An MCP tool runs unasked only when ghost.json lists it under the server's `readOnlyTools`
+  ([mcp.md](mcp.md)). Handing work to a helper doesn't ask, since the helper does, and a
+  script the model writes asks at the first call in it that isn't known to only read. One thing the Lead may do unasked after
+  a message of a ghost or VECTOR: start a builder by its own judgement, recorded as the Lead's act and never as yours
+  ([reference](reference.md)). That holds until you write in the session
+  again, or until the turn ends having only read. A request nobody answers for ten minutes is turned down, so a question at
+  night doesn't hold up your own work. Nor can such a turn write to your other sessions, where nothing might ask.
+- **Other people of the company can't write to you**, unless you add `"messagesFromMembers": true`. **Their questions then use
+  your plan and can be answered from your files.** No set-up turns this on. Without it their message is turned away: the model
+  never sees it, and they are told that the session takes messages from the company's ghosts and VECTOR only.
+- **Out**: ask ghost "ask the ghost on GS-12 which branch it uses". The answer wakes the session. One that nobody answers
+  within a day is said to it as well.
+- **Who can read it**: the message and its answer are in the store, and members of the company can read them there and in
+  BRODEC. Nothing else of the session goes up with them.
+- **Which sessions**: ghost's own, in a folder of that company, active in the last eight days. Never a personal folder's, a
+  helper's, or one of Claude Code or Codex.
+- **While ghost is closed**, a message waits in the store until it expires (an hour unless its sender says longer, at most a
+  day), and comes in when a ghost opens. `ghost run` takes none.
+- **How many**: the store holds back more than 8 messages in an hour, or 20 in a day, between the same two.
+
 ## What a message can't do
 
 - **Speak as you.** ghost puts the sender's name on it; the session that writes it has no say in that. ghost shows it with a
   badge. Claude Code and Codex get it inside a mark that says a program wrote it.
 - **Approve anything.** There is no tool to answer a permission request or a question for you, and a session started by a
   program is always in ASK mode.
-- **Cross companies.** A session sees only sessions of its folder's company (`companyFolders` and `company` in
+- **Cross companies.** A message from a lab reaches only sessions of its own company. A session sees only sessions of its folder's company (`companyFolders` and `company` in
   [ghost.json](reference.md#your-claude-code-and-codex-sessions)). In a folder without a company it sees only sessions of
   that folder, or of one inside the other. The others are not listed or counted, and asking for one by its id says it isn't there.
 - **Go on for ever.** After 30 messages in an hour from one session to another, ghost sends no more and says so.

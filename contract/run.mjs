@@ -293,6 +293,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 2c. The Lead files a ticket through the ticket service (docs/tickets.md).
     await ticketChecks({ check, api, messagesText, tickets, eventsDir })
+    await labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime })
 
     // 2d. A read-only job and MCP tools (packages/jobs tools.js, lib/permissions.js).
     await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
@@ -689,6 +690,35 @@ async function ticketChecks({ check, api, messagesText, tickets, eventsDir }) {
   const events = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
   const filed = events.find((event) => event.type === "ticket.filed")?.data
   check("the Lead is told the ticket's number, company and project, and the stream records it", told && filed?.ref === "ACME-1" && filed?.project === "ACME", filed ? `ticket.filed ${filed.result} ${filed.ref}` : "no ticket.filed event")
+}
+
+// In a turn a message from the company's lab began nothing but reading runs unasked (lib/labturn.js): not ghost's own ticket
+// tool, which asks nobody itself, nor an MCP tool, which OpenCode asks for. The Lead's own start of a builder does.
+async function labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime }) {
+  const control = controlPaths({ XDG_RUNTIME_DIR: runtime }).control
+  const before = tickets.sent.length
+  const turn = async (title, text, action, option) => {
+    const lead = await api("POST", "/api/session", { agent: "lead", title })
+    const session = lead.data?.id ?? lead.id
+    const steered = await request(control, "steer", { session, kind: "message", by: "Builder", sender: "ghost", text })
+    const asked = await until(`the question about ${action}`, async () => readEvents(eventsDir, session).events.find((event) => event.type === "permission.asked" && event.data.action === action)?.data, { timeout: 45_000 }).catch(() => null)
+    const sent = tickets.sent.length
+    if (asked) await request(control, "permission.reply", { session, request_id: asked.request_id, option })
+    return { session, asked, sent, steered }
+  }
+  const no = await turn("contract: lab ticket", "TICKET-PROBE: file the cart rounding for later", "ticket", "deny")
+  await until("the end of the denied turn", async () => readEvents(eventsDir, no.session).events.some((event) => event.type === "run.ended"), { timeout: 45_000 }).catch(() => null)
+  check("a message from the company's lab: the ticket it asks for waits for a yes, and a no files nothing", no.asked && no.sent === before && tickets.sent.length === before, no.asked?.summary ?? JSON.stringify(no.steered))
+  // The Lead's start is signed as its own act and asks nobody; the stop, through act, asks.
+  const builders = await turn("contract: lab builder", "OWNER-PROBE: start a builder on EXA-9, then stop one", "bromigos_act", "deny")
+  const { events } = readEvents(eventsDir, builders.session)
+  const asks = events.filter((event) => event.type === "permission.asked").map((event) => event.data.action)
+  const started = events.find((event) => event.type === "tool.finished" && event.data.tool === "bromigos_start_builder")?.data
+  check(
+    "and the Lead's start of a builder goes through, signed as its own act, while its stop asks",
+    asks.join() === "bromigos_act" && started?.ok === true && /PROOF=signed op=start .* on=ghost:Builder/.test(started.summary ?? ""),
+    `${asks.join() || JSON.stringify(builders.steered)}; ${started?.summary ?? "no start"}`,
+  )
 }
 
 async function ownerProofChecks({ check, api, messagesText, runtime }) {

@@ -23,8 +23,10 @@ export function nameFor(...parts) {
 export const jobName = (job) => (JOB_IDS.includes(job) ? getJob(job).name : null)
 
 // What the model of a ghost session reads after a message (ghost puts its own mark around the whole).
-export const forGhost = ({ text, answers, about }) =>
-  answers
+export const forGhost = ({ text, answers, about, lab }) =>
+  lab
+    ? text // lab.js says it all
+    : answers
     ? `An answer to your message ${answers}${about ? ` ("${about}")` : ""}:\n\n${text}`
     : `${text}\n\n(What you say in the turn that answers this goes back to that session by itself; you need no tool for it.)`
 

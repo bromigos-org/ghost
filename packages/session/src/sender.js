@@ -9,6 +9,7 @@ export const SENDERS = {
   session: "another coding session on this computer",
   vector: "the company's coordinator, an AI",
   ghost: "a ghost of the company's, an AI",
+  member: "somebody of the company, through its lab",
   script: "a program on this computer",
 }
 
