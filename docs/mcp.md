@@ -3,6 +3,7 @@
 Your jobs can use tools from MCP servers. ghost keeps the servers in `~/.config/ghost-shift/ghost.json` and
 passes them to the OpenCode settings it starts with, so every session in every folder has them. OpenCode's
 own MCP client connects them. A project's own `opencode.json` can add more servers for that folder.
+The other way round, `ghost mcp serve` makes ghost a server for Claude Code and Codex: [messages.md](messages.md).
 
 ```sh
 # A remote server. If it asks you to sign in, `ghost mcp auth docs` opens the sign-in page.

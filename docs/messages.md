@@ -1,0 +1,62 @@
+# Messages between sessions
+
+The coding sessions on your computer can write to each other: ghost's, Claude Code's and Codex's. Ask Claude Code "ask
+ghost whether the tests pass", and it sends the question and tells you the answer. Ask ghost "tell the Claude Code
+session that the schema changed", and it reads it there. Nobody copies text between windows.
+
+Everything stays on this computer: no account and no network.
+
+## Set it up
+
+```sh
+ghost mcp serve --add      # gives ghost's tools to Claude Code and Codex, from their next session on
+ghost mcp serve --remove   # takes them out again
+```
+
+It uses their own commands (`claude mcp add`, `codex mcp add`). A package can run `ghost mcp serve --add --once`: that adds
+them one time, and what you took out stays out. Any other tool that speaks MCP can start `ghost mcp serve` itself (stdio).
+
+## The tools they get
+
+| Tool | What it does |
+|---|---|
+| `sessions` | lists the sessions: who, state, how long at it, the last thing done |
+| `read` | the last messages of a ghost session |
+| `send` | writes to a session and brings back the answer to that message |
+| `answer` | asks again for an answer that was not there yet |
+| `start` | starts a ghost session for a piece of work; it asks you before it edits or runs anything |
+| `stop` | ends the turn of a helper, or of a session started with `start`; never your own session's |
+
+ghost's own sessions have one tool for the other way, `message_session`.
+
+## How a message travels
+
+- **To ghost**: over the [control socket](control-socket.md). The answer is what the session says in the turn that takes
+  the message, up to that turn's end. It is found by the message's id in the session's events. A longer answer is cut at
+  4,000 characters, as in those events.
+- **To Claude Code** (2.1.224 or later): into the session's own
+  [inbox](https://code.claude.com/docs/en/cross-session-messaging). An idle session starts a turn with it, a working one
+  reads it between two steps. Claude Code's setting `crossSessionInbound` can hold or refuse messages.
+- **To Codex**: into its own queue, with `codex queue`. An idle session takes it at once, a working one after its turn.
+- **An answer that takes longer than the wait** (45 seconds unless the caller says otherwise) comes to the asking session by
+  itself as a message.
+- **To a session that isn't there**: the message is kept and handed over at its next start, and the sender is told so. For a
+  ghost session that is when a ghost next opens (not `ghost run`). One that Claude Code never showed its model is given
+  again when that session starts next.
+
+ghost keeps each message in `$XDG_STATE_HOME/ghost-shift/messages`, readable by you alone, for 30 days; one that still waits
+stays until it is delivered. Secrets are masked first. A message to Codex is an argument of `codex queue`, so while that runs
+(a moment) other users of the same computer could see it in the process list.
+
+## What a message can't do
+
+- **Speak as you.** ghost puts the sender's name on it; the session that writes it has no say in that. ghost shows it with a
+  badge. Claude Code and Codex get it inside a mark that says a program wrote it.
+- **Approve anything.** There is no tool to answer a permission request or a question for you, and a session started by a
+  program is always in ASK mode.
+- **Cross companies.** A session sees only sessions of its folder's company (`companyFolders` and `company` in
+  [ghost.json](reference.md#your-claude-code-and-codex-sessions)). In a folder without a company it sees only sessions of
+  that folder, or of one inside the other. The others are not listed or counted, and asking for one by its id says it isn't there.
+- **Go on for ever.** After 30 messages in an hour from one session to another, ghost sends no more and says so.
+
+These rules keep honest programs apart. A program that runs as you can still read your files, as any program of yours can.

@@ -1,0 +1,41 @@
+// ghost's own side of the messages between sessions (lib/talk.js; packages/talk has the rest).
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+import { test } from "node:test"
+import { tempDir } from "../../../test/temp.js"
+import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
+import { messageStore, messagesDir } from "../../../packages/talk/src/index.js"
+import plugin from "../server.js"
+
+const CLAUDE = "mirror_claude-code_11111111-2222-4333-8444-555555555555"
+
+test("a ghost session writes to the session that wrote to it, under its own name; a helper doesn't", async () => {
+  const root = tempDir("gt-")
+  const acme = path.join(root, "acme")
+  for (const dir of ["acme", "run"]) fs.mkdirSync(path.join(root, dir), { mode: 0o700 })
+  const events = path.join(root, "state", "sessions")
+  const log = createEventLog({ sinks: [jsonlSink(events)] })
+  await log.emit(CLAUDE, "session.started", { folder: acme, title: "the website", mirror: { from: "claude-code", ref: "x", company: "acme", updated: new Date().toISOString() } })
+  const tools = new Map()
+  const noop = async () => ({ dispose: async () => {} })
+  const ctx = {
+    options: { available: ["local"], events, controlEnv: { XDG_RUNTIME_DIR: path.join(root, "run") }, companyFolders: { [acme]: "acme" }, mirror: false },
+    agent: { transform: noop, reload: async () => {} },
+    tool: { transform: async (fn) => (fn({ add: (tool) => tools.set(tool.name, tool) }), { dispose: async () => tools.clear() }) },
+    session: { hook: noop, get: async ({ sessionID }) => ({ id: sessionID, title: "Lead: tidy the shelf", location: { directory: acme }, ...(sessionID === "ses_helper" ? { parentID: "ses_a" } : {}) }) },
+    event: { subscribe: noop },
+    provider: { get: async () => ({ models: { local: {} } }) },
+  }
+  const clean = await plugin.setup(ctx)
+  const { execute } = tools.get("message_session")
+  const store = messageStore(messagesDir(path.join(root, "state")))
+  await assert.rejects(execute({ text: "hello" }, { sessionID: "ses_a" }), /No session has written to this one/)
+  store.add({ from: { address: CLAUDE, name: "Claude Code · acme", tool: "Claude Code" }, to: "ses_a", text: "Is it tidy?", state: "handed" })
+  assert.match((await execute({ text: "It is." }, { sessionID: "ses_a" })).content, /isn't open now; the message is kept/)
+  const { from, to, text } = store.list().at(-1)
+  assert.deepEqual([from, to, text], [{ address: "ses_a", name: "Lead · tidy the shelf", tool: "ghost" }, CLAUDE, "It is."])
+  assert.match((await execute({ action: "list" }, { sessionID: "ses_a" })).content, /Claude Code · acme "the website" \| not open now/)
+  await assert.rejects(execute({ to: CLAUDE, text: "hi" }, { sessionID: "ses_helper" }), /Only the session the person talks to/)
+  await clean()
+})
