@@ -97,12 +97,19 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
   const eventsDir = path.join(stateDir, "sessions")
   const members = account.messagesFromMembers === true
   const file = path.join(stateDir, "lab-mail.json")
-  let known = {} // ghost's session -> { company, id, generation, on }
-  try {
-    const kept = JSON.parse(fs.readFileSync(file, "utf8"))
-    if (kept?.schema === 1 && kept.store === base) known = kept.sessions
-  } catch {}
-  const keep = () => {
+  // ghost's session -> { company, id, generation, on, members }. `on`: true; "asked" from before the store hears it until its
+  // answer is here, for a ghost that ends in between leaves an open mailbox too; false once it is closed.
+  const kept = () => {
+    try {
+      const said = JSON.parse(fs.readFileSync(file, "utf8"))
+      if (said?.schema === 1 && said.store === base) return said.sessions
+    } catch {}
+    return {}
+  }
+  let known = kept()
+  // One session's, beside what another ghost wrote meanwhile.
+  const keep = (session, one) => {
+    known = { ...kept(), [session]: one }
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 })
     fs.writeFileSync(`${file}.tmp`, `${JSON.stringify({ schema: 1, store: base, sessions: known })}\n`, { mode: 0o600 })
     fs.renameSync(`${file}.tmp`, file)
@@ -151,17 +158,24 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
 
   // Its id in the store, and its mailbox on, once. Registering again is the same event, so it only says the id.
   async function join({ session, company }) {
-    if (known[session]?.on && known[session].company === company && known[session].members === members) return known[session]
+    const had = known[session]
+    if (had?.on === true && had.company === company && had.members === members) return had
+    if (had?.on && had.company !== company) await shut(session, had)
     const anchor = checkedAnchor(session, machine())
     const started = readEvents(eventsDir, session, { after: 0, limit: 20 }).events.find((event) => event.type === "session.started")
     if (!anchor || !started) return null
     const { body } = await api("POST", at(company, "own/append"), { schema: 1, events: storeEvents([started], { started, machine: machine(), shareTitles: account.shareTitles === true, messages: true }) }, { allow: [409] })
     const [receipt] = body.receipts ?? []
     if (!receipt?.session_id) throw new LabError(`the store did not take a session (${receipt?.reason ?? "no receipt"})`)
-    await api("PUT", at(company, `sessions/${receipt.session_id}/mailbox`), { accept: "on", from: ["ghost", "vector", ...(members ? ["person"] : [])] })
-    known[session] = { company, id: receipt.session_id, generation: receipt.generation ?? 1, on: true, members }
-    keep()
+    const one = { company, id: receipt.session_id, generation: receipt.generation ?? 1, members }
+    keep(session, { ...one, on: "asked" })
+    await api("PUT", at(company, `sessions/${one.id}/mailbox`), { accept: "on", from: ["ghost", "vector", ...(members ? ["person"] : [])] })
+    keep(session, { ...one, on: true })
     return known[session]
+  }
+  async function shut(session, one) {
+    await api("PUT", at(one.company, `sessions/${one.id}/mailbox`), { accept: "off" }, { allow: [404] })
+    keep(session, { ...one, on: false })
   }
 
   // The notes that wait for one session, handed to it as one message.
@@ -178,7 +192,7 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
     let got = await ask()
     if (got.status === 409 && Number.isInteger(got.body.generation) && got.body.generation !== mine.generation) {
       mine.generation = got.body.generation
-      keep()
+      keep(session, mine)
       got = await ask()
     }
     // One written down here already waits for its own delivery, and is not taken twice.
@@ -321,18 +335,19 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
   }
 
   // Turned off, or a session whose folder is another company's or personal now: the mailbox it opened is closed in the store
-  // too, so nobody writes into one that is never read.
+  // too, so nobody writes into one that is never read. -> whether none is left to close
   async function leave() {
+    if (!active()) return false
+    known = kept()
     const belongs = account.messages === true ? new Map(all().map((row) => [row.session, row.company])) : new Map()
     try {
       for (const [session, one] of Object.entries(known)) {
-        if (!one.on || !active() || belongs.get(session) === one.company) continue
-        await api("PUT", at(one.company, `sessions/${one.id}/mailbox`), { accept: "off" }, { allow: [404] })
-        known[session] = { ...one, on: false }
-        keep()
+        if (one.on && belongs.get(session) !== one.company) await shut(session, one)
       }
+      return true
     } catch (error) {
       problem(error)
+      return false
     }
   }
 
@@ -391,14 +406,16 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
       const row = own().find((one) => one.session === event.session)
       if (row) void check(row)
     },
-    // Follows the store's stream until stop(): again after 5 seconds, then slower, up to 5 minutes.
+    // Follows the store's stream until stop(): again after 5 seconds, then slower, up to 5 minutes. Turned off, it only closes
+    // what is still open, in the same steps until the store has taken it.
     async watch() {
       if (stopped.signal.aborted) stopped = new AbortController() // ghost let go of its last folder and has one again
       const { signal } = stopped
-      if (account.messages !== true) return leave()
       let begun = false
       while (!signal.aborted) {
-        if (active()) {
+        if (account.messages !== true) {
+          if (await leave()) return
+        } else if (active()) {
           if (!begun) (begun = true), resume()
           await listen().catch(problem)
         }
