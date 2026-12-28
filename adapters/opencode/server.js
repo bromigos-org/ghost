@@ -44,7 +44,7 @@ import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
 import { createRunWait, waitsInRun } from "./lib/runwait.js"
 import { serverMap } from "./lib/servers.js"
-import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
+import { denyGuard, permissionRules, readOnlyGuard, searchGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { TALK_DESCRIPTION, TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
@@ -305,8 +305,17 @@ export async function setup(ctx) {
       return (info?.data ?? info)?.metadata?.ghostShift?.hardDenies === "ask"
     }
     const rulesOf = (job) => permissionRules(policyOf(job, options.jobs ?? {}), { delegateTool: TOOL, mcp: options.mcpReadOnly ?? {} })
-    registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies })))
+    registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies, jobs: options.jobs ?? {} })))
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
+  }
+
+  // A job whose shell only searches: a command that writes or starts something all the same is refused before it runs.
+  if (typeof ctx.tool?.hook === "function") {
+    const agentOf = async (sessionID) => {
+      const info = await ctx.session.get({ sessionID })
+      return (info?.data ?? info)?.agent ?? null
+    }
+    registrations.push(await ctx.tool.hook("execute.before", searchGuard({ agentOf, jobs: options.jobs ?? {} })))
   }
 
   // Your Lead's builder calls, signed by ghost with this computer's key; a signature the model wrote is dropped from

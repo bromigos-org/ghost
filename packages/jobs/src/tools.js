@@ -10,6 +10,8 @@
 // adapters deny it (adapters/opencode/lib/permissions.js), and validateRegistry checks that every job's
 // policy allows only what its own readOnly says.
 
+import { isSearch, searchList } from "./search.js"
+
 export const TOOL_TRAITS = ["readOnly", "destructive", "parallelSafe"]
 
 const reads = { readOnly: true, destructive: false, parallelSafe: true }
@@ -27,7 +29,7 @@ export const TOOLS = {
   websearch: reads,
   // Files: write, edit, patch, multiedit and apply_patch are all the host's `edit` action.
   edit: { readOnly: false, destructive: true, parallelSafe: false },
-  // A shell command, any. A search command (SHELL_SEARCH) is read-only; see traitsOf.
+  // A shell command, any. A search (search.js) is read-only; see traitsOf.
   shell: { readOnly: false, destructive: true, parallelSafe: false },
   // Handing work to another job: it changes nothing itself, but starts a job that may.
   delegate: { readOnly: false, destructive: false, parallelSafe: true },
@@ -43,30 +45,17 @@ export const TOOLS = {
   monitor: { readOnly: false, destructive: true, parallelSafe: true },
 }
 
-// Shell commands that only read: what a job with `shell: "search"` may run.
-export const SHELL_SEARCH = ["rg *", "grep *", "git grep *", "git log*", "git show *", "git diff*", "git status*", "ls*", "find *", "cat *", "head *", "tail *", "wc *"]
-// And what a job that reads our own records may run too (`records: true`): GitHub's runs, pull requests, issues and
-// releases, read with the person's own gh. Each only reads.
-export const SHELL_RECORDS = ["gh run list*", "gh run view*", "gh workflow list*", "gh workflow view*", "gh pr list*", "gh pr view*", "gh pr checks*", "gh pr diff*", "gh issue list*", "gh issue view*", "gh release list*", "gh release view*"]
 const SEARCH_TRAITS = { readOnly: true, destructive: false, parallelSafe: true }
 
 // A host's tool name on the action its rules use (OpenCode's write, patch, ... are all `edit`; bash is `shell`).
 const ALIASES = { write: "edit", patch: "edit", multiedit: "edit", apply_patch: "edit", bash: "shell" }
 export const actionOf = (tool) => ALIASES[tool] ?? tool
 
-function matches(glob, line) {
-  return glob.endsWith("*") ? line.startsWith(glob.slice(0, -1)) : line === glob
-}
-
 // The labels of one call: the tool (a host name or an action) and, for the shell, its command. A tool the
 // list does not know gets null: callers treat it as neither read-only nor parallel-safe.
 export function traitsOf(tool, command) {
   const action = actionOf(tool)
-  if (action === "shell" && command !== undefined) {
-    const line = String(command).trim().replace(/\s+/g, " ")
-    // A command with a pipe, a redirect, a chain or a substitution is not a plain search.
-    if (!/[|;&<>`$]/.test(line) && [...SHELL_SEARCH, ...SHELL_RECORDS].some((glob) => matches(glob, line))) return SEARCH_TRAITS
-  }
+  if (action === "shell" && command !== undefined && isSearch(command, searchList({ records: true }))) return SEARCH_TRAITS
   return TOOLS[action] ?? null
 }
 

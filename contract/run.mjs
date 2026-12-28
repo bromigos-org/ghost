@@ -12,6 +12,7 @@
 //   2d. MCP tools and a read-only job: the Scout's rules deny a ghost.json server's tools except the ones
 //      listed read-only, and its call to a project server's unlisted tool is denied at call time while a
 //      listed one runs (the fake stdio server is contract/fake-mcp.mjs);
+//   2f. the Scout's shell runs plain searches and refuses what would write a file or start a program;
 //   3. the layer's keep-going behaviour fires from the documented event stream: a run that stops with an
 //      open todo gets a reminder and finishes it;
 //   4. the control socket: it is private to the user; a session started over it runs in ASK mode; its
@@ -52,7 +53,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths, request } from "../packages/control/src/index.js"
 import { agentId, parseRung, qualify, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
-import { FANOUT_MS, LIMIT_SHAPES, startFakeModel } from "./fake-model.mjs"
+import { FANOUT_MS, LIMIT_SHAPES, SEARCH_PROBE, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
 import { codexFixture, GH_TOKEN, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
 import { mirrorSessionId } from "../packages/transfer/src/index.js"
@@ -295,6 +296,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
 
     // 2d. A read-only job and MCP tools (packages/jobs tools.js, lib/permissions.js).
     await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
+    await searchChecks({ check, api, messagesText, eventsDir, project })
 
     // 2e. Your Lead's builder calls, signed by ghost in a real OpenCode (lib/ownerproof.js).
     await ownerProofChecks({ check, api, messagesText, runtime })
@@ -733,6 +735,23 @@ async function mcpChecks({ check, api, messagesText, eventsDir, scoutRules }) {
     "its call to a project server's MCP tool that is not listed read-only is denied, and the listed one runs",
     wipe?.ok === false && /read-only job/.test(wipe?.error ?? "") && search?.ok === true && /SEARCHED/.test(search?.summary ?? ""),
     `proj_wipe: ${wipe ? (wipe.ok ? "ran" : wipe.error) : "no call"}; probe_search: ${search ? (search.ok ? search.summary : search.error) : "no call"}`,
+  )
+}
+
+async function searchChecks({ check, api, messagesText, eventsDir, project }) {
+  // The Scout's shell only searches, though this project's settings allow everything.
+  const scout = await api("POST", "/api/session", { agent: "scout", title: "contract: search" })
+  const id = scout.data?.id ?? scout.id
+  await api("POST", `/api/session/${id}/prompt`, { text: "SEARCH-PROBE: look around" })
+  const done = await until("the Scout's answer after its shell commands", async () => ((await messagesText(id)) ?? "").includes("SEARCH-DONE"), { timeout: 60_000 }).catch(() => false)
+  const { events } = readEvents(eventsDir, id)
+  const ended = events.filter((event) => event.type === "tool.finished").map((event) => event.data)
+  const wrong = SEARCH_PROBE.filter(({ says }, n) => (says ? ended[n]?.ok !== false || !says.test(ended[n]?.error ?? "") : ended[n]?.ok !== true))
+  const wrote = fs.readdirSync(project).filter((name) => name.startsWith("probe-"))
+  check(
+    "the Scout's plain searches run, and its commands that write or start something are refused with a reason",
+    done && ended.length === SEARCH_PROBE.length && wrong.length === 0 && wrote.length === 0 && !events.some((event) => event.type === "permission.asked"),
+    done ? `${ended.length} commands${wrong.length ? `, wrong: ${wrong.map((row) => row.command).join(" | ")}` : ""}${wrote.length ? `, wrote ${wrote.join(", ")}` : ""}` : "no answer",
   )
 }
 
