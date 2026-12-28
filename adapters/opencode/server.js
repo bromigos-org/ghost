@@ -41,7 +41,7 @@ import {
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
 import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
-import { ghostsNote, ownWords, sendersMessage } from "./lib/senders.js"
+import { AUTOMATION_NOTE, ghostsNote, isAutomations, ownWords, sendersMessage } from "./lib/senders.js"
 import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
@@ -190,6 +190,17 @@ export function addressRequest(event) {
     const mentions = parseMentions(text)
     if (!mentions.length || text.includes("(Addressed to ")) continue
     messages[index] = withContent(message, [...parts, { type: "text", text: addressNote(mentions).trim() }])
+  }
+}
+
+// The same way, for the messages OpenCode's automations sent (lib/senders.js).
+export function automationsRequest(event) {
+  const messages = event?.messages
+  if (!Array.isArray(messages)) return
+  for (const [index, message] of messages.entries()) {
+    if (!isAutomations(message)) continue
+    const parts = typeof message.content === "string" ? [{ type: "text", text: message.content }] : Array.isArray(message.content) ? message.content : null
+    if (parts && !parts.some((part) => part?.text === AUTOMATION_NOTE)) messages[index] = withContent(message, [...parts, { type: "text", text: AUTOMATION_NOTE }])
   }
 }
 
@@ -388,6 +399,8 @@ export async function setup(ctx) {
   if (typeof ctx.tool?.hook === "function") registrations.push(await ctx.tool.hook("execute.after", (event) => (blankToolOutput(event), blankShellFiles())))
 
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
+  // Also as the conversation is summed up, or the summary has an automation's limits as everybody's.
+  for (const at of ["context", "compaction"]) registrations.push(await ctx.session.hook(at, (event) => automationsRequest(event)))
   // With a repository's settings left out (packages/trust), OpenCode reads none of its AGENTS.md files either. They
   // are words for the model, not settings: ghost adds them, for each session's own folder.
   if (/^(1|true)$/i.test(process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")) {
@@ -536,12 +549,12 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   }
   const topic = topicOf(input)
   const task = input.task?.trim() ? topicOf({ topic: input.task }) : null
-  // The time its brief names, held against what such a job takes here (lib/usual.js).
+  // The time its brief names, or none, held against what such a job takes here (lib/usual.js).
   // The person's own end stands as it is.
   const until = untilOf(input.until)
   const clock = () => new Date().toTimeString().slice(0, 5)
   if (Number.isNaN(until)) return { content: `Not delegated: \`until\` is the time by which the person needs the answer, such as 19:45, within the next twelve hours (it is ${clock()} now). Leave it out when they named none.` }
-  const time = until ? null : timeFor(minutesOf(input.stopWhen), usual?.of(input.job, input.lane, pickId(row)) ?? null)
+  const time = until ? null : timeFor(minutesOf(input.stopWhen), usual?.of(input.job, input.lane, pickId(row)) ?? null, { writes: policyOf(input.job).files !== "none" })
   const longer = until ? ` It is ended at ${input.until.trim()}, whatever it has by then.` : time?.raised ? ` Its time is ${time.minutes} min, not the ${minutesOf(input.stopWhen)} in your brief: nine of ten such jobs need up to that here.` : ""
   // Its own name in this session, once it starts (lib/names.js).
   let called = null

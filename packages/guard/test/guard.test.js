@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { claimsIn, createGuard, doneSoFar, GUARD_DEFAULTS, guardMessage, guardSettings, nothingIn, runsChecks } from "../src/index.js"
+import { timeFor } from "../../delegate/src/usual.js"
 
 // A session's events in the v1 shapes, numbered in order.
 function feed(guard, events, session = "s1") {
@@ -223,6 +224,21 @@ test("past its brief's time, one that gets on goes on and that is said once; at 
   assert.deepEqual(timed(guard, works(20)).map((a) => [a.action, a.count, a.on]), [["finish", 20, true]])
 })
 
+test("a helper that looks at one thing after another, each call new and none empty, comes to an end: its brief named no time", () => {
+  const guard = createGuard()
+  guard.observe({ session: "lead", seq: 1, at: new Date(0).toISOString(), type: "job.delegated", data: { child: "s1", ...timeFor(null, { middle: 3, most: 10 }), brief: { stopWhen: "All four checked once or a named access blocker." } } })
+  // 119 calls in 28 minutes, as one did; it says nothing in between.
+  timed(guard, begun)
+  const done = Array.from({ length: 119 }, (_, i) => ((i + 1) * 28) / 119).flatMap((at, i) => timed(guard, works(at, i)).map((act) => [act.action, Math.ceil(at)]))
+  assert.deepEqual(done, [["go_on", 11], ["finish", 16], ["stop", 18]])
+})
+
+test("an automation's run that only says there is nothing new is what it asked for, not a session that makes no progress", () => {
+  const guard = createGuard()
+  const run = (n) => ["message.user", "run.started", "run.ended"].flatMap((type) => guard.observe({ session: "s1", seq: n, at: new Date(n).toISOString(), type, actor: "engine", data: type === "run.ended" ? { outcome: "succeeded" } : { text: "Look." } }))
+  assert.deepEqual(Array.from({ length: 9 }, (_, n) => run(n)).flat(), [])
+})
+
 test("past its brief's time, one that got nothing new for five minutes is asked; the same call again is nothing new", () => {
   const guard = createGuard()
   order(guard, { minutes: 8, most: 20 })
@@ -230,7 +246,7 @@ test("past its brief's time, one that got nothing new for five minutes is asked;
   assert.deepEqual(timed(guard, [...empty(10.9)]), [])
   const [asked] = timed(guard, works(11.1, 6))
   assert.deepEqual([asked.action, asked.count, asked.on], ["finish", 8, false])
-  assert.match(guardMessage(asked), /^ghost: the time your brief gave you \(8 min\) is over, and your last calls brought nothing new\. Start nothing new\./)
+  assert.match(guardMessage(asked), /^ghost: your time for this \(8 min\) is over, and your last calls brought nothing new\. Start nothing new\./)
 })
 
 test("a file changed and a task closed are getting on too", () => {
