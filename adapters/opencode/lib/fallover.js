@@ -412,7 +412,7 @@ export function createFallover({
     let wait = first ? Math.min(Math.max(first.until - now(), 0) + 1000, MAX_TIMER) : 60_000
     if (anyDown) wait = Math.min(wait, settings.probeMs)
     const due = book.nextTry(now())
-    if (due !== null) wait = Math.min(wait, Math.max(due - now(), 0) + 1000)
+    if (due !== null) wait = Math.min(wait, Math.max(due - now(), 1))
     timer = setTimeout(() => void tick().catch(() => {}), wait)
     timer.unref?.()
   }

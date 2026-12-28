@@ -182,6 +182,34 @@ test("a ghost job moved off a plan goes back to it when its try answers, days be
   }
 })
 
+test("the automatic probe starts when the 30-minute interval is due", async (t) => {
+  const start = Date.parse("2026-12-06T20:00:00Z")
+  const reset = new Date(start + 3 * 86400_000).toISOString()
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start })
+  const tried = []
+  const fallover = createFallover({
+    provider: "lab",
+    servers: serverMap({}),
+    tryPlan: async (plan) => {
+      tried.push(plan)
+      return { ok: true }
+    },
+  })
+  try {
+    fallover.book.markOut("chatgpt", reset)
+    await fallover.tick()
+    t.mock.timers.tick(30 * MIN - 1)
+    assert.deepEqual(tried, [])
+    t.mock.timers.tick(1)
+    assert.deepEqual(tried, ["chatgpt"])
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(fallover.book.isOut("chatgpt"), false)
+  } finally {
+    fallover.close()
+  }
+})
+
 test("with only the gateway, the try goes to the address and key ghost offered the plugin for it", async () => {
   const lab = await standIn({ key: "abc" })
   // As `ghost` offers them (bin/ghost.mjs): the gateway's route for provider "lab" and its key.
