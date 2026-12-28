@@ -15,6 +15,7 @@
 // The steps, in order (STEPS). Each item stands at one, or is blocked with its reason in one line, or waits
 // (`waiting`: the queue, a parked card) at the step it reached.
 
+import { readTimes } from "./trail.js"
 import { plainWords } from "./view.js"
 
 export const STEPS = [
@@ -22,11 +23,11 @@ export const STEPS = [
   { key: "started", label: "started" },
   { key: "writing", label: "writing" },
   { key: "pr", label: "PR" },
-  { key: "review", label: "review" },
+  { key: "review", label: "in review" },
   { key: "ci", label: "CI" },
   { key: "line", label: "merge line" },
   { key: "merged", label: "merged" },
-  { key: "pinned", label: "pinned" },
+  { key: "pinned", label: "lab started" },
   { key: "live", label: "live" },
 ]
 const AT = Object.fromEntries(STEPS.map((step, index) => [step.key, index]))
@@ -193,12 +194,13 @@ export function sessionWork(messageLists) {
   for (const messages of messageLists) {
     for (const message of messages ?? []) {
       if (message?.type !== "assistant") continue
-      for (const part of message.content ?? []) all.push(...opened(part))
+      // `message`: the one it was started in, which leads back to who asked for it (the trail).
+      for (const part of message.content ?? []) all.push(...opened(part).map((item) => ({ ...item, message: message.id ?? null })))
     }
   }
   all.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
   const found = new Map()
-  const merge = (key, before, item) => found.set(key, { ...before, ...Object.fromEntries(Object.entries(item).filter(([, value]) => value !== null)), key, kind: item.kind === "builder" ? "builder" : before.kind, at: before.at })
+  const merge = (key, before, item) => found.set(key, { ...before, ...Object.fromEntries(Object.entries(item).filter(([, value]) => value !== null)), key, kind: item.kind === "builder" ? "builder" : before.kind, at: before.at, message: before.message, ...(before.kind === "ticket" ? { filed: true } : {}) })
   // The card's thing in this item's company, if there is one yet (never a builder that took its own key).
   const onCard = (item) => [...found.values()].find((one) => one.card && one.card === item.card && one.key.startsWith("card:") && sameCompany(one, item))
   // A card's key; another company's thing on the same card gets its own.
@@ -264,7 +266,7 @@ export function stepOf(item, { session = null, builder = null, runs = [], entry 
     : null
   let found
   if (flow === "live") found = at("live", "its Done-when passed")
-  else if (["roll", "publish", "check"].includes(flow)) found = at("pinned", { roll: "rolling out", publish: "waiting for the next release", check: "checking its Done-when" }[flow])
+  else if (["roll", "publish", "check"].includes(flow)) found = flow === "check" ? at("pinned", "checking its Done-when") : at("pinned", flow === "roll" ? "rolling out" : "waiting for the next release", { label: "merged" })
   else if (flow === "pin" || merged || builder?.state === "merged") found = at("merged", flow === "pin" ? "waiting for the lab pin" : null)
   else if (entry) found = at("line", `${entry.doing === "testing" ? "testing" : "waiting"}${entry.position ? `, ${ordinal(entry.position)} in line` : ""}`, { position: entry.position ?? null })
   else if (flow === "merge") found = at("line", firstClause(snap.phrase), { position: null })
@@ -311,7 +313,8 @@ const cardRef = (card) => (/^[A-Z][A-Z0-9]{0,11}-[0-9]+$/.test(card ?? "") ? `pl
 // request, else its session in the company's app. Each item is read in its own company (the one its tool call
 // named; else `company`, the folder's), with the same sign-in. Asks the store for the builders, and for the
 // checks and the merge line once per company, and for each item its session.
-export async function readWork({ items, get, company }) {
+// `seen`: the times read before, kept by the caller (trail.js); without it none are asked for.
+export async function readWork({ items, get, company, seen = null }) {
   if (!items.length) return []
   const companyOf = (item) => item.company ?? company
   const companies = [...new Set(items.map(companyOf))]
@@ -356,7 +359,9 @@ export async function readWork({ items, get, company }) {
       // Words for the screen: names, never ids (a builder's, a session's, a ticket named in a sentence).
       const status = { ...found, detail: named(found.detail), blocked: named(found.blocked) }
       const title = item.title ?? session?.title ?? builder?.card_title ?? (pr ? `Pull request ${pr.split("/").at(-1)}` : item.card)
-      return { ...item, pr, title, status, sessionId, open: { url: url ?? builder?.card_url ?? item.url ?? null, route: sessionId ? `/c/${company}/s/${sessionId}` : null } }
+      const times = seen && sessionId ? await readTimes({ get, company, session: sessionId, lastSeq: session?.last_seq ?? null, seen }) : null
+      const flow = session?.snapshot?.flow_step ?? null
+      return { ...item, pr, title, status, sessionId, flow, times, ghost: session?.ghost?.id ?? null, open: { url: url ?? builder?.card_url ?? item.url ?? null, route: sessionId ? `/c/${company}/s/${sessionId}` : null } }
     }),
   )
 }

@@ -60,6 +60,7 @@ export async function* changes({ store, token, company, fetchImpl = fetch, signa
 export function createWorkFeed({ folder, env = process.env, configFile = userConfigFile(env), fetchImpl = fetch, every = WORK_REFRESH_MS, now = () => Date.now(), token = readToken, stream = changes } = {}) {
   const listeners = new Set()
   const watchers = new Set()
+  let times = { of: null, seen: new Map() } // when things happened, of one store and account
   let items = []
   let current = { state: "off", items: [] }
   let generation = 0
@@ -181,7 +182,9 @@ export function createWorkFeed({ folder, env = process.env, configFile = userCon
       try {
         if (!got.token) throw new CompanyError(got.why === "expired" ? "renewing" : "signed_out", got.why === "expired" ? "your sign-in is being renewed" : "not signed in: run ghost login")
         const read = (route) => get({ store: place.store, token: got.token, route, fetchImpl })
-        const found = await readWork({ items: following, get: read, company: place.company })
+        const of = `${place.store} ${got.who}`
+        if (times.of !== of) times = { of, seen: new Map() }
+        const found = await readWork({ items: following, get: read, company: place.company, seen: times.seen })
         // And still the same account: one that signed in meanwhile sees nothing this read found.
         if (!(await afterRead(place))) return
         set({ state: "ok", ...place, who: got.who, items: found, at: new Date(now()).toISOString() })

@@ -326,6 +326,11 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   underlined: a click opens the page's words here (`c` copies its id, Esc goes back) or the ticket where the company keeps
   it. A page ghost can't read is "a page", a ticket it doesn't know keeps its number. Code you may want to copy and the raw
   Markdown view stay as written, and what the model reads is never changed.
+- **The trail.** Under the answer that started work, its way from your sentence: "You asked", "Filed", "Max built it", "Lab
+  started", "Result", each with its time, and a click opens it. A stop is there only where a record leads to it (the message
+  the tool was called in, the call a helper was started by, the ticket's own events in the company's store); a hollow end means
+  nothing is known yet. Several tickets from one answer share a path that says how many got where, and opens into one line
+  each. Work that is live is one line. Each step has the word it has under Work I started. Only with a company's sign-in.
 - **Work I started, in few lines.** With more than three things, those that stand still at the same place share a heading
   ("6 filed, not picked up yet") with a title each, the newest four, then "+ 2 more", which opens. What moves or needs
   somebody keeps its own bar.
@@ -391,7 +396,7 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 - **Work I started.** Each builder and ticket this session started (a `start_builder` or `file_ticket` it called,
   ghost's own `ticket` tool, a pull request its jobs opened with the GitHub CLI), first in the sidebar, with a
   rail of its steps from filed to live: started, writing, PR, review, CI (checks done of all), the merge line
-  (its place), merged, pinned, live; `…` where it waits, `!` and the reason in one line where it is blocked. It
+  (its place), merged, lab started, live; `…` where it waits, `!` and the reason in one line where it is blocked. It
   moves as the store says it changed (its change stream), and a notice in the chat says when one merges, goes
   live or is blocked. Click one, or Enter on it under **Started here** in `/tickets`, to open its pull request
   or its session. How it reads: [below](#following-the-work-you-started).

@@ -29,7 +29,8 @@ import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
 import { startScreen as startLayout } from "../../packages/brand/src/start.js"
 import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 import { goesThere, openedFor } from "./lib/opened.js"
-import { activityRows, compactionRows, endRows, markdowns, messageRows } from "./lib/rows.js"
+import { finished, markOfStop, pathOf, standing, stopsOf, stopsOfAll, trailsOf } from "./lib/trail.js"
+import { activityRows, answerEnd, compactionRows, endRows, markdowns, messageRows } from "./lib/rows.js"
 import { claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
 import { activityRuns, callsOf, didOf, stepLines } from "./lib/doing.js"
 import { workLines } from "./lib/started.js"
@@ -600,6 +601,8 @@ function workTracker(context) {
     const feed = createWorkFeed({ folder })
     const synced = new Set()
     const [state, setState] = createSignal(noWork)
+    // `started`: what the session's own messages say it started, whatever the store says or doesn't.
+    const [started, setStarted] = createSignal([])
     feed.onChange((item, change) => {
       const blocked = change.kind === "blocked"
       const words = blocked ? `blocked: ${fit(change.words, Infinity)}` : change.kind
@@ -616,11 +619,12 @@ function workTracker(context) {
           return sessions.message.list(id) ?? []
         })
         const items = sessionWork(lists)
+        setStarted(items)
         untrack(() => feed.follow(items))
       })
       return dispose
     })
-    return { folder, state, users: 0, start }
+    return { folder, state, started, users: 0, start }
   }
   return function useWork(sessionID) {
     const [current, setCurrent] = createSignal()
@@ -639,7 +643,7 @@ function workTracker(context) {
         if (!entry.users) entry.stop()
       })
     })
-    return () => current()?.state() ?? noWork
+    return Object.assign(() => current()?.state() ?? noWork, { started: () => current()?.started() ?? [] })
   }
 }
 
@@ -2390,7 +2394,7 @@ function registerPage(context, titles) {
 
 // Each message on the screen gets its badge: OpenCode's row is found by its message (lib/rows.js) and ghost's drawing put in
 // it. OpenCode's own line is only hidden, so whatever goes wrong here, or once ghost is gone, the screen is OpenCode's again.
-function senders(context, owner, titles) {
+function senders(context, owner, titles, useWork) {
   const placed = new Map() // the row's node -> undo
   const [open, setOpen] = createSignal({ all: false, turned: new Set() }) // turned: the messages that are the other way round than `all`
   const [hinted, setHinted] = createSignal(null) // the session's first folded message, which says how to open it
@@ -2406,8 +2410,8 @@ function senders(context, owner, titles) {
     } catch {}
   }
   // `hides`: the node of OpenCode's that ours stands for; `pad`: the row's own left edge while ours is there.
-  // `first`: whether ours goes above what is in it, else where the hidden node stands.
-  function put(host, draw, { hides = null, pad = null, first = true } = {}) {
+  // `first`: whether ours goes above what is in it, else where the hidden node stands; `last`: below all of it.
+  function put(host, draw, { hides = null, pad = null, first = true, last = false } = {}) {
     createRoot((dispose) => {
       const ours = draw()
       ours.ghosts = true
@@ -2421,7 +2425,8 @@ function senders(context, owner, titles) {
         dispose()
       }
       try {
-        host.add(ours, first ? 0 : Math.max(0, host.getChildren().indexOf(hides)))
+        if (last) host.add(ours)
+        else host.add(ours, first ? 0 : Math.max(0, host.getChildren().indexOf(hides)))
         if (hides) hides.visible = false
         if (pad !== null) host.paddingLeft = pad
         placed.set(host, off)
@@ -2517,6 +2522,50 @@ function senders(context, owner, titles) {
       })
     }
   }
+  // What came of the person's sentence, under the answer that started the work (lib/trail.js).
+  let following = null // { session, trails, state, dispose }
+  function trails(session, messages) {
+    if (following?.session !== session) {
+      following?.dispose()
+      following = createRoot((dispose) => {
+        const state = useWork(() => session)
+        const all = createMemo(() => {
+          const items = state.started()
+          if (!items.length || state().state === "off") return []
+          const sessions = context.data.session
+          const lists = new Map(sessions.family(session).map((id) => {
+            const info = sessions.get(id)
+            return [id, { messages: sessions.message.list(id) ?? [], parentID: info?.parentID ?? null, call: info?.metadata?.ghostShift?.call ?? null }]
+          }))
+          return trailsOf(lists, session, items)
+        })
+        return { session, all, state, dispose, rows: new Map() }
+      }, owner.current)
+    }
+    const { all, state, rows } = following
+    const here = all()
+    for (const [under, node] of rows)
+      if (!placed.has(node) || !here.some((trail) => trail.under === under)) {
+        if (placed.has(node)) undo(node)
+        rows.delete(under)
+      }
+    for (const { under } of here) {
+      if (rows.has(under)) continue
+      const answer = messages.find((message) => message.id === under)
+      const node = answer && answerEnd(context.renderer.root, answer)
+      if (!node || placed.has(node)) continue
+      rows.set(under, node)
+      put(node, () => <Trail context={context} trail={() => all().find((trail) => trail.under === under)} state={state} find={seek} open={() => isOpen(under)} toggle={() => turn(under)} />, { last: true })
+    }
+  }
+  // Goes to a message of the session on the screen, else to the session it is in.
+  function seek({ session, message }) {
+    if (context.ui.router.current().sessionID !== session) return context.ui.router.navigate({ type: "session", sessionID: session })
+    const node = findNode(context.renderer.root, (one) => one.id === message)
+    let scroll = node?.parent
+    while (scroll && !(typeof scroll.scrollTo === "function" && scroll.viewport)) scroll = scroll.parent
+    scroll?.scrollTo(Math.max(0, scroll.scrollTop + node.y - scroll.viewport.y - 1))
+  }
   function look() {
     for (const node of [...placed.keys()]) if (node.isDestroyed) undo(node)
     const route = context.ui.router.current()
@@ -2538,6 +2587,7 @@ function senders(context, owner, titles) {
     links()
     work(messages)
     memory(messages)
+    if (!child) trails(session, messages)
     for (const { message, sent, node } of messageRows(context.renderer.root, messages)) {
       const { from, said, note } = sent ?? who(message)
       // The bar has its writer's colour; OpenCode's says which job answers, and is put back by it now and then.
@@ -2559,9 +2609,87 @@ function senders(context, owner, titles) {
   context.keymap.layer(() => ({ mode: "global", commands: [{ id: "ghost.messages.toggle", bind: "<leader>o", title: "Messages from programs and ghosts: open or fold them all", group: "ghost", palette: true, run: () => setOpen(({ all }) => ({ all: !all, turned: new Set() })) }] }))
   return () => {
     clearInterval(timer)
+    following?.dispose()
     for (const node of [...placed.keys()]) undo(node)
     for (const [node, off] of linked) if (!node.isDestroyed) off()
   }
+}
+
+// A time on the trail: the clock's, with the day before it when that isn't today.
+function when(at) {
+  if (!at) return ""
+  const day = new Date(at)
+  return `${day.toDateString() === new Date().toDateString() ? "" : `${day.toLocaleDateString([], { month: "short", day: "numeric" })}, `}${clock(at)}`
+}
+
+// One path from the person's sentence to its result. Several things started by one answer share it, with how many got to
+// each stop, and open into one line each.
+function Trail(props) {
+  const c = () => colours(props.context)
+  const visit = ticketVisitor(props.context)
+  const [width, setWidth] = createSignal(80)
+  const [over, hover] = createSignal(false)
+  const parts = createMemo(() => {
+    const trail = props.trail()
+    const now = new Map((props.state().items ?? []).map((item) => [item.key, item]))
+    return (trail?.items ?? []).map((item) => ({ item: now.get(item.key) ?? item, stops: stopsOf(now.get(item.key) ?? item, trail.ask, { known: now.has(item.key) }) }))
+  })
+  const several = () => parts().length > 1
+  const stops = createMemo(() => (several() ? stopsOfAll(parts().map((part) => part.stops)) : parts()[0]?.stops ?? []))
+  const title = () => (several() ? `${parts().length} ${parts().every(({ item }) => item.card) ? "tickets" : "things"}` : workTitle(parts()[0].item))
+  const ended = () => finished(stops())
+  const silent = () => props.state().state === "unavailable"
+  const tone = (stop) => (stop.bad ? c().red : stop.state === "done" ? c().done : stop.state === "open" ? c().ink3 : stop.wait ? c().amberText : c().info)
+  const go = (stop) => (event) => {
+    if (!stop.open) return
+    event?.stopPropagation?.()
+    if (stop.open.ask) props.find(stop.open.ask)
+    else visit(stop.open)
+  }
+  const inner = () => width() - 4
+  const path = createMemo(() => pathOf(stops(), inner()))
+  const words = (stop) => [stop.label, stop.note ?? when(stop.at)].filter(Boolean).join(" · ")
+  const blocked = () => parts().find(({ item }) => item.status?.blocked)?.item.status.blocked
+  return (
+    <box flexShrink={0}><Show when={stops().length}>
+      <box marginTop={1} marginLeft={3} paddingLeft={2} paddingRight={2} flexShrink={0} backgroundColor={c().s1} ref={(box) => { box.onSizeChange = () => setWidth(box.width) }}>
+        <Show when={!ended() || props.open()} fallback={
+          <text fg={over() ? c().ink : c().ink2} wrapMode="none" onMouseUp={props.toggle} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)}>
+            <span style={{ fg: c().done }}>{"● "}</span>{fit(`${title()} · ${words(stops().at(-1))}`, inner() - 2)}
+          </text>
+        }>
+          <text wrapMode="none" fg={c().ink} onMouseUp={() => (several() || ended()) && props.toggle()} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)}>
+            <span style={{ fg: c().info }}>{several() ? `${props.open() ? "▾" : "▸"} Following ` : "Following "}</span><b>{fit(title(), inner() - 34)}</b>
+            <span style={{ fg: c().ink3 }}>{silent() ? "  no word from the company now" : over() && (several() || ended()) ? props.open() ? "  fold" : "  each of them" : ""}</span>
+          </text>
+          <Show when={path().cell >= 13} fallback={
+            <text wrapMode="none" fg={c().ink2}><For each={stops()}>{(stop) => <span style={{ fg: tone(stop) }}>{`${markOfStop(stop)} `}</span>}</For>{fit(` ${words(standing(stops()))}`, inner() - stops().length * 2)}</text>
+          }>
+            <box flexDirection="row" flexShrink={0}>
+              <For each={path().cells}>{({ stop, mark, label, line }) => (
+                <box width={path().cell} flexShrink={0} onMouseUp={go(stop)}>
+                  <text wrapMode="none"><span style={{ fg: tone(stop) }}>{mark}</span><span style={{ fg: line.startsWith("━") ? c().done : c().ink3 }}>{line}</span></text>
+                  <text wrapMode="none" fg={stop.state === "open" ? c().ink3 : stop.state === "done" ? c().ink : tone(stop)}>{fit(label, path().cell - 1)}</text>
+                  <text wrapMode="none" fg={c().ink3}>{fit(stop.note ?? when(stop.at), path().cell - 1)}</text>
+                </box>
+              )}</For>
+            </box>
+          </Show>
+          <Show when={blocked()}><text fg={c().red} wrapMode="none">{fit(`! ${blocked()}`, inner())}</text></Show>
+          <Show when={several() && props.open()}>
+            <box marginTop={1} flexShrink={0}>
+              <For each={parts()}>{({ item, stops: own }) => (
+                <text wrapMode="none" fg={c().ink} onMouseUp={() => visit(item.open ?? {})}>
+                  <For each={own}>{(stop) => <span style={{ fg: tone(stop) }}>{markOfStop(stop)}</span>}</For>{`  ${fit(workTitle(item), Math.max(12, Math.floor(inner() / 2)))}`}
+                  <span style={{ fg: c().ink3 }}>{` · ${words(standing(own))}`}</span>
+                </text>
+              )}</For>
+            </box>
+          </Show>
+        </Show>
+      </box>
+    </Show></box>
+  )
 }
 
 function Memory(props) {
@@ -2692,7 +2820,7 @@ export default {
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
       registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
       registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
-      startScreen(context, feedFor), exitNote(context), offTyped, registerPage(context, titles), senders(context, sessionOwner, titles), titles.close,
+      startScreen(context, feedFor), exitNote(context), offTyped, registerPage(context, titles), senders(context, sessionOwner, titles, useWork), titles.close,
     ]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {

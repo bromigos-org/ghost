@@ -81,6 +81,27 @@ export function compactionRows(root, messages) {
   return rows
 }
 
+// The row that ends an answer ("Lead · gpt-6 · 24s"), or null: OpenCode names the answer's first row by its message, or by its
+// part, and the last line is the first after it that starts with who answered.
+export function answerEnd(root, message) {
+  const named = (id) => typeof id === "string" && (id === message.id || id.startsWith(`session-part:${message.id}:`))
+  const first = find(root, (node) => named(node.id))
+  const rows = children(first?.parent)
+  const signed = `${String(message.agent ?? "").toLowerCase()} · `
+  for (const row of rows.slice(rows.indexOf(first))) if (find(row, (node) => typeof node.plainText === "string" && node.plainText.toLowerCase().startsWith(signed))) return row
+  return null
+}
+
+function find(node, fits, depth = 0) {
+  if (!node || depth > 60 || typeof node.placeholder === "string") return null
+  if (fits(node)) return node
+  for (const child of children(node)) {
+    const found = find(child, fits, depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
 // OpenCode's text of a message, in Markdown: the nodes whose words ghost may change (refs.js).
 export function markdowns(node, found = [], depth = 0) {
   if (!node || depth > 60 || typeof node.placeholder === "string") return found
