@@ -24,9 +24,13 @@ export function createTitler({ ctx }) {
       const got = await ctx().session.get({ sessionID: session })
       const info = got?.data ?? got
       const next = info ? titleFor({ id: session, title: info.title, parentID: info.parentID }, text) : null
-      // Once: a name the person gives it afterwards stays.
-      const meta = info?.metadata ?? {}
-      if (next && !meta.ghostShift?.titled) await ctx().session.update({ sessionID: session, title: next, metadata: { ...meta, ghostShift: { ...meta.ghostShift, titled: true } } })
+      if (!next) return
+      // Once: a name the person gives it afterwards stays. One that said nothing says something now, so only the lead session,
+      // which is renamed whatever it is called, needs a note of it. OpenCode writes the metadata whole, other parts of ghost
+      // keep theirs there: nothing is awaited between this reading and the write.
+      const meta = info.metadata ?? {}
+      if (session !== LEAD_SESSION) await ctx().session.update({ sessionID: session, title: next })
+      else if (!meta.ghostShift?.titled) await ctx().session.update({ sessionID: session, title: next, metadata: { ...meta, ghostShift: { ...meta.ghostShift, titled: true } } })
     } catch {
     } finally {
       busy.delete(session)

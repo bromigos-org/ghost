@@ -20,9 +20,16 @@ test("it is renamed once, by a person's or a program's words, and a failure chan
   await titler({ session: "ses_a", text: "Find the lost runs", actor: "ghost" })
   assert.equal(updates.length, 0)
   await titler({ session: "ses_a", text: "Find the lost runs", actor: "person" })
-  assert.deepEqual(updates, [{ sessionID: "ses_a", title: "Find the lost runs", metadata: { kept: 1, ghostShift: { titled: true } } }])
-  session.title = "Greeting"
+  assert.deepEqual(updates, [{ sessionID: "ses_a", title: "Find the lost runs" }], "the metadata, which others write too, is left alone")
+  session.title = "My runs"
   await titler({ session: "ses_a", text: "Now sort the logs", actor: "person" })
   assert.equal(updates.length, 1, "a name the person gives it afterwards stays")
+  // The lead session is called Lead whatever OpenCode named it, once: that is noted beside what others keep there.
+  Object.assign(session, { id: LEAD_SESSION, metadata: { kept: 1, ghostShift: { lab: true } } })
+  await titler({ session: LEAD_SESSION, text: "Find the lost runs", actor: "person" })
+  assert.deepEqual(updates[1], { sessionID: LEAD_SESSION, title: "Lead", metadata: { kept: 1, ghostShift: { lab: true, titled: true } } })
+  session.title = "Night shift"
+  await titler({ session: LEAD_SESSION, text: "Now sort the logs", actor: "person" })
+  assert.equal(updates.length, 2)
   await createTitler({ ctx: () => ({ session: { get: async () => Promise.reject(new Error("no")) } }) })({ session: "ses_a", text: "x y", actor: "person" })
 })
