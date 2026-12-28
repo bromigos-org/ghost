@@ -616,9 +616,16 @@ makes to your companies' tools (the `bromigos` MCP server's `start_builder`, `st
 `queue_pr`, directly or through `act`). The signature covers exactly that call, its session and its message, and lives
 two minutes. The tools send it to your session store, which takes it as your own ask: your Lead starts, steers, stops
 and queues your builders with no step of yours, the way a coordinator you run yourself does. A signature the model
-writes is dropped from every call, and other jobs' calls go unsigned. So do your Lead's own while it works on a message
-another program sent ([control socket](control-socket.md#a-programs-message)), until it has your next one. Only the
-account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
+writes is dropped from every call, and other jobs' calls go unsigned.
+
+While the Lead works on a message somebody else sent ([control socket](control-socket.md#a-programs-message)), until it
+has your next one, it may start a builder by its own judgement, and the record says so: "The Lead, on a message of
+VECTOR", never you. The message is information. It can't name a command, a right or a folder: a start holds the ticket,
+the kind of work and the order the Lead writes itself, and the repository is your company's own. The store starts none
+that way for money, legal matters, secrets, sign-ins, who may approve, sending as you, your private space or deleting
+data. The Lead's steer, stop and queue calls go unsigned then.
+
+Only the account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,
 or run as you on this computer, can start builders in your name (the key is a file of yours, so "only the Lead" is what
 ghost's code does, not a wall against a program that runs as you); your store still allows each call
 once, caps the starts an hour (`builders.ghost_starts_per_hour`, 20 by default), and builders never merge. To stop it,

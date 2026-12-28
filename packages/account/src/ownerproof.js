@@ -10,6 +10,7 @@
 //
 // The signature is Ed25519 over OWNER_DOMAIN followed by the payload's UTF-8 bytes, exactly as sent:
 //   { v: 1, sub, company, op, key, machine, session, turn, iat, exp, jti, and card, kind, builder, pr as the call has them }
+//   and `on` on a start the Lead makes while it works on somebody else's message: `<session|vector|ghost|script>:<name>`.
 // sent as `<base64url(payload)>.<base64url(signature)>`.
 //
 // What this trusts: anything that can drive your ghost session, or run as you on this computer (where the key is),
@@ -34,6 +35,7 @@ const SUB = /^[!-~]{1,128}$/
 const REF = /^[A-Za-z0-9_.:-]{1,80}$/
 const KEY = /^[A-Za-z0-9._:/-]{8,120}$/
 const WORD = /^[\x21-\x7e]{1,255}$/
+const ON = /^(session|vector|ghost|script):[\p{L}\p{N}][\p{L}\p{N} ._·-]{0,39}$/u
 
 const b64url = (bytes) => Buffer.from(bytes).toString("base64url")
 
@@ -162,10 +164,11 @@ export function ownerSigner(stateDir, { signedIn = null } = {}) {
 export const newAskKey = () => `ghost-${crypto.randomBytes(15).toString("base64url")}`
 
 // The Ghost-Owner value for one builder call, or null when the call can't be signed (no company, a word the store
-// would not take): then it goes unsigned, and the store says why it is not your ask.
-export function signOwnerCall({ key, sub, company, op, args, session, turn, now = () => Date.now(), jti = crypto.randomBytes(18).toString("base64url") }) {
+// would not take): then it goes unsigned, and the store says why it is not your ask. `on`: whose message the Lead works on
+// when it isn't yours; only a start is signed then, and the store records that the Lead decided it, not you.
+export function signOwnerCall({ key, sub, company, op, args, session, turn, on = null, now = () => Date.now(), jti = crypto.randomBytes(18).toString("base64url") }) {
   if (!key?.privateKey || !SUB.test(sub ?? "") || !COMPANY.test(company ?? "") || !REF.test(session ?? "") || !REF.test(turn ?? "")) return null
-  if (!KEY.test(args?.key ?? "")) return null
+  if (!KEY.test(args?.key ?? "") || (on !== null && (op !== "start" || !ON.test(on)))) return null
   const iat = Math.floor(now() / 1000)
   const payload = { v: 1, sub, company, op, key: args.key, machine: key.key, session, turn, iat, exp: iat + OWNER_LIFE_S, jti }
   for (const field of ASK_FIELDS) {
@@ -173,6 +176,7 @@ export function signOwnerCall({ key, sub, company, op, args, session, turn, now 
     if (typeof args[field] !== "string" || !WORD.test(args[field])) return null
     payload[field] = args[field]
   }
+  if (on !== null) payload.on = on
   return sealed(OWNER_DOMAIN, payload, key)
 }
 

@@ -111,11 +111,16 @@ const sameWords = (words, order) => [order.words, order.text, /\blead\W+(.*)$/is
 //   until then the model works on the one before. ghost's own words (a job is back, the loop guard) change nothing.
 //   A log written before ghost noted that has no `inbox` in its messages: each counts at once.
 export function programAtWork(events) {
-  const waiting = new Map() // inbox id -> { by, place }, for each message the model has not been given yet
+  return messageAtWork(events)?.by ?? null
+}
+
+// The same with what the program said it is (the control socket's `sender`): { by, sender }, or null for the person's.
+export function messageAtWork(events) {
+  const waiting = new Map() // inbox id -> { by, sender, place }, for each message the model has not been given yet
   let works = { by: null, place: -1 }
   for (const [place, { type, actor, data }] of events.entries()) {
     if (type === "message.user" && actor !== "ghost") {
-      const message = { by: data?.by ?? null, place }
+      const message = { by: data?.by ?? null, sender: data?.sender ?? "script", place }
       if (data?.inbox) waiting.set(data.inbox, message)
       else works = message
     } else if (type === "message.taken" && waiting.has(data?.inbox)) {
@@ -125,7 +130,8 @@ export function programAtWork(events) {
   }
   // The inbox gives messages out in order: one that came before the message at work and was never given out is lost.
   const next = [...waiting.values()].find((message) => message.by && message.place > works.place)
-  return (next ?? works).by
+  const { by, sender } = next ?? works
+  return by ? { by, sender } : null
 }
 
 // ghost's side in the session: `file()` is where the screen notes (null: nothing was typed here, so nothing is yours).
@@ -147,7 +153,7 @@ export function createSaid({ file, events = () => [], now = Date.now }) {
         said.set(session, { order, at: now() })
       } catch {}
     },
-    program: (session) => programAtWork(events(session)),
+    program: (session) => messageAtWork(events(session)),
     // The order the person gave in this session, if it is this one and `use` does it (returns something): then it is used up.
     take({ session, act, word, target, company, own, words }, use) {
       const kept = said.get(session)

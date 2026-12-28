@@ -703,8 +703,8 @@ async function ownerProofChecks({ check, api, messagesText, runtime }) {
   await api("POST", `/api/session/${id}/prompt`, { text: "OWNER-PROBE: start a builder on EXA-3, then stop one" })
   const mine = programs === null ? null : ((await answer("EXA-3")) ?? "").split(" | ")
   check(
-    "after another program's message the Lead's builder calls go unsigned, and signed again after the person's next one",
-    programs !== null && programs.trim() === "PROOF=none | PROOF=none" && /<ghost-message from=\\*"a-script/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop"),
+    "after another program's message the Lead's start is signed as its own, naming that program, its stop not at all, and both as before after the person's next one",
+    programs !== null && /^PROOF=signed op=start .* on=script:a-script \| PROOF=none$/.test(programs.trim()) && /<ghost-message from=\\*"a-script/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop") && !mine.join().includes(" on="),
     programs === null ? `no answer (${JSON.stringify(sent.error ?? null)})` : `${programs} || ${mine?.join(" | ")}`,
   )
 }

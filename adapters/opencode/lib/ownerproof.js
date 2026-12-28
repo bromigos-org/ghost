@@ -10,7 +10,9 @@
 // said.js): order_session ("stop GS-12"), put_first ("start PROJ-5 first") and tell_lead ("tell the lead …"). The words
 // sent along are then yours, not the model's. Without that they go unsigned, as they did.
 //
-// While the Lead works on a message another program sent (the control socket's `by`), its builder calls go unsigned too.
+// While the Lead works on a message somebody else sent (the control socket's `by`), it may start a builder by its own
+// judgement: that call is signed with `on`, whose message it was, and the store records that the Lead decided it, never
+// you. Its steer, stop and queue calls go unsigned then, and so do the three above.
 //
 // OpenCode copies `tool` and `input` back from an execute.before callback (packages/plugin/src/promise/adapter.ts).
 
@@ -89,9 +91,10 @@ export function ownerProofHook({ signer, server = "bromigos", servers = [], isLe
         }
         return proof
       })
-    } else if (me && !said?.program(event.sessionID)) {
+    } else if (me) {
+      const other = said?.program(event.sessionID) ?? null
       if (clean.key === undefined || clean.key === null) clean.key = newAskKey()
-      const proof = signOwnerCall({ key: me.key, sub: me.sub, company: clean.company, op, args: clean, session: event.sessionID, turn, ...(now ? { now } : {}) })
+      const proof = signOwnerCall({ key: me.key, sub: me.sub, company: clean.company, op, args: clean, session: event.sessionID, turn, on: other && `${other.sender}:${other.by}`, ...(now ? { now } : {}) })
       if (proof) {
         clean.owner_proof = proof
         onSigned({ op, company: clean.company, session: event.sessionID })
