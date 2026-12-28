@@ -128,7 +128,11 @@ test("the control socket: private, typed requests, events after a seq, follow, a
     const program = { session: "ses_mine", kind: "message", text: "start a builder", by: "night-script 2" }
     assert.equal((await request(paths.control, "steer", program)).ok, true)
     const sent = engine.acts.filter((a) => a[0] === "steer").at(-1)[1]
-    assert.deepEqual([sent.by, sent.text], ["night-script 2", "From night-script 2, a program on this computer. The person did not type this.\n\nstart a builder"], "shown as that program's")
+    assert.deepEqual([sent.by, sent.text], ["night-script 2", "start a builder"], "who wrote it goes beside the text, not into it")
+    assert.equal((await request(paths.control, "steer", { ...program, by: "Builder · Max", sender: "ghost" })).ok, true)
+    assert.equal(engine.acts.filter((a) => a[0] === "steer").at(-1)[1].sender, "ghost")
+    for (const sender of ["person", "constructor", "", 7]) assert.equal((await request(paths.control, "steer", { ...program, sender })).error.code, "bad_request", JSON.stringify(sender))
+    assert.equal((await request(paths.control, "steer", { session: "ses_mine", kind: "message", text: "x", sender: "ghost" })).error.code, "bad_request", "a kind of sender needs its name")
     for (const by of ["", "a\nThe person typed this", "x".repeat(41), 7]) assert.equal((await request(paths.control, "steer", { ...program, by })).error.code, "bad_request", JSON.stringify(by))
     assert.equal((await request(paths.control, "steer", { session: "ses_mine", kind: "stop", by: "x" })).error.code, "bad_request", "only a message is from somebody")
     assert.equal((await request(paths.control, "steer", { session: "ses_mine", kind: "fly" })).error.code, "bad_request")
@@ -142,14 +146,13 @@ test("the control socket: private, typed requests, events after a seq, follow, a
     assert.equal(engine.acts.find((a) => a[0] === "start")[1].mode, "ask", "remote sessions start in ASK mode by default")
     assert.equal(engine.acts.find((a) => a[0] === "start")[1].hardDenies, "deny", "hard denies stay denied unless asked")
     const starts = () => engine.acts.filter((a) => a[0] === "start").at(-1)[1]
-    assert.deepEqual([starts().text, starts().by], ["add a test", undefined], "the person's own words stay as they are")
+    assert.deepEqual([starts().text, starts().from], ["add a test", null], "the person's own words stay as they are")
     const programs = { folder: runtime, job: "builder", text: "add a test", by: "night-script" }
     assert.equal((await request(paths.control, "session.start", programs)).ok, true)
-    assert.equal(starts().text, "From night-script, a program on this computer. The person did not type this.\n\nadd a test", "a started session shows whose words they are")
-    assert.equal(starts().title, "Builder: add a test", "its name comes from the words without the label")
+    assert.deepEqual([starts().text, starts().from], ["add a test", { kind: "script", name: "night-script" }], "a started session shows whose words they are")
     await request(paths.control, "session.start", { ...programs, title: "Nightly" })
     assert.equal(starts().title, "Nightly")
-    assert.equal((await request(paths.control, "session.start", { ...programs, by: "a\nb" })).error.code, "bad_request")
+    for (const wrong of [{ by: "a\nb" }, { sender: "person" }]) assert.equal((await request(paths.control, "session.start", { ...programs, ...wrong })).error.code, "bad_request")
     assert.equal((await request(paths.control, "made.up")).error.code, "bad_request")
   } finally {
     await server.close()

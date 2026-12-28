@@ -27,7 +27,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { readJsonl, redact } from "../../session/src/index.js"
+import { attributed, readJsonl, redact } from "../../session/src/index.js"
 import { companyResolver, PERSONAL } from "../../transfer/src/mirror.js"
 
 export const ENGINE = "ghost"
@@ -160,7 +160,7 @@ export function transcriptLines(events) {
   const out = []
   for (const event of events) {
     const kind = event.type === "message.user" ? "note" : event.type === "message.assistant" ? "say" : null
-    const text = typeof event.data?.text === "string" ? redact(event.data.text, 1_000_000) : ""
+    const text = typeof event.data?.text === "string" ? redact(attributed(event.data), 1_000_000) : ""
     const at = atOf(event.at)
     if (!kind || !text.trim() || !at || !Number.isInteger(event.seq)) continue
     out.push({ k: event.seq, at, kind, ...clip(text) })

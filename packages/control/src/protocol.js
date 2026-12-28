@@ -11,7 +11,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { GUARD_MODES } from "../../guard/src/index.js"
 import { getJob, JOB_IDS } from "../../jobs/src/index.js"
-import { EVENT_SCHEMA, STEER_SCHEMA, BY_RULE, isProgram, programsMessage, validateSteer } from "../../session/src/index.js"
+import { EVENT_SCHEMA, STEER_SCHEMA, BY_RULE, isProgram, isSender, SENDER_RULE, senderOf, validateSteer } from "../../session/src/index.js"
 import { bundleStore, makeBundle } from "../../transfer/src/bundle.js"
 import { handoffKey, handoffStore, keyFingerprint, makeHandoff } from "../../transfer/src/handoff.js"
 import { readGhost } from "../../transfer/src/read.js"
@@ -130,6 +130,7 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       schema: EVENT_SCHEMA,
       steer: STEER_SCHEMA,
       by: true, // a message can say which program wrote it
+      sender: true, // and what kind of sender that is
       first: true, // a message can be the first in a session that is open on a screen
       ghost: version,
       pid,
@@ -219,11 +220,9 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       // The loop guard for this session alone (packages/guard GUARD_MODES); the install's own when not given.
       need(params.guard === undefined || Object.hasOwn(GUARD_MODES, params.guard), `params.guard is one of ${Object.keys(GUARD_MODES).join(", ")}`)
       need(params.by === undefined || isProgram(params.by), BY_RULE)
+      need(params.sender === undefined || (params.by !== undefined && isSender(params.sender)), SENDER_RULE)
       const jobName = getJob(job).name
-      const { by } = params
-      // The label is for whoever reads the message; the session's name stays about its work.
-      const [text, title] = by ? [programsMessage(by, params.text), params.title ?? `${jobName}: ${params.text}`] : [params.text, params.title]
-      return engine.startSession({ folder: params.folder, job, by, jobName, lane: params.lane, model: params.model, mode, text, title, hardDenies, guard: params.guard })
+      return engine.startSession({ folder: params.folder, job, from: senderOf(params), jobName, lane: params.lane, model: params.model, mode, text: params.text, title: params.title, hardDenies, guard: params.guard })
     },
 
     steer: async (params) => {
@@ -236,15 +235,13 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
         ...(params.text !== undefined ? { text: params.text } : {}),
         ...(params.model !== undefined ? { model: params.model } : {}),
         ...(params.by !== undefined ? { by: params.by } : {}),
+        ...(params.sender !== undefined ? { sender: params.sender } : {}),
         from: "remote",
       }
       const problems = validateSteer(steer)
       need(problems.length === 0, problems.join("; "))
-      // As for session.start: the label is for whoever reads the message, not part of the session's name.
-      const title = `${getJob("lead").name}: ${steer.text}`
-      if (steer.by) steer.text = programsMessage(steer.by, steer.text)
       return routed(session, "steer", params, async () => {
-        await engine.steer(steer, { title })
+        await engine.steer(steer)
         return { steer: steer.id }
       })
     },

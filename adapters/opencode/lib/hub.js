@@ -67,7 +67,7 @@ function createHub(options, { applySteer, tool, forget }) {
     // Whether this process has read that folder's settings already: it does not read them again.
     loaded: (folder) => instances.some((instance) => instance.ctx.location?.directory === folder),
     ctxFor: (folder) => (instances.find((instance) => folder && instance.ctx.location?.directory === folder) ?? instances[0]).ctx,
-    applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers }),
+    applySteer: (steer) => applySteer(hub.ctx(), steer, { provider, log, servers, pending: (session) => hub.mirror?.pending(session).catch((error) => (console.error(`ghost: ${error.message}`), null)) }),
     engineSocket: () => control?.engineSocket ?? null,
     async ownedElsewhere(session) {
       const socket = options.events ? sessionInfo(options.events, session)?.engine?.socket : null

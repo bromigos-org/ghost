@@ -13,7 +13,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { CURSOR, cursorId, cursorMessage } from "./cursor.js"
 import { GEMINI, geminiHeader, geminiMetadata, geminiReplay, geminiText } from "./gemini.js"
-import { readEvents } from "../../session/src/index.js"
+import { attributed, readEvents } from "../../session/src/index.js"
 
 export const TOOLS = ["claude-code", "codex", "copilot-cli", GEMINI, CURSOR, "ghost"]
 
@@ -297,7 +297,7 @@ export function readGhost(eventsDir, session) {
   const { events } = readEvents(eventsDir, session, { limit: Number.MAX_SAFE_INTEGER })
   const started = events.find((event) => event.type === "session.started")?.data ?? {}
   for (const event of events) {
-    if (event.type === "message.user") h.user(event.data.text ?? "", event.at)
+    if (event.type === "message.user") h.user(attributed(event.data), event.at)
     else if (event.type === "message.assistant") h.assistant(event.data.text ?? "", event.at)
     else if (event.type === "tool.started") h.call(event.data.call, event.data.tool, event.data.summary ?? "", event.at)
     else if (event.type === "tool.finished") h.result(event.data.call, event.data.ok ? (event.data.summary ?? "") : `error: ${event.data.error ?? ""}`, Boolean(event.data.ok))

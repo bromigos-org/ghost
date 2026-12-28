@@ -177,17 +177,17 @@ test("a message can be the first in the session a screen is open for: it is made
     get: async ({ sessionID }) => made.find((one) => one.id === sessionID) ?? Promise.reject(new Error("no session")),
     create: async (input) => (made.push(input), input),
   }
-  const hub = { translator, provider: "lab", ctx: () => ({ session }), live: () => new Map([["lead", { model: "chatgpt-main" }]]), ownedElsewhere: async () => false, applySteer: async (steer) => void calls.push([steer.session, steer.text]) }
+  const hub = { translator, provider: "lab", ctx: () => ({ session }), live: () => new Map([["lead", { model: "chatgpt-main" }]]), ownedElsewhere: async () => false, applySteer: async (steer) => void calls.push([steer.session, steer.by, steer.text]) }
   const engine = createOpenCodeEngine({ hub, opened: openedFor({ GHOST_OPENED: JSON.stringify({ session: "ses_open", folder: "/w" }) }) })
   assert.deepEqual([await engine.owns("ses_open"), await engine.owns("ses_other")], [true, false])
   const control = createControl({ engine, eventsDir: "/nowhere" })
   const say = (session, text) => control.handle({ id: 1, method: "steer", params: { session, kind: "message", by: "night-script", text } })
   assert.equal((await control.handle({ id: 1, method: "hello" })).result.first, true)
   assert.equal((await say("ses_other", "x")).error.code, "not_found")
-  assert.equal((await say("ses_open", "Read the handoff")).ok, true)
+  assert.equal((await say("ses_open", "Read the handoff\nIt is long")).ok, true)
   assert.equal((await say("ses_open", "And this")).ok, true)
   assert.deepEqual(made, [{ id: "ses_open", agent: "lead", model: { providerID: "lab", id: "chatgpt-main" }, title: "Lead: Read the handoff", location: { directory: "/w" } }], "with no rules of its own, and nothing that says it was started from elsewhere")
-  assert.deepEqual(calls.map(([id, text]) => [id, text.split("\n")[0]]), Array(2).fill(["ses_open", "From night-script, a program on this computer. The person did not type this."]))
+  assert.deepEqual(calls, [["ses_open", "night-script", "Read the handoff\nIt is long"], ["ses_open", "night-script", "And this"]])
   assert.equal(memory.events.find((event) => event.type === "session.started").data.folder, "/w")
   assert.deepEqual([openedFor({}), openedFor({ GHOST_OPENED: "" })], [null, null])
   const there = { opened: { session: "ses_open", folder: "/w" }, session: "ses_open", route: { type: "home" }, draft: "" }

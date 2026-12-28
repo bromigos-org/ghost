@@ -185,6 +185,7 @@ import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
 import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
+import { toolHere } from "../packages/session/src/sender.js"
 import { evaluateCommand } from "../packages/company/src/evaluate-cli.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
 import { afterExit, readNote } from "../packages/brand/src/epilogue.js"
@@ -224,7 +225,11 @@ async function ctl(method, raw) {
     return 2
   }
   // What a script sends this way is never taken for the person's own words, also when it doesn't say who it is.
-  if (params && typeof params === "object" && (method === "session.start" || (method === "steer" && params.kind === "message"))) params.by ??= "ghost ctl"
+  if (params && typeof params === "object" && (method === "session.start" || (method === "steer" && params.kind === "message"))) {
+    const tool = toolHere()
+    if (tool && params.by === undefined) params.sender ??= "session"
+    params.by ??= tool ?? "ghost ctl"
+  }
   const client = await connect(paths.control).catch(() => null)
   if (!client) {
     console.error(`ghost: no ghost is running (${paths.control})`)
@@ -1038,6 +1043,16 @@ function splash(argv) {
   const term = terminal({ stream: process.stderr })
   process.stderr.write(`\n${banner({ term, columns: term.columns })}\n\n`)
 }
+// A start that waits says what for, once it has taken longer than most do.
+async function waiting(argv, what, work) {
+  const say = process.stderr.isTTY && !NO_SPLASH.has(argv[0])
+  const timer = say ? setTimeout(() => process.stderr.write(`  ${painter(terminal({ stream: process.stderr }))("muted", `waiting for ${what}…`)}\n`), 1500) : null
+  try {
+    return await work
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const TAKES_VALUE = new Set(["--prompt", "-p", "--session", "-s", "--server", "--log-level", "--completions"])
 const NO_MODEL_NEEDED = new Set(["mcp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
 const NO_SPLASH = new Set(["run", "serve", "mcp", "acp", "debug", "pair", "service", "auth", "models", "session", "stats", "api"])
@@ -1188,16 +1203,16 @@ async function runHost(all, { session = true } = {}) {
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
   // With named servers, ask each of them too, at once; one that does not answer starts out skipped.
   const named = namedServers({ keys: session })
-  const lists = !session ? { live: null } : named.length ? await allLives().then(({ lives, info }) => ({ lives, info })) : gatewayUrl() ? await gatewayModels().then(({ models, info }) => ({ live: models, info })) : { live: null }
+  const lists = !session ? { live: null } : named.length ? await waiting(argv, "your model servers", allLives().then(({ lives, info }) => ({ lives, info }))) : gatewayUrl() ? await waiting(argv, `your model gateway (${new URL(gatewayUrl()).host})`, gatewayModels().then(({ models, info }) => ({ live: models, info }))) : { live: null }
   // The rules of the company whose folder the session is in (`ghost FOLDER` names another than this one).
   const sessionFolder = project.folder ?? process.cwd()
   if (session) {
-    await companyRulesNow(sessionFolder)
+    await waiting(argv, "your company's rules", companyRulesNow(sessionFolder))
     // A ghost that keeps running (the TUI, `ghost serve`) looks every 15 minutes and reads them again once the copy
     // is an hour old; its sessions read the file. A ghost.json that can't be read meanwhile changes nothing.
     setInterval(() => void companyRulesNow(sessionFolder).catch(() => null), 15 * 60_000).unref()
   }
-  const claude = session ? await claudeNow() : null
+  const claude = session ? await waiting(argv, "Claude Code's answer", claudeNow()) : null
   const config = prepareConfigHome({ ...lists, claude }, project)
   // No model of yours can play the Lead: say so and stop, rather than let OpenCode pick another model to answer. A
   // host that keeps running (`ghost serve`) stays up, and refuses each session until one can. A model you name
@@ -1236,6 +1251,7 @@ async function runHost(all, { session = true } = {}) {
     // The session the screen is opened for, which a program's message may be the first of (adapters/opencode/lib/engine.js).
     GHOST_OPENED: onScreen && openedSession(argv) ? JSON.stringify({ session: openedSession(argv), folder: sessionFolder }) : "",
     GHOST_SCREEN: onScreen ? "1" : "",
+    GHOST_EVENTS: path.join(stateHome, "ghost-shift", "sessions"),
     ...(userConfig().opencodeModels?.length ? {} : { OPENCODE_DISABLE_FREE_MODELS: "1" }),
     // The token itself goes only to the plugin that sends your sessions; the sidebar is told one is in use, so it
     // never shows a kept sign-in's company in its place.

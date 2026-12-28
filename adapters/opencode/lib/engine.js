@@ -11,6 +11,8 @@
 //           the option's label says so.
 
 import { openedFor } from "./opened.js"
+import { sendersMessage } from "./senders.js"
+import { firstLine } from "../../../packages/session/src/sender.js"
 import { beforeWaking, needsYes } from "./yes.js"
 import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
@@ -48,7 +50,7 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
   const folderOf = async (session) => (await ctx().session.get({ sessionID: session }).catch(() => null))?.location?.directory ?? null
 
   // The session on the screen, made as the screen makes it: the Lead's, with no rules but its own. One that is there stays as it is.
-  async function makeOpened(title) {
+  async function makeOpened(text) {
     if (await ctx().session.get({ sessionID: opened.session }).catch(() => null)) return
     const need = needsYes(opened.folder)
     if (need) throw Object.assign(new Error(need.why), { code: "unavailable" })
@@ -56,7 +58,7 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
     const row = hub.fallover ? hub.fallover.current("lead", undefined, hub.live().get(key)) : hub.live().get(key)
     if (!row) throw Object.assign(new Error(unavailableText({ job: "lead", jobName: "Lead", down: Boolean(hub.live().get(key)) })), { code: "unavailable" })
     const model = hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }
-    await ctx().session.create({ id: opened.session, agent: key, model, ...(title ? { title: title.slice(0, 80) } : {}), location: { directory: opened.folder } })
+    await ctx().session.create({ id: opened.session, agent: key, model, title: `Lead: ${firstLine(text)}`.slice(0, 80), location: { directory: opened.folder } })
   }
 
   return {
@@ -69,7 +71,7 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
       return session === opened?.session || Boolean(await ctx().session.get({ sessionID: session }).catch(() => null))
     },
 
-    async startSession({ folder, job, lane, model, mode, text, by, title, jobName, hardDenies = "deny", guard }) {
+    async startSession({ folder, job, lane, model, mode, text, from, title, jobName, hardDenies = "deny", guard }) {
       const key = agentId(job, lane)
       // A plan that is out or a server that is down is skipped for a new session too.
       const row = hub.fallover ? hub.fallover.current(job, lane, hub.live().get(key)) : hub.live().get(key)
@@ -85,7 +87,7 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
       const created = await ctx().session.create({
         agent: key,
         model: model ? (hub.servers ? hub.servers.refOf(model) : { providerID: hub.provider, id: model }) : (hub.servers?.ref(row) ?? { providerID: hub.provider, id: row.model }),
-        title: (title ?? `${jobName}: ${text}`).slice(0, 80),
+        title: (title ?? `${jobName}: ${firstLine(text)}`).slice(0, 80),
         location: { directory: folder },
         ...(permissions ? { permissions } : {}),
         metadata: { ghostShift: { job, lane: lane ?? null, mode, hardDenies: asks.length ? "ask" : "deny", startedBy: "remote" } },
@@ -94,8 +96,11 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
       if (permissions) translator.rules.set(session, permissions)
       // The loop guard's mode for this session alone, before its first message (packages/guard GUARD_MODES).
       const guarding = hub.guard ? (guard ? hub.guard.setMode(session, guard) : hub.guard.guard.settings.mode) : "off"
-      translator.expectMessage(session, text, "remote", by)
-      await ctx().session.prompt({ sessionID: session, text })
+      if (from) await ctx().session.synthetic(sendersMessage(session, text, from))
+      else {
+        translator.expectMessage(session, text, "remote")
+        await ctx().session.prompt({ sessionID: session, text })
+      }
       return { session, job, model: model ?? pickId(row), mode, hard_denies: asks.length ? "ask" : "deny", guard: guarding }
     },
 
@@ -130,9 +135,8 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
       await translator.track(session)
     },
 
-    // `title`: the name of a session this message is the first of.
-    async steer(steer, { title } = {}) {
-      if (steer.kind === "message" && steer.session === opened?.session) await makeOpened(title)
+    async steer(steer) {
+      if (steer.kind === "message" && steer.session === opened?.session) await makeOpened(steer.text)
       // Its stream starts with session.started even when a steer is the first thing that happens in it.
       await translator.track(steer.session)
       if (steer.kind === "message") {
@@ -141,7 +145,7 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
         const line = folder && !hub.loaded?.(folder) ? await beforeWaking(folder) : null
         if (line) steer = { ...steer, text: `${steer.text}\n\n${line}` }
       }
-      if (steer.kind === "message") translator.expectMessage(steer.session, steer.text, "remote", steer.by)
+      if (steer.kind === "message" && !steer.by) translator.expectMessage(steer.session, steer.text, "remote")
       await hub.applySteer(steer)
     },
 
