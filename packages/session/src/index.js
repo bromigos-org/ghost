@@ -36,7 +36,7 @@ export const EVENT_TYPES = [
   "session.started", // { job, lane, name?, topic?, agent, model, parent, folder, title, mode, engine: { name, version, pid, socket } }
   "run.started", // {}
   "run.ended", // { outcome: succeeded | failed | interrupted, error?, reason? }; reason "cut_off": the ghost that ran it ended
-  "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, minutes?, most?, worktree?, branch? }; minutes: the time its brief comes to, most: how long it may take while it gets on
+  "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, minutes?, most?, until?, worktree?, branch? }; minutes: the time its brief comes to, most: how long it may take while it gets on; until: the end the person set, which nothing moves
   "job.continued", // { child, job, name, text }: more words to a job that was handed out before
   "job.queued", // { job, lane, model, place, running, max }: past the cap for its model, it starts when a job on that model ends
   "job.returned", // { child, outcome, worktree, branch }: a job in its own worktree ended; its answer went to the caller

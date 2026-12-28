@@ -624,3 +624,33 @@ test("continue_job: the same session gets the rest, in line like any job; only t
   assert.match(await go("ses_one", undefined, ""), /say what is still missing/)
   assert.equal(ctx.prompts.length, 3)
 })
+
+test("the end the person set is not raised, is in the brief and the record, and an order still in line then is not started", async () => {
+  const ctx = fakeCtx()
+  const events = []
+  const log = { emit: async (session, type, data) => events.push({ type, data }) }
+  const children = createChildren({ max: 1 })
+  const run = (extra) => delegate(ctx, live, "lab", brief("scout", { stopWhen: "3 minutes or blocker.", ...extra }), { sessionID: "ses_lead", agent: "lead" }, log, null, null, { usual: createUsual({ own: () => true }), children })
+  const clock = (ms) => new Date(ms).toTimeString().slice(0, 5)
+  const until = clock(Date.now() + 5 * 60_000)
+  const { content } = await run({ until })
+  assert.ok(content.includes(`It is ended at ${until}, whatever it has by then.`))
+  assert.doesNotMatch(content + ctx.prompts[0].text, /Its time is|Your time/)
+  assert.ok(ctx.prompts[0].text.includes(`Firm end: the person needs this by ${until}.`))
+  const { data } = events.find((e) => e.type === "job.delegated")
+  assert.deepEqual([clock(Date.parse(data.until)), "minutes" in data], [until, false])
+  assert.match((await run({ until: clock(Date.now() - 5 * 60_000) })).content, /^Not delegated: `until` is the time by which the person needs the answer/)
+  assert.match((await run({ until: "soon" })).content, /Leave it out when they named none/)
+  const realNow = Date.now
+  try {
+    assert.match((await run({ until })).content, /^Queued/)
+    Date.now = () => realNow() + 10 * 60_000
+    children.finished("child_1")
+    await tick()
+    await tick()
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(ctx.created.length, 1)
+  assert.match(ctx.prompts.at(-1).text, new RegExp(`Not delegated: the person needed it by ${until}, and it was still waiting in line then`))
+})

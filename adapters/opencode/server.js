@@ -39,7 +39,7 @@ import {
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
-import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, validateBrief } from "../../packages/delegate/src/index.js"
+import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { ownWords, sendersMessage } from "./lib/senders.js"
 import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
@@ -536,8 +536,12 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   }
   const topic = topicOf(input)
   // The time its brief names, held against what such a job takes here (lib/usual.js).
-  const time = timeFor(minutesOf(input.stopWhen), usual?.of(input.job, input.lane, pickId(row)) ?? null)
-  const longer = time?.raised ? ` Its time is ${time.minutes} min, not the ${minutesOf(input.stopWhen)} in your brief: nine of ten such jobs need up to that here.` : ""
+  // The person's own end stands as it is.
+  const until = untilOf(input.until)
+  const clock = () => new Date().toTimeString().slice(0, 5)
+  if (Number.isNaN(until)) return { content: `Not delegated: \`until\` is the time by which the person needs the answer, such as 19:45, within the next twelve hours (it is ${clock()} now). Leave it out when they named none.` }
+  const time = until ? null : timeFor(minutesOf(input.stopWhen), usual?.of(input.job, input.lane, pickId(row)) ?? null)
+  const longer = until ? ` It is ended at ${input.until.trim()}, whatever it has by then.` : time?.raised ? ` Its time is ${time.minutes} min, not the ${minutesOf(input.stopWhen)} in your brief: nine of ten such jobs need up to that here.` : ""
   // Its own name in this session, once it starts (lib/names.js).
   let called = null
   const name = () => `the ${entry.name}${called ? ` ${called}` : ""}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
@@ -556,6 +560,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   let left = need
 
   const start = async () => {
+    if (until && until <= Date.now()) throw new NotDelegated(`the person needed it by ${input.until.trim()}, and it was still waiting in line then`)
     // It may have waited in line, and they may have changed.
     if (!left && folder !== callerFolder) left = needsYes(top)
     const makes = (writes && worktrees) || left
@@ -604,6 +609,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         skipped: row.skipped,
         brief: input,
         ...(time ? { minutes: time.minutes, most: time.most } : {}),
+        ...(until ? { until: new Date(until).toISOString() } : {}),
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})

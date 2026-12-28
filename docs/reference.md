@@ -201,9 +201,14 @@ Researcher and an Analyst on a local model, from a measurement of its own; about
 reads it in the `delegate` tool, and a brief's time that is less than half of such jobs need is raised to what nine
 of ten need: the tool's answer says so.
 
+When you say by when you need an answer, the Lead writes that time into the order (`until`, such as 19:45). That one is
+neither raised nor passed: two minutes before it (or a quarter of the time left, if that is less) the helper is asked for its answer, and at
+the time it is ended, whatever `mode` the guard is in. An order that is still waiting in line then is not started.
+
 When something is missing in a result, the Lead goes on with the same helper: `continue_job`, with its session and
 what is missing. The helper still has all it read and found. It takes its place in line like a new job, in the same
-worktree if it had one.
+worktree if it had one. In a turn that a message from your company's lab began, that waits for your yes, unless the helper
+was itself started in such a turn: it is then under the same rule ([messages](messages.md)).
 
 One session can have its own mode: `session.start`'s `guard`
 on the control socket. When the model says the tests, the build or the lint pass, ghost checks that against

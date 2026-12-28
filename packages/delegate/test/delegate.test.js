@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { getJob, JOB_IDS } from "../../jobs/src/index.js"
-import { DELEGATE_INPUT, delegateInput, minutesOf, renderBrief, timeFor, topicOf, usualOf, validateBrief } from "../src/index.js"
+import { DELEGATE_INPUT, delegateInput, minutesOf, renderBrief, timeFor, topicOf, untilOf, usualOf, validateBrief } from "../src/index.js"
 
 const brief = {
   job: "scout",
@@ -97,4 +97,15 @@ test("the tool says what jobs take here, and to end an order by its result", () 
   assert.match(description, /only when the person is waiting/)
   assert.match(description, /usually take here: Scout 16 min \(9 of 10 within 30\)/)
   assert.equal(delegateInput([]), DELEGATE_INPUT)
+})
+
+test("the end the person set: the next time it is that late, within twelve hours; anything else is no time", () => {
+  const at = (hour, minute, day = 27) => new Date(2026, 11, day, hour, minute).getTime()
+  assert.equal(untilOf(undefined), null)
+  assert.equal(untilOf("19:45", at(19, 30)), at(19, 45))
+  assert.equal(untilOf("0:10", at(23, 50)), at(0, 10, 28))
+  for (const [text, now] of [["19:45", at(19, 50)], ["19:45", at(19, 45)], ["in ten minutes", at(9, 0)], ["25:00", at(9, 0)], ["", at(9, 0)], [5, at(9, 0)]]) assert.ok(Number.isNaN(untilOf(text, now)), String(text))
+  assert.match(renderBrief({ job: "scout", goal: "g", deliverable: "d", scope: "s", check: "c", stopWhen: "w", until: "19:45" }), /Firm end: the person needs this by 19:45\./)
+  assert.match(DELEGATE_INPUT.properties.until.description, /^Only when the person said/)
+  assert.ok(!DELEGATE_INPUT.required.includes("until"))
 })

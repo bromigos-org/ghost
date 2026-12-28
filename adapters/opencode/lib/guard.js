@@ -22,10 +22,16 @@ import { serverMap } from "./servers.js"
 import { waitsInRun } from "./runwait.js"
 import { ownWords } from "./senders.js"
 
-export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {}, usual = null }) {
+// How long before an end the person set a helper is asked for its answer: the three that were cut on 27 December 2026 took 1.1
+// to 1.9 minutes to give theirs.
+const CLOSING_MS = 2 * 60_000
+
+export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {}, usual = null, now = Date.now }) {
   const guard = createGuard(options)
   const queue = []
   let draining = null
+  const running = new Set() // sessions at work
+  const ends = new Map() // helper session -> the timers of the end the person set
   const ending = new Map() // helper session -> the action that ends it
 
   const say = async (session, text, more = {}) => {
@@ -55,7 +61,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
 
   // The two that end a helper: no_result and overtime.
   async function helperEnds(session, action) {
-    await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, ...(action.kind === "no_result" ? { of: action.of, how: action.how, since: action.since } : { most: action.most }), action: action.action, to: null }, { actor: "ghost" })
+    await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, ...(action.kind === "no_result" ? { of: action.of, how: action.how, since: action.since } : action.until ? { until: action.until } : { most: action.most }), action: action.action, to: null }, { actor: "ghost" })
     if (action.action === "go_on") return say(action.parent, `ghost: ${nameOf(action.job)} (session ${session}) is still working: ${doneSoFar(action.done)}. ${goesOn(action)}`, { resume: false, metadata: { ghostShift: { ...ownWords().ghostShift, quiet: true } } })
     if (action.action === "stop") return ctx().session.interrupt({ sessionID: session }).catch(() => {})
     if (action.action === "finish") ending.set(session, action)
@@ -72,7 +78,9 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   const goesOn = (action) => `The ${action.count} min of its brief are over, but it gets on, so it goes on, for ${action.most} min in all at most. Nothing to do.`
   const whyEnded = (action) =>
     action.kind === "overtime"
-      ? `its time was up (${action.count} min)${action.on ? "" : " and it got nothing new any more"}`
+      ? action.until
+        ? `the person needed it by ${action.until}`
+        : `its time was up (${action.count} min)${action.on ? "" : " and it got nothing new any more"}`
       : action.loop
         ? `it ${action.loop.what}${action.kind === "no_progress" ? "" : ` (${action.count} times in a row${action.how ? `: ${action.how}` : ""})`}${action.loop.tried}`
         : `it got nowhere: ${action.count} of its last ${action.of} calls came back with nothing, most of them the same way (${action.how}), and it wrote nothing down meanwhile`
@@ -80,6 +88,24 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     overtime: "If something is missing, use what it has and go on with this same one for the rest (continue_job, with its session id): it still has all it found.",
     loop: "The same brief may well end the same way: change it, take another job or another model, or tell the person what stands in the way.",
     no_result: "The same brief will meet the same wall: take another way, another job or another model, or tell the person what stands in the way.",
+  }
+
+  // The end the person set for an order (delegate's `until`): the helper is asked for its answer a little before, and stopped
+  // at it. By the clock, since a long call would let it pass; nothing moves it, a move to another model neither.
+  function endAt(caller, { child, until, brief, job, lane, model }) {
+    const end = Date.parse(until)
+    const early = Math.min(CLOSING_MS, (end - now()) / 4)
+    const action = { type: "loop", kind: "overtime", tool: null, count: Math.ceil(early / 60_000), until: brief.until.trim(), most: null, job, lane, model, parent: caller }
+    const step = async (what) => {
+      if (what === "stop" && !ending.has(child)) ending.set(child, action)
+      if (running.has(child)) await helperEnds(child, { ...action, action: what })
+    }
+    const at = (when, what) => setTimeout(() => step(what).catch((error) => console.error(`ghost: guard: ${error.message}`)), Math.max(0, when - now())).unref()
+    ends.set(child, [at(end - early, "finish"), at(end, "stop")])
+  }
+  const noEnd = (child) => {
+    for (const timer of ends.get(child) ?? []) clearTimeout(timer)
+    ends.delete(child)
   }
 
   // A helper the guard ended is done: whoever sent it hears why, beside whatever answer it gave.
@@ -128,6 +154,10 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   async function drain() {
     while (queue.length) {
       const event = queue.shift()
+      if (event.type === "job.delegated" && event.data?.until) endAt(event.session, event.data)
+      if (event.type === "run.started") running.add(event.session)
+      if (event.type === "run.ended") running.delete(event.session)
+      if (event.type === "run.ended" && event.data?.outcome === "succeeded") noEnd(event.session)
       for (const action of guard.observe(event)) await act(event.session, action).catch((error) => console.error(`ghost: guard: ${error.message}`))
       if (event.type === "run.ended") await ended(event.session, event.data?.outcome).catch((error) => console.error(`ghost: guard: ${error.message}`))
     }
@@ -147,6 +177,9 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     async idle() {
       while (draining) await draining
     },
-    close: unsubscribe,
+    close() {
+      unsubscribe()
+      for (const child of [...ends.keys()]) noEnd(child)
+    },
   }
 }

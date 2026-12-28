@@ -270,3 +270,31 @@ test("a helper past its time that gets on is left to it: the Lead gets one line 
   assert.equal(calls[0].text, "ghost: Scout (session s1) is still working: 4 new results. The 8 min of its brief are over, but it gets on, so it goes on, for 20 min in all at most. Nothing to do.")
   assert.deepEqual(kept.map(({ job, model, minutes }) => [job, model, minutes]), [["scout", "local", 12]])
 })
+
+test("the end the person set: a helper that gets on is asked before it and stopped at it, also after a move to another model", async () => {
+  const start = async (events, outcome = "interrupted") => {
+    const calls = []
+    const sink = memorySink()
+    const log = createEventLog({ sinks: [sink] })
+    const emit = (session, type, data) => log.emit(session, type, data, { actor: "engine" })
+    const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => (calls.push(["stopped"]), emit("s1", "run.ended", { outcome })) } }
+    const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, options: { mode: "off" }, translator: { expectMessage() {}, lastText: () => "Nine of twelve." } })
+    await emit("lead", "job.delegated", { child: "s1", job: "scout", model: "local", until: new Date(Date.now() + 200).toISOString(), brief: { stopWhen: "1 minutes", until: "19:45" } })
+    await emit("s1", "session.started", { job: "scout", model: "local", parent: "lead" })
+    await emit("s1", "run.started", {})
+    for (const [type, data] of events) await emit("s1", type, data)
+    await new Promise((resolve) => setTimeout(resolve, 320))
+    await runner.idle()
+    runner.close()
+    return { calls, guarded: sink.events.filter((e) => e.type === "run.guarded").map((e) => [e.data.action, e.data.until]) }
+  }
+  const moved = [["run.ended", { outcome: "interrupted" }], ["run.started", {}]]
+  for (const events of [[], moved]) {
+    const { calls, guarded } = await start(events)
+    assert.deepEqual(calls.map(([to]) => to), ["s1", "stopped", "lead"])
+    assert.match(calls[0][1], /^ghost: the person needs your answer by 19:45, in 1 min at most, and you are ended then\. Start nothing new\./)
+    assert.match(calls[2][1], /was ended because the person needed it by 19:45\. It did not finish an answer\. Its last words: Nine of twelve\./)
+    assert.deepEqual(guarded, [["finish", "19:45"], ["stop", "19:45"]])
+  }
+  assert.deepEqual((await start([["run.ended", { outcome: "succeeded" }]])).calls, [], "it was done before: nobody is told anything")
+})

@@ -30,6 +30,7 @@ export const DELEGATE_INPUT = {
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
     check: { type: "string", description: "The exact check that proves the goal: a command, a test name, a file that must exist." },
     stopWhen: { type: "string", description: "What ends it: the result is there, or a named blocker, or ESCALATE. Name a time only when the person is waiting for the answer; an order cut short is paid for and has gaps." },
+    until: { type: "string", description: "Only when the person said by when they need the answer: that time on their clock, such as `19:45`. The job is then ended at it, also when it gets on. Never a time of your own." },
     repo: { type: "string", description: "When this folder holds several git repositories: the one the job works in, as a path under this folder (such as `ghost` or `apps/web`). A job that writes code gets its own worktree from it; any other job starts in it." },
     branch: { type: "string", description: "Reviewer and Risk Reviewer only: the branch to review, as the job that wrote it named it. ghost sizes the review from its diff against this folder's HEAD; without it, the newest branch a job brought back, else this folder's uncommitted change." },
   },
@@ -40,6 +41,18 @@ export const DELEGATE_INPUT = {
 // The same input with what jobs usually take here, for whoever sets a time: `usual`, lines of an adapter's record.
 export const delegateInput = (usual = []) =>
   usual.length ? { ...DELEGATE_INPUT, properties: { ...DELEGATE_INPUT.properties, stopWhen: { ...DELEGATE_INPUT.properties.stopWhen, description: `${DELEGATE_INPUT.properties.stopWhen.description} What such jobs usually take here: ${usual.join(", ")}; the others are not measured yet.` } } } : DELEGATE_INPUT
+
+// The end the person set ("19:45", this computer's clock) as a moment, in ms: the next time it is that late. null when there is
+// none; NaN when it is no time, or was within the last twelve hours.
+export function untilOf(until, now = Date.now()) {
+  if (until === undefined || until === null) return null
+  const [, hour, minute] = String(until).trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/) ?? []
+  if (hour === undefined) return NaN
+  const end = new Date(now)
+  end.setHours(Number(hour), Number(minute), 0, 0)
+  if (end.getTime() <= now) end.setDate(end.getDate() + 1)
+  return end.getTime() - now < 12 * 60 * 60_000 ? end.getTime() : NaN
+}
 
 // The time limit a brief's stop-when names, in minutes ("After review or 3 minutes", "max 2 hours"): the longest when it
 // names several, null when it names none. A time that is about something else ("no reply within 2 minutes") is no limit.
@@ -103,5 +116,5 @@ export function topicOf({ topic, goal } = {}) {
 export function renderBrief(brief, { name = null, time = null } = {}) {
   const entry = getJob(brief.job)
   const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}${name && name !== entry.character ? `. You are called ${name} in this session` : ""}`
-  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), ...(time?.raised ? [`Your time: ${time.minutes} min. The shorter time above is less than such work takes; do it properly.`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why and what is missing."].join("\n")
+  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), ...(brief.until ? [`Firm end: the person needs this by ${brief.until.trim()}. Have your answer ready before that; what isn't done by then is lost.`] : []), ...(time?.raised ? [`Your time: ${time.minutes} min. The shorter time above is less than such work takes; do it properly.`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why and what is missing."].join("\n")
 }

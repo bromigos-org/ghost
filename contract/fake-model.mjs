@@ -25,7 +25,7 @@
 //           with the todo open, and closes it when reminded: "WAIT-DONE".
 //   Lead:   "FALLOVER-PROBE" -> "FALLOVER-DONE" (on whichever model it reaches; see `limit` below).
 //   Lead:   "ONWARD-PROBE" -> a Builder with 6 seconds that needs 12 and answers "ONWARD-PART"; the Lead goes on with the same
-//           one (continue_job), which answers "ONWARD-WHOLE" -> "ONWARD-DONE".
+//           one (continue_job), which answers "ONWARD-WHOLE" -> "ONWARD-DONE". "ONWARD-AGAIN": it goes on with that one once more.
 //   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
 //           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
 //           takes FANOUT_MS to answer "FANOUT-<JOB>", so the rig can see whether they overlap in time.
@@ -116,6 +116,7 @@ export function script(body) {
       if (done === 1) return { tool: { name: "bromigos_act", args: { tool: "stop_builder", arguments: { company: "contract", builder: "bld_x" } } } }
       return { text: `OWNER-DONE ${/EXA-\d/.exec(text(convo[asked]))?.[0]}: ${answers.map(text).join(" | ")}` }
     }
+    if (text(last ?? {}).includes("ONWARD-AGAIN")) return { tool: { name: "continue_job", args: { session: /\(session (ses_\w+)\)/.exec(all)?.[1], text: "ONWARD-REST: once more." } } }
     if (all.includes("ONWARD-PROBE")) {
       if (all.includes("ONWARD-WHOLE")) return { text: "ONWARD-DONE" }
       const child = /\(session (ses_\w+)\)/.exec(all)?.[1]

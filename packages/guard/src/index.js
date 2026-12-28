@@ -148,7 +148,7 @@ export function createGuard(options = {}) {
         results: [], // the last `calls` calls: { how: how it came back with nothing, or null, at }
         noResults: 0, // how often that was too many
         finishing: null, // since it was asked for its answer: { kind, calls, most }
-        ordered: false, // whether this is the run its brief started
+        ordered: false, // whether this is the run its brief started, with no end the person set: one such says what a job takes
         limit: null, // the minutes its brief gives it
         most: null, // the minutes it may take while it gets on
         fresh: null, // when it last got something new, in ms
@@ -254,8 +254,9 @@ export function createGuard(options = {}) {
           break
         case "job.delegated":
           if (data.child) {
-            const limit = data.minutes ?? minutesOf(data.brief?.stopWhen)
-            Object.assign(state(data.child), { ordered: true, limit, most: data.most ?? limit })
+            // An end the person set counts by the clock (an adapter keeps it), in place of any minutes.
+            const limit = data.until ? null : (data.minutes ?? minutesOf(data.brief?.stopWhen))
+            Object.assign(state(data.child), { ordered: !data.until, limit, most: data.most ?? limit })
           }
           break
         case "task.done": // written down with the goal; `session` did it
@@ -364,7 +365,7 @@ export function guardMessage(action) {
     }
     return `ghost: you said ${action.claim}, but the last run failed (\`${action.evidence.command}\`, exit ${action.evidence.exit_code ?? "unknown"}). Fix it, or say plainly that it still fails.`
   }
-  if (action.kind === "overtime") return `ghost: ${action.on ? `you have worked on this for ${action.count} min, the most such a job gets` : `the time your brief gave you (${action.count} min) is over, and your last calls brought nothing new`}. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
+  if (action.kind === "overtime") return `ghost: ${action.until ? `the person needs your answer by ${action.until}, in ${action.count} min at most, and you are ended then` : action.on ? `you have worked on this for ${action.count} min, the most such a job gets` : `the time your brief gave you (${action.count} min) is over, and your last calls brought nothing new`}. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
   if (action.kind === "no_result") {
     const what = `${action.count} of your last ${action.of} calls came back with nothing, most of them the same way: ${action.how}`
     if (action.action === "tell") return `ghost: ${what}. Small changes to the call will not get past that. Write down what you know so far, then take a different way to it. If there is none, end now: answer with what you have, what you could not get and the exact error, so whoever sent you can choose another way.`

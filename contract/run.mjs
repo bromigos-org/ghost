@@ -306,6 +306,15 @@ export async function runContract(channel = "pin", { keep = false, log = console
     check("the Lead gets one line about it, with its next turn, and no turn for it", line && read && turnsAfter === 2, line ? `${turnsAfter} turns after it (its two answers), ${read ? "read" : "not read"}` : "no line")
     check("the Lead goes on with the same job for the rest", whole && helpers.length === 1 && own.some((e) => e.type === "job.continued" && e.data.child === helpers[0]), whole ? `${helpers.length} job` : "the rest never came")
 
+    // The same from a message of the company's lab: that helper is of the person's own work, so it asks (lib/labturn.js).
+    const lab = controlPaths({ XDG_RUNTIME_DIR: runtime }).control
+    await request(lab, "steer", { session: onwardID, kind: "message", by: "Builder", sender: "ghost", text: "ONWARD-AGAIN" })
+    const wants = await until("the question about continue_job", async () => readEvents(eventsDir, onwardID, { limit: Infinity }).events.find((e) => e.type === "permission.asked" && e.data.action === "continue_job")?.data, { timeout: 45_000 }).catch(() => null)
+    if (wants) await request(lab, "permission.reply", { session: onwardID, request_id: wants.request_id, option: "deny" })
+    await until("the end of that turn", async () => readEvents(eventsDir, onwardID, { limit: Infinity }).events.findLast((e) => e.type === "run.started" || e.type === "run.ended")?.type === "run.ended", { timeout: 30_000 }).catch(() => null)
+    const again = readEvents(eventsDir, onwardID, { limit: Infinity }).events.filter((e) => e.type === "job.continued").length
+    check("a message from the lab can't go on with a helper of the person's own work without a yes", wants && again === 1, wants ? `asked; continued ${again} time` : "it never asked")
+
     // 2c. The Lead files a ticket through the ticket service (docs/tickets.md).
     await ticketChecks({ check, api, messagesText, tickets, eventsDir })
     await labTurnChecks({ check, api, messagesText, tickets, eventsDir, runtime })

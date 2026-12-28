@@ -257,4 +257,5 @@ test("what an order took is told when it ran to its own end, not when it was cut
   assert.equal(ran([...five, [6, "model.switched", { to: "chatgpt-main" }]]).length, 0)
   assert.equal(ran([...five, ...empty(11)]).length, 0, "asked to close for getting nowhere")
   assert.equal(ran([...five, ...works(10)], "succeeded", { most: 10 }).length, 1, "it needed at least that long")
+  assert.equal(ran(five, "succeeded", { until: new Date(15 * 60_000).toISOString() }).length, 0, "the person's end may have cut it short")
 })
