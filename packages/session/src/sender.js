@@ -35,6 +35,13 @@ export const isSender = (kind) => typeof kind === "string" && Object.hasOwn(SEND
 // The coding tool whose session runs this command, by what it sets for the commands it starts, or null.
 export const toolHere = (env = process.env) => (env.CLAUDECODE ? "Claude Code" : env.CODEX_THREAD_ID || env.CODEX_SANDBOX ? "Codex" : null)
 
+// Who a message over the control socket is from. The phone's side says so (`person: "phone"`); a program names itself (`by`).
+// One that says neither is a program that doesn't say who it is: never the person.
+export const UNNAMED = "unnamed program"
+export const PERSON_RULE = "person says the message is the person's own, from their phone: phone, and then no `by` or `sender`"
+export const isPersons = ({ person, by, sender }) => person === undefined || (person === "phone" && by === undefined && sender === undefined)
+export const named = ({ person, by, sender }) => (person === "phone" ? {} : { by: by === undefined && sender === undefined ? UNNAMED : by, ...(sender === undefined ? {} : { sender }) })
+
 export const senderOf = ({ by, sender = "script" }) => (by ? { kind: sender, name: by } : null)
 
 // The mark. Only ghost writes it: one inside a message's own text is taken apart, so no message can end its own mark,

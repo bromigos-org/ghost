@@ -772,6 +772,15 @@ async function ownerProofChecks({ check, api, messagesText, runtime }) {
     programs !== null && /^PROOF=signed op=start .* on=script:a-script \| PROOF=none$/.test(programs.trim()) && /<ghost-message from=\\*"a-script/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop") && !mine.join().includes(" on="),
     programs === null ? `no answer (${JSON.stringify(sent.error ?? null)})` : `${programs} || ${mine?.join(" | ")}`,
   )
+  // Over the socket again: one that doesn't say who it is, then the person's from their phone.
+  const tell = (card, who) => request(controlPaths({ XDG_RUNTIME_DIR: runtime }).control, "steer", { session: id, kind: "message", text: `OWNER-PROBE: start a builder on ${card}, then stop one`, ...who })
+  const nobody = (await tell("EXA-4", {})).ok ? await answer("EXA-4") : null
+  const phone = (await tell("EXA-5", { person: "phone" })).ok ? ((await answer("EXA-5")) ?? "").split(" | ") : null
+  check(
+    "a message that doesn't say who it is from counts as a program's, and only one that says it is the person's, from their phone, as theirs",
+    /^PROOF=signed op=start .* on=script:unnamed program \| PROOF=none$/.test(nobody?.trim() ?? "") && signed(phone?.[0], "start") && signed(phone?.[1], "stop") && !phone.join().includes(" on="),
+    `${nobody} || ${phone?.join(" | ")}`,
+  )
 }
 
 async function mcpChecks({ check, api, messagesText, eventsDir, scoutRules }) {

@@ -55,7 +55,9 @@ export async function openSession({ file, tool, company, store, to = "ghost", fo
   let written = null
   if (to === "ghost") {
     const goal = bundle.brief.goal ? `: ${bundle.brief.goal}` : ""
-    started = await startSession({ folder: path.resolve(folder), job: "lead", mode: "ask", title: `Imported from ${TOOL_NAMES[bundle.source.tool] ?? bundle.source.tool}${goal}`.slice(0, 80), text: toGhostText(bundle, ask) })
+    // Another tool's history is that tool's words, not the person's.
+    const tool = TOOL_NAMES[bundle.source.tool]
+    started = await startSession({ folder: path.resolve(folder), job: "lead", mode: "ask", title: `Imported from ${TOOL_NAMES[bundle.source.tool] ?? bundle.source.tool}${goal}`.slice(0, 80), text: toGhostText(bundle, ask), ...(tool ? { by: tool, sender: "session" } : {}) })
     entry = { to, bundle: bundle.id, session: started.session, at }
   } else {
     written = OUT[to](bundle, { cwd: path.resolve(folder), ...(codexProvider ? { modelProvider: codexProvider } : {}) })

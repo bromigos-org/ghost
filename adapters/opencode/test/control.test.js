@@ -128,6 +128,7 @@ function engineWith({ guard } = {}) {
       update: async (input) => void calls.push(["update", input]),
       create: async (input) => (calls.push(["create", input]), { id: "ses_new" }),
       prompt: async (input) => void calls.push(["prompt", input]),
+      synthetic: async (input) => void calls.push(["synthetic", input]),
       form: { reply: async (input) => void calls.push(["form", input]) },
     },
     vcs: { diff: async () => ({ data: [{ file: "a.txt", patch: "+a" }] }) },

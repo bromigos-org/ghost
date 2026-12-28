@@ -115,7 +115,7 @@ test("ghost import detects a Gemini CLI snapshot and starts a ghost session in A
             created.push(spec)
             return { id: "ses_sample" }
           },
-          async prompt(spec) {
+          async synthetic(spec) {
             prompts.push(spec)
           },
         },
@@ -146,6 +146,7 @@ test("ghost import detects a Gemini CLI snapshot and starts a ghost session in A
   assert.equal(created[0].title, "Imported from Gemini CLI: Review the changes")
   assert.equal(prompts.length, 1)
   assert.match(prompts[0].text, /Original answer/)
+  assert.deepEqual(prompts[0].metadata.ghostShift.from, { kind: "session", name: "Gemini CLI" }, "its history is that tool's words, not the person's")
   assert.doesNotMatch(prompts[0].text, /Private reasoning|Unpublished deliberation/)
   assert.equal(readSession(file).source.id, id)
 })
