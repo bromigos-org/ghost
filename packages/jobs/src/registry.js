@@ -198,7 +198,7 @@ export const JOBS = [
     character: "Diego",
     others: ["Luz", "Remy"],
     purpose: "Screens, icons and motion to the approved design, with before and after renders.",
-    chain: ["CC:opus-5.5", "chatgpt-main", "copilot-gemini"],
+    chain: ["chatgpt-main", "CC:opus-5.5", "copilot-gemini"],
     policy: "worktree",
     when: "UI tickets.",
   }),
