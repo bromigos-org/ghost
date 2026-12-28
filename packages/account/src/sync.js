@@ -52,7 +52,7 @@ export const CAPABILITIES = {
   control: { state: "not_enabled", say: "Not enabled.", open: null },
 }
 
-const MESSAGES = { state: "available", say: "It reads a message between its steps, or starts a turn with it. The answer comes back.", open: null }
+const MESSAGES = { state: "available", say: "It reads a message as soon as its turn is over, and the answer comes back.", open: null }
 
 // The store's uuid for a ghost session: the same for the same session on every pass and every computer.
 export function sessionUuid(session) {

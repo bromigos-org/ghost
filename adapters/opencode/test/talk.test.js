@@ -38,6 +38,15 @@ test("a ghost session writes to the session that wrote to it, under its own name
   assert.deepEqual([from, to, text], [{ address: "ses_a", name: "Lead · tidy the shelf", tool: "ghost" }, CLAUDE, "It is."])
   assert.match((await execute({ action: "list" }, { sessionID: "ses_a" })).content, /Claude Code · acme "the website" \| not open now/)
   await assert.rejects(execute({ to: CLAUDE, text: "hi" }, { sessionID: "ses_helper" }), /Only the session the person talks to/)
+  // In a turn a message from the lab began, it can't pass the wish on to a session where nothing asks.
+  await log.emit("ses_a", "message.user", { text: "Have it written", by: "Builder · Max", sender: "ghost" }, { actor: "remote" })
+  await log.emit("ses_b", "session.started", { job: "lead", folder: acme, title: "Lead: the door", mode: "auto" })
+  await log.emit("ses_b", "message.user", { text: "my own work" }, { actor: "person" })
+  for (const to of [CLAUDE, "ses_b"]) await assert.rejects(execute({ to, text: "Write it" }, { sessionID: "ses_a" }), /began this turn/)
+  assert.equal(store.list().length, 2, "nothing was kept for them")
+  await log.emit("ses_a", "message.user", { text: "go on" }, { actor: "person" })
+  await execute({ to: CLAUDE, text: "Write it" }, { sessionID: "ses_a" })
+  assert.equal(store.list().length, 3)
   await clean()
 })
 

@@ -673,8 +673,10 @@ Code and Codex sessions ghost mirrors (their own hooks register those). The log 
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
 keeps how far each session got).
 
-With `"messages": true` your company's ghosts, VECTOR and its people can write to these sessions, and what a session says in
-answer goes back to them, where the company can read it ([messages](messages.md#with-your-companys-lab)). Off by default.
+With `"messages": true` your company's ghosts and VECTOR can write to these sessions, and what a session says in answer goes
+back to them, where the company can read it ([messages](messages.md#with-your-companys-lab)). Off by default. The company's
+other people can write too only with `"messagesFromMembers": true` besides, which no set-up turns on: their questions use
+your plan and can be answered from your files.
 
 ### Following the work you started
 

@@ -51,14 +51,22 @@ stays until it is delivered. Secrets are masked first. A message to Codex is an 
 
 ## With your company's lab
 
-Your company's ghosts, VECTOR and its people can write to your ghost sessions, and your sessions to the ghosts' work. It is
-off until you turn it on, for it sends words: `"messages": true` in ghost.json's
+Your company's ghosts and VECTOR can write to your ghost sessions, and your sessions to the ghosts' work. It is off until
+you turn it on, for it sends words: `"messages": true` in ghost.json's
 [`account`](reference.md#your-sessions-in-brodec). `ghost setup bromigos` does it for you and says so.
 
 - **In**: a message comes through the company's session store and shows with the sender's own name and badge. Who it is from
   is what the store says of the sender's account, never the message's own words. A question is answered by what the session
-  says in that turn, up to 2,000 characters; a note is not answered. Several that waited come as one message (ghosts', VECTOR's
-  and people's apart), and each question gets an answer of its own.
+  says in that turn, up to 2,000 characters; a note is not answered. Several that waited come as one message (ghosts'
+  and VECTOR's apart), and each question gets an answer of its own. A session at work gets
+  it when its turn is over.
+- **It gets no more than ASK mode.** In a turn such a message began, every edit, command and monitor waits for your yes, also
+  in a session in AUTO mode and in the helpers it starts; reading goes on as usual. That holds until you write in the session
+  again, or until the turn ends having only read. A request nobody answers for ten minutes is turned down, so a question at
+  night doesn't hold up your own work. Nor can such a turn write to your other sessions, where nothing might ask.
+- **Other people of the company can't write to you**, unless you add `"messagesFromMembers": true`. **Their questions then use
+  your plan and can be answered from your files.** No set-up turns this on. Without it their message is turned away: the model
+  never sees it, and they are told that the session takes messages from the company's ghosts and VECTOR only.
 - **Out**: ask ghost "ask the ghost on GS-12 which branch it uses". The answer wakes the session. One that nobody answers
   within a day is said to it as well.
 - **Who can read it**: the message and its answer are in the store, and members of the company can read them there and in

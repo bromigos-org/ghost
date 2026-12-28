@@ -21,6 +21,7 @@ import { createMonitors } from "./monitor.js"
 import { createCutOff } from "./cutoff.js"
 import { createTalkTool } from "./talk.js"
 import { waitsInRun } from "./runwait.js"
+import { createLabTurn } from "./labturn.js"
 import { permissionRules } from "./permissions.js"
 import { fromAgentId, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
@@ -137,6 +138,19 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
   const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
 
+  // A turn a message from the company's lab began asks before every edit and command (lib/labturn.js).
+  hub.labTurn = createLabTurn({
+    events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
+    metadata: async (sessionID) => {
+      const info = await hub.ctx()?.session.get({ sessionID })
+      return (info?.data ?? info)?.metadata?.ghostShift ?? null
+    },
+    deny: async (session, request_id, message) => {
+      if (await hub.engine().pendingPermission(session, request_id)) await hub.engine().replyPermission({ session, request_id, option: "deny", message })
+    },
+  })
+  const offLabTurn = log.subscribe((event) => void hub.labTurn.seen(event))
+
   // Monitors: shell commands left running whose output wakes their session (lib/monitor.js). The command is
   // decided by the rules the session runs under: its job's (with ghost.json's "jobs") and its own.
   hub.monitors = createMonitors({
@@ -145,8 +159,8 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
     rulesFor: (session, agent) => {
       const job = fromAgentId(String(agent ?? ""))?.job
       const own = hub.translator.rules.get(session) ?? []
-      if (!job) return own
-      return [...permissionRules(policyOf(job, options.jobs), { delegateTool: tool, mcp: options.mcpReadOnly ?? {} }), ...own]
+      if (!job) return hub.labTurn.rules(session, own)
+      return hub.labTurn.rules(session, [...permissionRules(policyOf(job, options.jobs), { delegateTool: tool, mcp: options.mcpReadOnly ?? {} }), ...own])
     },
     // Written down beside the sessions folder, so the next ghost starts them again after this one closes.
     options: { ...(options.events ? { store: path.join(path.dirname(options.events), "monitors.json") } : {}), ...(options.monitor ?? {}) },
@@ -194,7 +208,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   // Messages between this computer's sessions (lib/talk.js); what waited while no ghost ran goes to ghost's sessions now.
   // With an account, also those of the company's lab (packages/talk lab.js): kept by the process with the control socket.
   const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
-  hub.talk = createTalkTool({ options, ctx: hub.ctx, account, active: () => !control || control.isPrimary(), onError: (error) => console.error(`ghost: messages from your lab: ${error.message}`) })
+  hub.talk = createTalkTool({ options, ctx: hub.ctx, account, held: (session) => hub.labTurn.holds(session), active: () => !control || control.isPrimary(), onError: (error) => console.error(`ghost: messages from your lab: ${error.message}`) })
   let labWatch = null
 
   // What will wake a session that has gone quiet (packages/session wakes.js), the one place that knows it. OpenCode's own
@@ -356,6 +370,8 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         hub.monitors.stopAll()
         hub.claude?.close()
         offTasks()
+        offLabTurn()
+        hub.labTurn.stop()
         offReviews()
         offMoves()
         offWakes()

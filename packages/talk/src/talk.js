@@ -118,9 +118,10 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
     },
 
     // Messages kept for sessions `wants` takes, handed over now that they are there: how many.
+    // Not those of the lab: lab.js hands them in, each in its own time.
     async deliverKept(wants) {
       let count = 0
-      for (const message of store.list()) if (message.state === "kept" && wants(message.to) && (await deliver(message.id)).state === "handed") count++
+      for (const message of store.list()) if (message.state === "kept" && !message.lab && wants(message.to) && (await deliver(message.id)).state === "handed") count++
       return count
     },
   }

@@ -129,7 +129,7 @@ test("a new Mac: one sign-in, the network joined, the models kept, sessions on, 
   ])
   assert.deepEqual(w.saved, [{ url: "https://models.net.example.org/v1", key: SECRET, store: null }])
   const { mcp, ...config } = w.config()
-  assert.deepEqual(config, { account: { store: LAB.store, transcripts: true, history: true, messages: true }, company: "acme" })
+  assert.deepEqual(config, { account: { store: LAB.store, transcripts: true, history: true, messages: true }, company: "acme" }, "messagesFromMembers is never switched on")
   assert.deepEqual(mcp.servers, { bromigos: { type: "local", command: [w.program, "serve", "--delegation"], environment: { BROMIGOS_STORE_URL: LAB.store }, readOnlyTools: ["flow", "read", "search"] } })
   assert.deepEqual([...w.keys.keys()], ["acme", "beta"], "the companies he owns, never one he is only a member of")
   assert.equal(w.keys.get("acme").key, KEY)

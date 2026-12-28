@@ -31,8 +31,9 @@ export const TALK_INPUT = {
 // How long a session counts as waiting for what another one says to its message: that one need not answer at all.
 export const ANSWER_MS = 30 * 60_000
 
-// account: createAccountSync's, with ghost.json's "account"; null without.
-export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?? process.env, codex, account = null, active, onError, now = Date.now }) {
+// account: createAccountSync's, with ghost.json's "account"; null without. held(session): whether a message from the lab began
+// its turn (lib/labturn.js).
+export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?? process.env, codex, account = null, active, onError, held = async () => false, now = Date.now }) {
   if (!options.events) return null
   const talk = createTalk({ stateDir: path.dirname(options.events), paths: controlPaths(controlEnv), config: { company: options.company ?? null, companyFolders: options.companyFolders ?? {} }, codex })
   const mail = account ? createLab({ stateDir: path.dirname(options.events), account: options.account, token: account.token, machine: account.machine, companyOf: account.companyOf, talk, active, onError }) : null
@@ -78,7 +79,15 @@ export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?
       }
       const wrote = to ? null : talk.store.list().findLast((message) => message.to === sessionID && message.from.address)
       if (!to && !wrote) throw new Error("No session has written to this one. Say which one in `to`; `list` shows them.")
-      const sent = await talk.send(me, { to: to ?? wrote.from.address, text })
+      let target = to ?? wrote.from.address
+      // What the lab asks for would run without a yes in another session of the person's: not from here.
+      if (await held(sessionID)) {
+        const { one, error } = await talk.find(me, target)
+        if (error) throw new Error(error)
+        if (one.tool !== "ghost" || !(await held(one.address))) throw new Error("A message from your company's lab began this turn, so it can't write to the person's other sessions. Say in your answer what you would ask there.")
+        target = one.address
+      }
+      const sent = await talk.send(me, { to: target, text })
       if (sent.error) throw new Error(sent.error)
       if (sent.state === "handed" && sent.one.tool !== "ghost") asked.set(sessionID, [...(asked.get(sessionID) ?? []), { id: sent.message.id, to: sent.one.address, at: Date.parse(sent.message.at) }])
       const where = `${sent.one.address} (${sent.one.name})`

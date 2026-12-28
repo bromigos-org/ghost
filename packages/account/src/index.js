@@ -13,6 +13,8 @@
 //                own account. A choice of its own: `transcripts` never turns it on.
 //   messages     your company's ghosts and VECTOR can write to your ghost sessions, and get the answer (packages/talk
 //                lab.js). Off unless true: an answer is words of a session, and the company reads it
+//   messagesFromMembers  the company's other people can too. Off unless true, and no set-up turns it on: their
+//                questions use your plan, and are answered from your files
 // The sign-in: `ghost login` (signin.js), kept until `ghost logout`; BROMIGOS_TOKEN where ghost runs (a
 // personal access token with ghosts:send) stands in for it, used alone.
 
@@ -40,12 +42,13 @@ const URL_RE = /^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/
 export function accountConfig(config, { env = process.env, where = "ghost.json" } = {}) {
   const saved = config?.account
   if (saved !== undefined && saved !== null && saved !== false) {
-    if (typeof saved !== "object" || Array.isArray(saved)) throw new Error(`${where}: "account" is an object, { "store", "shareTitles", "transcripts", "history", "messages" }, or false`)
-    const unknown = Object.keys(saved).filter((key) => !["store", "shareTitles", "transcripts", "history", "messages"].includes(key))
-    if (unknown.length) throw new Error(`${where}: "account" has no "${unknown[0]}" (it takes store, shareTitles, transcripts, history and messages)`)
+    if (typeof saved !== "object" || Array.isArray(saved)) throw new Error(`${where}: "account" is an object, { "store", "shareTitles", "transcripts", "history", "messages", "messagesFromMembers" }, or false`)
+    const unknown = Object.keys(saved).filter((key) => !["store", "shareTitles", "transcripts", "history", "messages", "messagesFromMembers"].includes(key))
+    if (unknown.length) throw new Error(`${where}: "account" has no "${unknown[0]}" (it takes store, shareTitles, transcripts, history, messages and messagesFromMembers)`)
     if (saved.transcripts !== undefined && typeof saved.transcripts !== "boolean") throw new Error(`${where}: "account.transcripts" is true or false`)
     if (saved.history !== undefined && typeof saved.history !== "boolean") throw new Error(`${where}: "account.history" is true or false`)
     if (saved.messages !== undefined && typeof saved.messages !== "boolean") throw new Error(`${where}: "account.messages" is true or false`)
+    if (saved.messagesFromMembers !== undefined && typeof saved.messagesFromMembers !== "boolean") throw new Error(`${where}: "account.messagesFromMembers" is true or false`)
     if (saved.store !== undefined && !URL_RE.test(saved.store ?? "")) throw new Error(`${where}: "account.store" is your session store's http(s) address, such as https://sessions.example.org`)
     if (saved.shareTitles !== undefined && typeof saved.shareTitles !== "boolean") throw new Error(`${where}: "account.shareTitles" is true or false`)
   }
@@ -53,7 +56,7 @@ export function accountConfig(config, { env = process.env, where = "ghost.json" 
   if (fromEnv && !URL_RE.test(fromEnv)) throw new Error("GHOST_STORE_URL is your session store's http(s) address")
   const store = fromEnv || trim(saved?.store)
   if (!store || saved === false) return null
-  return { store, shareTitles: saved?.shareTitles === true, transcripts: saved?.transcripts === true, history: saved?.history === true, messages: saved?.messages === true }
+  return { store, shareTitles: saved?.shareTitles === true, transcripts: saved?.transcripts === true, history: saved?.history === true, messages: saved?.messages === true, messagesFromMembers: saved?.messagesFromMembers === true }
 }
 
 // The access token to send, or null when not signed in: BROMIGOS_TOKEN, else the kept sign-in, refreshed.

@@ -1,5 +1,6 @@
-// Messages from your company's lab into ghost's sessions here, and back: its ghosts, VECTOR (the coordinator) and the
-// people of the company write to a session through the company's session store, the one ghost.json's "account" names. The
+// Messages from your company's lab into ghost's sessions here, and back: its ghosts and VECTOR (the coordinator) write to a
+// session through the company's session store, the one ghost.json's "account" names. The company's other people can only with
+// "messagesFromMembers": a question takes a turn on your plan and is answered from your files. The
 // store keeps the conversation (the agents repository's docs/sessions.md, "Messages"), so BRODEC shows it like any other
 // between ghosts. Only the messages and their answers go up, never the rest of the session.
 //
@@ -17,7 +18,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { checkedAnchor, sessionUuid, storeEvents } from "../../account/src/sync.js"
-import { listSessions, readEvents } from "../../control/src/index.js"
+import { listSessions, readEvents, sessionInfo } from "../../control/src/index.js"
 import { displayName, JOB_IDS } from "../../jobs/src/index.js"
 import { PERSONAL } from "../../transfer/src/mirror.js"
 import { cleanText, nameFor } from "./words.js"
@@ -28,6 +29,7 @@ const YOUNG = 8 * DAY
 const SESSIONS = 50
 const TOGETHER = 12_000 // characters of waiting notes in one message: well inside what a session takes at once
 const ANSWER = 2000 // the store's longest message
+const NOT_FROM_YOU = "This session takes messages from the company's ghosts and VECTOR only, so nobody read yours."
 const LIVES = 86_400 // seconds: the longest the store keeps a session's message for its reader (an hour, unless it is told)
 const SILENT = 60_000 // the stream says something every 15 seconds
 
@@ -43,9 +45,11 @@ const short = (text, most) => (text.length <= most ? text : `${text.slice(0, mos
 const title = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 80)
 
 // Who a note is from, by what the store says of its sender's account, never by the note's words: { name, kind }.
+// `from.kind` is the store's own word for the account that sent it ("lead" is VECTOR, when the store writes for it); a session
+// a person writes from doesn't make them a ghost.
 export function senderOfNote({ from = {} } = {}) {
-  if (from.vector === true || from.kind === "vector") return { name: "VECTOR", kind: "vector" }
-  if (from.ghost) return { name: nameFor(...(JOB_IDS.includes(from.ghost) ? displayName(from.ghost).split(" · ") : [title(from.ghost)])), kind: "ghost" }
+  if (from.vector === true || ["vector", "lead"].includes(from.kind)) return { name: "VECTOR", kind: "vector" }
+  if (from.kind === "ghost" && from.ghost) return { name: nameFor(...(JOB_IDS.includes(from.ghost) ? displayName(from.ghost).split(" · ") : [title(from.ghost)])), kind: "ghost" }
   if (from.kind === "ghost") return { name: nameFor("Ghost", from.short_id), kind: "ghost" }
   const name = nameFor(from.name)
   // A person whose name is VECTOR's or a job's stays a person, in name too.
@@ -91,6 +95,7 @@ export async function* sentEvents(body) {
 export function createLab({ stateDir, account, token, machine, companyOf, talk, active = () => true, fetchImpl = fetch, onError = () => {}, now = Date.now, retry = [5_000, 300_000], graceMs }) {
   const { store: base } = account
   const eventsDir = path.join(stateDir, "sessions")
+  const members = account.messagesFromMembers === true
   const file = path.join(stateDir, "lab-mail.json")
   let known = {} // ghost's session -> { company, id, generation, on }
   try {
@@ -146,15 +151,15 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
 
   // Its id in the store, and its mailbox on, once. Registering again is the same event, so it only says the id.
   async function join({ session, company }) {
-    if (known[session]?.on && known[session].company === company) return known[session]
+    if (known[session]?.on && known[session].company === company && known[session].members === members) return known[session]
     const anchor = checkedAnchor(session, machine())
     const started = readEvents(eventsDir, session, { after: 0, limit: 20 }).events.find((event) => event.type === "session.started")
     if (!anchor || !started) return null
     const { body } = await api("POST", at(company, "own/append"), { schema: 1, events: storeEvents([started], { started, machine: machine(), shareTitles: account.shareTitles === true, messages: true }) }, { allow: [409] })
     const [receipt] = body.receipts ?? []
     if (!receipt?.session_id) throw new LabError(`the store did not take a session (${receipt?.reason ?? "no receipt"})`)
-    await api("PUT", at(company, `sessions/${receipt.session_id}/mailbox`), { accept: "on", from: ["ghost", "vector", "person"] })
-    known[session] = { company, id: receipt.session_id, generation: receipt.generation ?? 1, on: true }
+    await api("PUT", at(company, `sessions/${receipt.session_id}/mailbox`), { accept: "on", from: ["ghost", "vector", ...(members ? ["person"] : [])] })
+    known[session] = { company, id: receipt.session_id, generation: receipt.generation ?? 1, on: true, members }
     keep()
     return known[session]
   }
@@ -178,7 +183,10 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
     }
     // One written down here already waits for its own delivery, and is not taken twice.
     const taken = new Set(talk.store.list().flatMap((message) => message.lab?.notes.map((note) => note.id) ?? []))
-    const notes = (got.body.notes ?? []).filter((note) => note?.message_id && note.text && !taken.has(note.message_id))
+    const came = (got.body.notes ?? []).filter((note) => note?.message_id && note.text && !taken.has(note.message_id))
+    // The store keeps other people out by the list it was given; ghost looks for itself as well.
+    const notes = came.filter((note) => members || senderOfNote(note).kind !== "member")
+    for (const note of came) if (!notes.includes(note)) await turnAway(mine, company, { id: note.message_id, ask: note.kind === "ask", from: note.from?.session_id ?? null })
     if (!notes.length) return
     // Together only those of one kind, so the badge is true of all of them, and only as many as fit.
     const heaps = []
@@ -210,12 +218,31 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
     })
   }
 
+  // One of the company's people, and this session takes none of theirs: the model never sees it, and they are told.
+  const turned = new Set()
+  async function turnAway(mine, company, note) {
+    if (turned.has(note.id)) return
+    turned.add(note.id)
+    await api("POST", at(company, `messages/${note.id}/state`), { state: "declined", generation: mine.generation }, { allow: [404, 409] })
+    if (!note.ask) return
+    if (note.from) await api("POST", at(company, `sessions/${note.from}/messages`), { schema: 1, key: keyOf("away", mine.id, note.id), kind: "note", text: NOT_FROM_YOU, reply_to: note.id, from_session: mine.id, expires_in: LIVES }, { allow: [400, 404, 409] })
+    else await api("POST", at(company, `messages/${note.id}/reply`), { generation: mine.generation, text: NOT_FROM_YOU }, { allow: [400, 404, 405, 409] })
+  }
+
   const tell = (message, state) =>
     Promise.all(message.lab.notes.map((note) => api("POST", at(message.lab.company, `messages/${note.id}/state`), { state, generation: message.lab.generation }, { allow: [404, 409] }))).catch(problem)
 
   const followed = new Set()
   async function handOver(message) {
     if (followed.has(message.id)) return
+    // Written down while the company's people could still write here.
+    if (message.from.kind === "member" && !members) {
+      for (const note of message.lab.notes) await turnAway({ id: message.lab.session, generation: message.lab.generation }, message.lab.company, note)
+      return void talk.store.update(message.id, { state: "failed", done: true })
+    }
+    // A turn is the lab's or the person's, never both (adapters/opencode/lib/labturn.js): it waits until the one now is over.
+    // One handed in already is only followed.
+    if (talk.store.read(message.id)?.state === "kept" && ["working", "blocked"].includes(sessionInfo(eventsDir, message.to)?.state)) return
     const { state } = await talk.deliver(message.id)
     if (state === "kept") return
     if (state === "failed") return void talk.store.update(message.id, { done: true })
@@ -289,8 +316,8 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
     for (const row of own()) if (!stopped.signal.aborted) await check(row)
     if (!stopped.signal.aborted) overdue()
   }
-  const resume = () => {
-    for (const message of talk.store.list()) if (message.lab && !message.done) void handOver(message).catch(problem)
+  const resume = (session = null) => {
+    for (const message of talk.store.list()) if (message.lab && !message.done && (!session || message.to === session)) void handOver(message).catch(problem)
   }
 
   // Turned off, or a session whose folder is another company's or personal now: the mailbox it opened is closed in the store
@@ -357,8 +384,9 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
   return {
     check,
     on: account.messages === true,
-    // A session that began while ghost runs gets its mailbox at once.
+    // A session that began while ghost runs gets its mailbox at once, and one whose turn is over what waited for that.
     seen(event) {
+      if (account.messages === true && event.type === "state.changed" && event.data?.state === "idle" && active()) return void resume(event.session)
       if (account.messages !== true || event.type !== "session.started" || event.data?.mirror || event.data?.parent || !active()) return
       const row = own().find((one) => one.session === event.session)
       if (row) void check(row)
@@ -386,7 +414,7 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
       const { body } = await api("GET", at(company, "sessions?kind=fleet_task&limit=20"))
       return (body.sessions ?? [])
         .filter((row) => !row.closed_at && row.snapshot?.lane !== "done")
-        .map((row) => [row.short_id, row.ghost?.id ? `${senderOfNote({ from: { ghost: row.ghost.id } }).name}, in the lab` : "no ghost yet, in the lab", `"${title(row.title)}"`, title(row.snapshot?.plain ?? row.snapshot?.lane)].filter(Boolean).join(" | "))
+        .map((row) => [row.short_id, row.ghost?.id ? `${senderOfNote({ from: { kind: "ghost", ghost: row.ghost.id } }).name}, in the lab` : "no ghost yet, in the lab", `"${title(row.title)}"`, title(row.snapshot?.plain ?? row.snapshot?.lane)].filter(Boolean).join(" | "))
     },
     // A question to the work `to` names (GS-12) in the lab. The answer comes into the session as a message.
     async send(me, { to, text }) {
@@ -400,6 +428,8 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
       const mine = await join(row)
       const { body: found, status } = await api("GET", at(row.company, `resolve?ref=${encodeURIComponent(to.toUpperCase())}`), null, { allow: [404] })
       if (status === 404) throw new LabError(`The lab has no ${to}.`)
+      // Its answer would be a person's, and is not let in.
+      if (!members && ["interactive", "machine_job"].includes((await api("GET", at(row.company, `sessions/${found.session_id}`))).body.kind)) throw new LabError(`${to} is somebody's own session, not work of the lab's.`)
       const words = cleanText(text)
       if (!words || words.length > ANSWER) throw new LabError(words ? `A message to the lab has at most ${ANSWER} characters.` : "There is no text to send.")
       const { body } = await api("POST", at(row.company, `sessions/${found.session_id}/messages`), { schema: 1, key: keyOf("send", mine.id, crypto.randomUUID()), kind: "ask", text: words, from_session: mine.id, expires_in: LIVES })
