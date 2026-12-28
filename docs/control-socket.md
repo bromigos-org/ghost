@@ -254,3 +254,13 @@ user's home, as a Linux distribution's package does:
 
 When `/usr/lib/ghost-shift/opencode/bin/opencode` exists (or `GHOST_OPENCODE` names a binary), `ghost` runs it
 and never downloads one. Its settings, session database and event log stay in the user's own XDG folders.
+
+**The mark.** ghost closes its process to your other programs, so they can't read which program it runs. A package can
+still let them tell: give `/usr/lib/ghost-shift/opencode/bin/opencode` a system group of its own that has no members and
+owns no other file, and set its setgid bit (`root:GROUP`, mode 2755). Then `/proc/<pid>/status` of the process that
+answers on the control socket shows, in its `Gid:` line, your own group as the real and the effective one and GROUP as
+the saved one. Only a process that started that file has it, and the programs its jobs start don't. A session started
+where new privileges are off (`no_new_privs`, `ghost --sandbox`) has no mark.
+
+It tells ghost from another program. It doesn't hold off a hostile program that already runs as you: that one can start
+the same file with settings of its own.

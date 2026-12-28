@@ -26,6 +26,8 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 
+export { keptEnv, putBack, settleMark } from "./mark.js"
+
 // The variable that says where the keys are offered, and what OpenCode's settings say in a key's place.
 export const OFFER = "GHOST_KEYS"
 export const PLACEHOLDER = "added-by-ghost"

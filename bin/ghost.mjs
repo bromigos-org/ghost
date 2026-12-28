@@ -190,7 +190,7 @@ import { checkBox, claudeProgram } from "../packages/box/src/claude.js"
 import { accountKeys, accountRoutes } from "../packages/box/src/accounts.js"
 import { activeSignIn, copilotEndpoint, isPlan, PLANS, planToken } from "../packages/box/src/plans.js"
 import { runView, sharedView } from "./run-view.mjs"
-import { holdOwnKeys, isKeyName, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
+import { holdOwnKeys, isKeyName, keptEnv, OFFER, offerKeys, PLACEHOLDER, withoutKeys } from "../packages/keys/src/index.js"
 import { toolHere } from "../packages/session/src/sender.js"
 import { evaluateCommand } from "../packages/company/src/evaluate-cli.js"
 import { banner, opencodeTheme, painter, terminal, THEME_NAME } from "../packages/brand/src/index.js"
@@ -1338,6 +1338,7 @@ async function runHost(all, { session = true } = {}) {
   // (its version) off. Your own TUI plugins and settings stay (packages/brand/src/tui-settings.js).
   const look = tuiSettings({ file: path.join(env.XDG_CONFIG_HOME, "opencode", "cli.json"), content: process.env.OPENCODE_CLI_CONFIG_CONTENT, adapter: path.join(HARNESS, "adapters", "opencode") })
   if (look) env.OPENCODE_CLI_CONFIG_CONTENT = look
+  Object.assign(env, keptEnv(host.binary, env))
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())
   // `ghost run` is shown as ghost shows it (bin/run-view.mjs), unless OpenCode's own JSON was asked for.
   const viewed = argv[0] === "run" && !argv.some((arg, at) => arg === "--format=json" || (arg === "--format" && argv[at + 1] === "json"))

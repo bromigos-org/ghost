@@ -28,6 +28,7 @@ on:
       - packages/brand/src/index.js
       - packages/company/src/open.js
       - packages/keys/src/index.js
+      - packages/keys/src/mark.js
       - test/install.test.js
       - .github/workflows/mac.yml
       - .github/workflows/macos.yml
