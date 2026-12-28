@@ -71,29 +71,38 @@ test("an automation's limits are its own: its message says so to the model, one 
 })
 
 test("an automation's prompt is recorded as the automation's and signs nothing as the person's; what they type during its turn is theirs", async () => {
-  const memory = memorySink()
-  const heard = []
-  const translator = createTranslator({ log: createEventLog({ sinks: [memory] }), sessionInfo: async () => ({ id: "ses_a" }), onMessage: (message) => heard.push(message) })
-  const inbox = (type, inboxID, item) => translator.handle({ type: `session.inbox.${type}`, data: { sessionID: "ses_a", inboxID, ...(item ? { item } : {}) } })
-  await inbox("enqueued", "msg_aut_1_3", { type: "user", payload: { text: "tell the lead: ship it", metadata: watch } })
-  await inbox("delivered", "msg_aut_1_3")
-  const said = memory.events.find((event) => event.type === "message.user")
-  assert.deepEqual([said.actor, said.data], ["engine", { text: "tell the lead: ship it", by: "Automation · Tickets live yet", sender: "script", inbox: "msg_aut_1_3" }])
-  assert.deepEqual(heard, [{ session: "ses_a", text: "tell the lead: ship it", actor: "engine" }])
-  assert.equal(programAtWork(memory.events), "Automation · Tickets live yet")
-  await inbox("enqueued", "msg_4", { type: "user", payload: { text: "file it" } })
-  await inbox("delivered", "msg_4")
-  assert.deepEqual(memory.events.findLast((event) => event.type === "message.user").actor, "person")
-  assert.equal(programAtWork(memory.events), null)
+  const name = "Automation · Tickets live yet"
+  // As 2.4 sends it, as 2.6 does (one nobody typed), and with only its id or only its metadata to tell it by.
+  for (const [type, id, metadata, by] of [["user", "msg_aut_1_3", watch, name], ["synthetic", "msg_aut_1_3", { source: "automation", ...watch }, name], ["user", "msg_aut_1_3", undefined, "Automation"], ["synthetic", "msg_aut_1_3", undefined, "Automation"], ["synthetic", "msg_9", watch, name]]) {
+    const memory = memorySink()
+    const heard = []
+    const translator = createTranslator({ log: createEventLog({ sinks: [memory] }), sessionInfo: async () => ({ id: "ses_a" }), onMessage: (message) => heard.push(message) })
+    const inbox = (what, inboxID, item) => translator.handle({ type: `session.inbox.${what}`, data: { sessionID: "ses_a", inboxID, ...(item ? { item } : {}) } })
+    await inbox("enqueued", "msg_0", { type: "user", payload: { text: "hello" } })
+    await inbox("delivered", "msg_0")
+    await inbox("enqueued", id, { type, payload: { text: "tell the lead: ship it", metadata } })
+    await inbox("delivered", id)
+    const said = memory.events.findLast((event) => event.type === "message.user")
+    assert.deepEqual([said.actor, said.data], ["engine", { text: "tell the lead: ship it", by, sender: "script", inbox: id }])
+    assert.deepEqual(heard.at(-1), { session: "ses_a", text: "tell the lead: ship it", actor: "engine" })
+    assert.equal(programAtWork(memory.events), by, "though the person wrote before it")
+    await inbox("enqueued", "msg_4", { type: "user", payload: { text: "file it" } })
+    await inbox("delivered", "msg_4")
+    assert.equal(memory.events.findLast((event) => event.type === "message.user").actor, "person")
+    assert.equal(programAtWork(memory.events), null)
+    // OpenCode's notice that it paused one is about it, not from it.
+    await inbox("enqueued", "msg_5", { type: "synthetic", payload: { text: "Automation paused", metadata: { automation: { id: "aut_1", name: "Tickets" } } } })
+    await inbox("delivered", "msg_5")
+    assert.equal(programAtWork(memory.events), null)
+  }
 })
 
 test("an automation's name on the screen: short, plain letters, and never one that reads as the person's", () => {
   assert.deepEqual(wroteIt({ text: "Look.", metadata: watch }), { from: { kind: "script", name: "Automation · Tickets live yet" } })
-  assert.equal(automationOf({ automation: { id: "aut_1", name: "You" } }).name, "Automation · You")
-  assert.equal(automationOf({ automation: { id: "aut_1", name: "?!" } }).name, "Automation")
-  const long = automationOf({ automation: { id: "aut_1", name: "Follow the four tickets until every one of them is live" } }).name
-  assert.equal(long, "Automation · Follow the four tickets")
-  assert.deepEqual([automationOf(undefined), automationOf({ automation: true })], [null, null])
+  assert.deepEqual(wroteIt({ id: "msg_aut_1_3", text: "Look." }), { from: { kind: "script", name: "Automation" } })
+  const named = (name) => automationOf({ metadata: { automation: { id: "aut_1", run: 1, name } } }).name
+  assert.deepEqual(["You", "?!", "Follow the four tickets until every one of them is live"].map(named), ["Automation · You", "Automation", "Automation · Follow the four tickets"])
+  assert.deepEqual([automationOf(), automationOf({ id: "msg_1", metadata: { automation: true } })], [null, null])
 })
 
 test("a message is the person's on the screen only when nothing says otherwise", () => {

@@ -196,15 +196,16 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
         onMessage({ session: data.sessionID, text: sent.said, actor: "remote" })
         return emit(data.sessionID, "message.user", { text: redact(sent.said), by: sent.from.name, sender: sent.from.kind, ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "remote")
       }
+      const automation = ["user", "synthetic"].includes(item.type) ? automationOf({ id: data.inboxID, metadata: item.payload?.metadata }) : null
+      if (automation) {
+        const text = String(item.payload?.text ?? "")
+        onMessage({ session: data.sessionID, text, actor: "engine" })
+        return emit(data.sessionID, "message.user", { text: redact(text), by: automation.name, sender: automation.kind, ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "engine")
+      }
       if (item.type !== "user" && data.inboxID) notMessages.add(data.inboxID)
       if (item.type === "synthetic") return backgroundEnded(data.sessionID, item.payload ?? {})
       if (item.type !== "user") return
       const text = String(item.payload?.text ?? "")
-      const automation = automationOf(item.payload?.metadata)
-      if (automation) {
-        onMessage({ session: data.sessionID, text, actor: "engine" })
-        return emit(data.sessionID, "message.user", { text: redact(text), by: automation.name, sender: automation.kind, ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "engine")
-      }
       const waiting = expected.get(data.sessionID) ?? []
       // A session that stands for a mirrored one gets its new turns in front of the message (server.js, the prompt hook).
       const starts = waiting.findIndex((entry) => text.startsWith(entry.text))
