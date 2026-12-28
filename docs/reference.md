@@ -391,6 +391,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   includes tickets not drawn). ↑↓ picks a line and says its path ("Review → Writing (retry) → Merge line, 12
   min"), Enter opens it, `b` switches the lines from box glyphs (`━ ╲ ╱ ╳`, the default) to Braille's finer dots. It reads each
   drawn ticket's events (`GET /v1/t/<company>/sessions/<id>/events`) once a minute while open.
+- **The lab's fleet, at a glance.** The Company block opens with three ghosts: running (work, reviews and scheduled jobs
+  that have started), waiting (handed out, no machine yet) and free (places nobody holds), each with its count, and
+  under them what the waiting ones wait for. All of one report of the engine's, whose time is beside the heading. A
+  report older than an hour says that it is unknown, never that a ghost is free; a number the report leaves out is "?". Hover for what each
+  counts; a click on the first opens the ghosts at work, on the others why it waits. Under 44 lines the counts stay
+  and the drawing goes.
 - **The fleet, live.** `/fleet`, or "Fleet" in the command list, shows every ghost and builder at work as a small
   ghost (ghost's own mark, in its job's colour) drifting along a track from ticket to live: writing, PR, review,
   CI, the merge line. Each stop shows how many wait there. A ghost glides on when its work moves, shows `…` while
