@@ -21,6 +21,8 @@ export const DELEGATE_INPUT = {
     job: { type: "string", enum: CREW.map((entry) => entry.id), description: `The job to hand the work to:\n${CREW.map((entry) => `- ${entry.id}: ${entry.purpose}`).join("\n")}` },
     lane: { type: "string", enum: ["quick", "standard", "deep"], description: "Builder only: the lane. Default standard." },
     topic: { type: "string", description: "What it is on, in two or three words, such as `review logs`: shown beside the job's name on the person's screen." },
+    model: { type: "string", description: "Only when the person named the model for this job, such as `Astra`: the job then runs on that one, if its job can." },
+    asked: { type: "boolean", description: "True when the person asked for this themselves but the message came through a program. Jobs from their own message go first in line anyway." },
     goal: { type: "string", description: "One goal, in one sentence: what must be true when the job is done." },
     deliverable: { type: "string", description: "What the job hands back: a list of paths, a diff in its worktree, a verdict, a report." },
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
@@ -54,6 +56,8 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
   if (brief.repo !== undefined && (typeof brief.repo !== "string" || !brief.repo.trim() || brief.repo.startsWith("/") || brief.repo.split(/[\\/]/).includes("..")))
     problems.push("`repo` is a path under this folder, such as ghost or apps/web")
   if (brief.topic !== undefined && typeof brief.topic !== "string") problems.push("`topic` is two or three words, such as `review logs`")
+  if (brief.model !== undefined && (typeof brief.model !== "string" || !brief.model.trim())) problems.push("`model` is the model the person named, such as `Astra`; leave it out when they named none")
+  if (brief.asked !== undefined && typeof brief.asked !== "boolean") problems.push("`asked` is true or false")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
     problems.push("one goal per delegate call: split this into separate calls")
   return problems

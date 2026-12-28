@@ -11,6 +11,7 @@ import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
+import { rankOf } from "./asked.js"
 import { createNames } from "./names.js"
 import { createRelay } from "./relay.js"
 import { createPerson } from "./yes.js"
@@ -20,7 +21,7 @@ import { createMonitors } from "./monitor.js"
 import { createCutOff } from "./cutoff.js"
 import { createTalkTool } from "./talk.js"
 import { permissionRules } from "./permissions.js"
-import { fromAgentId, policyOf } from "../../../packages/jobs/src/index.js"
+import { fromAgentId, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
@@ -122,11 +123,14 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
       })
     : null
 
-  // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
   hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.names = createNames({ eventsOf: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
-  hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
+  // Delegated jobs running at once per caller, at most delegation.maxChildren on one model (lib/children.js), and whose
+  // ask a new one is (lib/asked.js).
+  hub.rank = (session) => rankOf(options.events ? readEvents(options.events, session, { limit: Infinity }).events : [])
+  const offMoves = log.subscribe(({ type, session, data }) => type === "model.switched" && data?.to && hub.children.moved(session, data.to))
+  hub.children = createChildren({ max: maxChildren(options.delegation), seat: (model) => seatOf(model, options.models ?? {}, servers.names), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
@@ -335,6 +339,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         hub.claude?.close()
         offTasks()
         offReviews()
+        offMoves()
         hub.fallover?.close()
         hub.guard?.close()
         hub.runWait?.close()

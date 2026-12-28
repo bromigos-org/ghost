@@ -56,6 +56,11 @@ export function modelLabel(id, models = {}, info = null) {
   return payer ? `${model} · ${payer.plan}` : model
 }
 
+// The rung of a chain a person means by a model's name ("Astra", "opus 5.5", "local"): the first whose name holds it.
+// `rungs`: [{ names: [its id, role, display name] }].
+const bare = (name) => String(name ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+export const meant = (name, rungs) => (bare(name) ? rungs.find(({ names }) => names.some((own) => bare(own).includes(bare(name)))) ?? null : null)
+
 // What OpenCode should count a model at, per million tokens: nothing on a plan or your own model, the
 // gateway's price on a key billed by the token.
 export function modelCost(id, models = {}, info = null) {
