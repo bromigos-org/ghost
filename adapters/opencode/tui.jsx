@@ -33,12 +33,18 @@ import { namedIn, OLD_LABEL, sentBy, wroteIt } from "./lib/senders.js"
 import { badgeOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
 
-// Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick").
+// Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick"). A helper has a name of
+// its own and what it is on, kept with its session (server.js delegate): `short` is it without the topic.
 function whoOf(session) {
   const meta = session?.metadata?.ghostShift
   const found = meta?.job ? { job: meta.job, lane: meta.lane ?? null } : session?.agent ? fromAgentId(session.agent) : null
   const job = found?.job && getJob(found.job) ? found.job : "lead"
-  return { job, lane: found?.lane ?? null, name: displayName(job, found?.lane), mark: markOf(job) }
+  const name = typeof meta?.name === "string" ? meta.name : null
+  const topic = typeof meta?.topic === "string" ? meta.topic : null
+  return {
+    job, lane: found?.lane ?? null, character: name ?? getJob(job).character, topic, mark: markOf(job),
+    short: displayName(job, found?.lane, { name }), name: displayName(job, found?.lane, { name, topic }),
+  }
 }
 
 // A session's model as "<model> · <who pays>", from the catalogue's display name.
@@ -105,7 +111,7 @@ function PromptLine(props) {
     <Show when={dims().width >= 60}>
       <text fg={c().ink3} wrapMode="none">
         <Mark context={props.context} mark={who().mark} />
-        <span style={{ fg: c().ink2 }}>{` ${getJob(who().job)?.character ?? who().name}`}</span>
+        <span style={{ fg: c().ink2 }}>{` ${who().character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
         <Show when={cost()}>{` · ${cost()}`}</Show>
       </text>
@@ -170,7 +176,7 @@ function Working(props) {
             <box flexDirection="column">
               <text fg={c().ink3} wrapMode="none">
                 <Mark context={props.context} mark={row.who.mark} />
-                <span style={{ fg: c().ink }}>{` ${row.who.name}`}</span>
+                <span style={{ fg: c().ink }}>{` ${goalOf(row).startsWith(row.who.topic) ? row.who.short : row.who.name}`}</span>
                 <span style={{ fg: c().info }}> working</span>
                 {` · ${goalOf(row)}`}
               </text>
@@ -217,13 +223,20 @@ function Crew(props) {
         <span style={{ fg: c().ink }}>{` ${lead.name}`}</span>
       </text>
       <For each={rows()}>
-        {(row) => (
-          <text fg={c().ink3} wrapMode="none">
-            <Mark context={props.context} mark={row.who.mark} />
-            <span style={{ fg: c().ink }}>{` ${row.who.name}`}</span>
-            <span style={{ fg: tone(row) }}>{` ${stateWords(row)}`}</span>
-          </text>
-        )}
+        {(row) => {
+          // One at work has what it is on under its name; once it is done, beside it where the side bar's 36 columns hold both.
+          const below = () => row.who.topic && (stateWords(row) === "working" || Bun.stringWidth(`${row.who.name} ${stateWords(row)}`) > 34)
+          return (
+            <>
+              <text fg={c().ink3} wrapMode="none">
+                <Mark context={props.context} mark={row.who.mark} />
+                <span style={{ fg: c().ink }}>{` ${below() ? row.who.short : row.who.name}`}</span>
+                <span style={{ fg: tone(row) }}>{` ${stateWords(row)}`}</span>
+              </text>
+              <Show when={below()}><text fg={c().ink2} wrapMode="none">{`  ${row.who.topic}`}</text></Show>
+            </>
+          )
+        }}
       </For>
     </box>
   )
@@ -2329,7 +2342,7 @@ export default {
     )
     const opened = openedFor()
     // A toast when work changes hands: the receiving job's mark first.
-    const parentName = (session) => whoOf(session?.parentID ? context.data.session.get(session.parentID) : null).name
+    const parentName = (session) => whoOf(session?.parentID ? context.data.session.get(session.parentID) : null).short
     offs.push(
       context.data.on("session.created", (event) => {
         const { parentID, title, sessionID } = event.data ?? {}
@@ -2337,7 +2350,7 @@ export default {
         if (!parentID) return
         const session = context.data.session.get(event.data.sessionID) ?? { ...event.data, id: event.data.sessionID }
         const who = whoOf(session)
-        context.ui.toast.show({ title: `${who.mark.glyph} ${who.name}`, message: `${parentName(session)} → ${who.name}: ${(title ?? "").replace(/^[^:]*:\s*/, "")}`, variant: "info", duration: 4000 })
+        context.ui.toast.show({ title: `${who.mark.glyph} ${who.name}`, message: `${parentName(session)} → ${who.short}: ${(title ?? "").replace(/^[^:]*:\s*/, "")}`, variant: "info", duration: 4000 })
       }),
     )
     for (const [type, word, variant] of [["session.execution.succeeded", "done", "success"], ["session.execution.failed", "failed", "error"]]) {

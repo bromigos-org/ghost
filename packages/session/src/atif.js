@@ -49,7 +49,7 @@ export function toAtif(events, { agent = { name: "ghost", version: "0" } } = {})
     } else if (event.type === "job.delegated" && lastAgent) {
       lastAgent.extra.events.push(event.id)
       lastAgent.extra.delegated ??= []
-      lastAgent.extra.delegated.push({ child: event.data.child, job: event.data.job, model: event.data.model, subagent_trajectory_ref: event.data.child })
+      lastAgent.extra.delegated.push({ child: event.data.child, job: event.data.job, ...(event.data.name ? { name: event.data.name } : {}), model: event.data.model, subagent_trajectory_ref: event.data.child })
     } else if (!QUIET.has(event.type)) {
       push({ ...base, source: "system", message: event.type, extra: { ...base.extra, type: event.type, data: event.data } })
     }

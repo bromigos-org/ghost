@@ -94,7 +94,7 @@ test("delegate starts a child session with the job's agent, model and brief", as
   const host = fakeHost({ options: { available: ["local", "chatgpt-main"] } })
   await plugin.setup(host.ctx)
   const result = await host.tools.get("delegate").execute(brief, { sessionID: "ses_lead", agent: "lead" })
-  assert.match(result.content, /Started the Scout on local/)
+  assert.match(result.content, /Started the Scout Skye on local/)
   assert.deepEqual(
     [host.created[0].parentID, host.created[0].agent, host.created[0].model],
     ["ses_lead", "scout", { providerID: "lab", id: "local" }],
