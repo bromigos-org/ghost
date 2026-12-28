@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
@@ -107,6 +107,25 @@ test("another address in ghost.json starts afresh", async (t) => {
   const [two] = await createCopies({ list: readRepositories({ shop: { from: other } }), env }).now()
   assert.equal(two.commit, head)
   assert.equal(fs.existsSync(one.folder), one.commit === two.commit)
+})
+
+test("the old copy goes whole, also while git still tidies it", async (t) => {
+  const env = home(t)
+  const from = origin(t)
+  commit(from, "only here")
+  const [one] = await createCopies({ list: readRepositories({ shop: { from } }), env }).now()
+  const mirror = path.join(path.dirname(one.current), "mirror.git")
+  const writer = spawn("sh", ["-c", "while [ -d objects ]; do n=$((n + 1)); : > objects/new-$n; done 2>/dev/null"], { cwd: mirror, stdio: "ignore" })
+  const ended = new Promise((resolve) => writer.once("close", resolve))
+  t.after(() => writer.kill("SIGKILL"))
+  while (!fs.readdirSync(path.join(mirror, "objects")).some((name) => name.startsWith("new-"))) await new Promise((resolve) => setTimeout(resolve, 5))
+  const other = origin(t)
+  const head = commit(other, "other")
+  setTimeout(() => writer.kill("SIGKILL"), 300) // as git's housekeeping, which ends too
+  const [two] = await createCopies({ list: readRepositories({ shop: { from: other } }), env }).now()
+  await ended
+  assert.deepEqual([two.error, two.commit], [null, head])
+  assert.throws(() => git(mirror, "--git-dir=.", "cat-file", "-e", one.commit), "nothing of the old one is left")
 })
 
 test("nothing of a repository's runs, and a large file stays its pointer", async (t) => {
