@@ -95,8 +95,8 @@ export function createCopies({ list = [], env = process.env, now = Date.now, exe
   if (!quiet.GIT_SSH_COMMAND) quiet.GIT_SSH_COMMAND = "ssh -oBatchMode=yes"
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"]) delete quiet[key]
   // The mirror is named outright: some people's git refuses to find a bare one by itself (safe.bareRepository).
-  const call = async (words, cwd, timeout = 5 * 60_000) => {
-    const job = exec(words[0], words.slice(1), { cwd, env: cwd === root ? quiet : { ...quiet, GIT_DIR: cwd }, encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024 })
+  const call = async (words, cwd, timeout = 5 * 60_000, more = {}) => {
+    const job = exec(words[0], words.slice(1), { cwd, env: { ...quiet, ...(cwd === root ? {} : { GIT_DIR: cwd }), ...more }, encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024 })
     job.child?.stdin?.end()
     return (await job).stdout.trim()
   }
@@ -226,6 +226,35 @@ export function createCopies({ list = [], env = process.env, now = Date.now, exe
     return { name: entry.name, folder: there ? folder : null, current: at(entry, "current"), commit: kept?.commit ?? null, date: kept?.date ?? null, branch: kept?.branch ?? entry.branch, checked: kept?.checked ?? null, error: kept?.error ?? null, going: going.has(entry.name) }
   }
 
+  // How a checkout of the person's stands to one of the copies in `seen`: { name, branch, commit, mirror, head, date, behind, own }.
+  // `behind`: how many commits the copy's is ahead of its HEAD; `own`: what is only there, in words, or null. Null when it is not
+  // behind, or is no checkout of one of them: a name alone doesn't make it one, a common commit does. Writes nothing in it.
+  async function stand(seen, folder, name) {
+    const there = (...args) => call(["git", "-C", folder, ...args], root)
+    try {
+      const [common, objects] = (await there("rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "objects")).split("\n")
+      const copy = seen.find((one) => one.folder && one.name === name) ?? seen.find((one) => one.folder && one.name === path.basename(path.dirname(common)))
+      if (!copy) return null
+      const head = await there("rev-parse", "HEAD")
+      const mirror = path.join(root, copy.name, "mirror.git")
+      const both = (...args) => call(["git", ...args], mirror, undefined, { GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) })
+      await both("merge-base", head, copy.commit)
+      const behind = Number(await both("rev-list", "--count", `${head}..${copy.commit}`))
+      if (!behind) return null
+      const ahead = Number(await both("rev-list", "--count", `${copy.commit}..${head}`))
+      const branch = await there("symbolic-ref", "--short", "--quiet", "HEAD").catch(() => null)
+      const changed = await there("status", "--porcelain")
+      const own = [
+        ahead ? `has ${commits(ahead)} of its own` : null,
+        branch === copy.branch ? null : branch ? `is on the branch ${branch}` : "is on no branch",
+        changed ? "has changes that are not committed" : null,
+      ].filter(Boolean)
+      return { name: copy.name, branch: copy.branch, commit: copy.commit, mirror, head, date: await both("log", "-1", "--format=%cI", head), behind, own: own.length ? own.join(", ") : null }
+    } catch {
+      return null
+    }
+  }
+
   const of = (company) => list.filter((entry) => !entry.company || entry.company === company)
 
   return {
@@ -243,9 +272,11 @@ export function createCopies({ list = [], env = process.env, now = Date.now, exe
     // Looks after them without anybody waiting.
     tend: (company = null) => void of(company).forEach(refresh),
     place: (name) => path.join(root, name, "current"),
+    stand,
   }
 }
 
+const commits = (count) => `${count} commit${count === 1 ? "" : "s"}`
 const ago = (ms) => {
   const minutes = Math.floor(ms / 60_000)
   if (minutes < 1) return "just now"
@@ -269,6 +300,11 @@ export function copiesNote(copies, { start = null, own = null, now = Date.now() 
     "For what is in the code, read these and name the commit you read. Any other checkout on this computer may be old.",
     ...(start ? [`You start in the copy of ${start}.${own ? ` The Lead's own checkout of it is ${own}: read that one only for work that is there and nowhere else.` : ""}`] : []),
   ].join("\n")
+}
+
+// Where a job that writes starts when that is behind the copy, for its brief. `why`: why it did not start from the newest.
+export function behindNote(stand, why, { now = Date.now() } = {}) {
+  return `That start is old: committed ${ago(now - Date.parse(stand.date))}, and the newest commit of ${stand.name} (${stand.commit.slice(0, 12)} on ${stand.branch}) is ${commits(stand.behind)} ahead. ghost left it there because ${why}. See in the copy of ${stand.name} what has changed since in the files you touch, and say in your answer which commit you started from.`
 }
 
 // The same for the model that hands out the jobs, in words that stay the same from day to day.

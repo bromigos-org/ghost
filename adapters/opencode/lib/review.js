@@ -3,6 +3,7 @@
 // tests before any reviewer is asked.
 //
 // The change: the delegate brief's `branch` (the Builder's, as its answer names it) against the Lead's HEAD;
+// one that started from a newer commit than that HEAD (lib/worktree.js) is read against its start;
 // without it, the newest branch a job of this session came back with (job.returned); without that, the
 // folder's uncommitted change. A change ghost cannot read is reviewed heavy.
 //
@@ -18,9 +19,22 @@ import { depthNote, FAKED_TEST_RULE, rejectionText, sizeReview } from "../../../
 const run = promisify(execFile)
 const git = async (cwd, args) => (await run("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout
 
-export async function changeDiff(folder, branch) {
+// The commit a job's branch started from, by git's own record of the branch, when the Lead's HEAD does not have it: against
+// HEAD, everything that was new in the repository would count as the job's change. Else null.
+export async function startOf(folder, branch) {
+  if (!folder || !/^ghost\//.test(branch ?? "")) return null
+  try {
+    const [start, how] = (await git(folder, ["log", "--walk-reflogs", "--format=%H%x09%gs", `refs/heads/${branch}`, "--"])).trim().split("\n").at(-1).split("\t")
+    if (!how?.startsWith("branch: Created from")) return null
+    return await git(folder, ["merge-base", "--is-ancestor", start, "HEAD"]).then(() => null, (error) => (error.code === 1 ? start : null))
+  } catch {
+    return null
+  }
+}
+
+export async function changeDiff(folder, branch, start = null) {
   if (!folder) throw new Error("the Lead's folder is not known")
-  return branch ? git(folder, ["diff", "--no-color", "--no-ext-diff", `HEAD...${branch}`]) : git(folder, ["diff", "--no-color", "--no-ext-diff", "HEAD"])
+  return branch ? git(folder, ["diff", "--no-color", "--no-ext-diff", `${start ?? "HEAD"}...${branch}`]) : git(folder, ["diff", "--no-color", "--no-ext-diff", "HEAD"])
 }
 
 export function createReviews({ log = null, options = {}, diffOf = changeDiff } = {}) {
@@ -34,9 +48,10 @@ export function createReviews({ log = null, options = {}, diffOf = changeDiff } 
     // -> { reject: text } or { note, jobs, sized }
     async size({ folder, branch, caller }) {
       const which = branch || returned.get(caller) || null
+      const start = await startOf(folder, which)
       let diff
       try {
-        diff = await diffOf(folder, which)
+        diff = await diffOf(folder, which, start)
       } catch (error) {
         const why = `ghost could not read the change (${String(error.stderr || error.message).trim().split("\n")[0]})`
         const sized = { depth: "heavy", why: [why], lines: null, files: null, risky: [], findings: [], verdict: "to_review", jobs: ["reviewer", "risk-reviewer"] }
@@ -54,7 +69,7 @@ export function createReviews({ log = null, options = {}, diffOf = changeDiff } 
       const findings = sized.findings.length
         ? `\nghost's own check found these under rule ${FAKED_TEST_RULE.id}, and the Lead asked for the review anyway. Confirm or dismiss each one, citing the test:\n${sized.findings.map((finding) => `- ${finding.path}:${finding.line} (${finding.kind}): ${finding.why}`).join("\n")}`
         : ""
-      const target = which ? `\nThe change: branch ${which} against the Lead's HEAD.` : "\nThe change: the Lead's folder's uncommitted change."
+      const target = which ? `\nThe change: branch ${which} against ${start ? `${start.slice(0, 12)}, the commit it started from, which is newer than the Lead's HEAD: git diff ${start.slice(0, 12)}...${which}` : "the Lead's HEAD"}.` : "\nThe change: the Lead's folder's uncommitted change."
       return { note: `${depthNote(sized)}${target}${findings}`, jobs: sized.jobs, sized }
     },
   }

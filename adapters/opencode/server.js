@@ -39,7 +39,7 @@ import {
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, putBack, settleMark, takeKeys } from "../../packages/keys/src/index.js"
-import { copiesNote, copiesWords, copyLine } from "../../packages/copies/src/index.js"
+import { behindNote, copiesNote, copiesWords, copyLine } from "../../packages/copies/src/index.js"
 import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { AUTOMATION_NOTE, ghostsNote, isAutomations, ownWords, sendersMessage } from "./lib/senders.js"
@@ -589,8 +589,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   // A job that writes code gets its own worktree, so jobs running together never edit the same checkout.
   const writes = ["worktree", "tester"].includes(entry.policy)
   // Of a repository ghost keeps a current copy of (packages/copies), a job that only reads gets the copy: the checkout
-  // here may be weeks old. A review reads the work, which is here; a job that writes starts from the copy only when
-  // there is no checkout.
+  // here may be weeks old. A review reads the work, which is here. A job that writes starts from the copy when there is no
+  // checkout; else in the checkout's repository, from the copy's commit, unless the checkout has something of its own.
   const company = copies ? companyAt(callerFolder) : null
   const wanted = input.repo?.trim().replace(/\/+$/, "")
   const fromCopy = Boolean(wanted && copies?.has(wanted, company) && (writes ? !ownThere : !(ownThere && REVIEW_JOBS.includes(input.job))))
@@ -608,6 +608,9 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   if (input.repo && !fromCopy && !ownThere) return { content: `Not delegated: there is no folder ${input.repo} in ${callerFolder ?? "this session's folder"}.` }
   const inCopy = () => fromCopy && folder !== own
   let tree = null
+  // How the checkout stands to the copy, when a job that writes would start behind it; and why it does, if so.
+  let stand = null
+  const whyBehind = (whose) => tree?.late ?? (stand.own ? `${whose} checkout ${stand.own}` : "this job has no worktree of its own")
   // Settings there that nobody allowed (lib/yes.js), and whether this job works without them.
   // A job with a worktree starts at its top, where a subfolder's do not load.
   const topOf = () => (writes && worktrees ? rootOf(folder) : folder)
@@ -625,7 +628,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     if (folder !== before) left = null
     if (!left && folder !== callerFolder) left = needsYes(topOf())
     const makes = (writes && worktrees) || left
-    tree = makes ? await makeWorktree(folder, { job: input.job, lane: input.lane }) : null
+    stand = writes && seen.length && !inCopy() ? await copies.stand(seen, folder, wanted) : null
+    tree = makes ? await makeWorktree(folder, { job: input.job, lane: input.lane, from: stand && !stand.own ? stand : null }) : null
     if (!left && !tree?.directory && folder !== callerFolder) left = needsYes(folder)
     if (left && !tree?.directory) throw new NotDelegated(`${left.why}. They can't be left out for one job there: ${tree?.none}`)
     // Where in it the job works: a job that writes code at its top, another in the folder it was sent to.
@@ -675,7 +679,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       })
       .catch(() => {})
     const first = copiesNote(seen, inCopy() && !writes ? { start: wanted, own: ownThere ? own : null } : {})
-    const text = renderBrief(input, { name: called, time, first }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null }) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
+    const text = renderBrief(input, { name: called, time, first }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null, stand, why: stand && whyBehind("the Lead's") }) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : stand ? `\nWhere you work: ${folder}, the Lead's own checkout. ${behindNote(stand, whyBehind("the Lead's"))}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID
@@ -703,7 +707,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     }
     const childID = await admitted.started
     const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
-    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer}${left ? ` ${leftOut(left)}` : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
+    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer}${left ? ` ${leftOut(left)}` : ""}${stand ? (tree?.fresh ? ` It starts from the newest commit of ${stand.name} (${stand.commit.slice(0, 12)}), ${stand.behind} ahead of your checkout, which stays as it is: its change is \`git diff ${stand.commit.slice(0, 12)}...${tree.branch}\`.` : ` It starts at your checkout's commit, which is ${stand.behind} behind the newest of ${stand.name}: ${whyBehind("your")}.`) : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
   }
   // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
   // Never for a copy: each commit's is another folder, and the job works without them.

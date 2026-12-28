@@ -13,6 +13,7 @@ import { createNames } from "../lib/names.js"
 import { createRunWait } from "../lib/runwait.js"
 import { makeWorktree } from "../lib/worktree.js"
 import { createPerson, needsYes } from "../lib/yes.js"
+import { changeDiff, startOf } from "../lib/review.js"
 import { createCopies, readRepositories } from "../../../packages/copies/src/index.js"
 import { answersFile, inspect, save } from "../../../packages/trust/src/index.js"
 import { createRelay } from "../lib/relay.js"
@@ -299,9 +300,9 @@ test("a repository ghost keeps a copy of: a Scout reads it as it is now, every j
   git(from, "commit", "-qm", "newer")
   const head = git(from, "rev-parse", "HEAD").slice(0, 12)
   const copies = createCopies({ list: readRepositories({ app: { from }, far: { from }, theirs: { from, company: "acme" }, gone: { from: path.join(org, "nowhere") } }), env: { ...process.env, XDG_DATA_HOME: data } })
-  const send = async (job, extra = {}, companyAt = () => null) => {
-    const ctx = fakeCtx({ folder: org })
-    const said = await delegate(ctx, live, "lab", brief(job, extra), { sessionID: "ses_lead", agent: "lead" }, null, null, null, { children: createChildren(), relay: { note: () => {} }, copies, companyAt })
+  const send = async (job, extra = {}, companyAt = () => null, { folder = org, ...more } = {}) => {
+    const ctx = fakeCtx({ folder })
+    const said = await delegate(ctx, live, "lab", brief(job, extra), { sessionID: "ses_lead", agent: "lead" }, null, null, null, { children: createChildren(), relay: { note: () => {} }, copies, companyAt, ...more })
     return { said: said.content, text: ctx.prompts[0]?.text ?? "", at: ctx.moved[0]?.directory ?? null }
   }
   const scout = await send("scout", { repo: "app" })
@@ -320,10 +321,65 @@ test("a repository ghost keeps a copy of: a Scout reads it as it is now, every j
   assert.equal(plain.at, null)
   assert.match(plain.text, /- app: /)
   assert.doesNotMatch(plain.text, /You start in the copy/)
-  // Work goes on in the checkout; a review reads it.
+  // A job that writes starts from the newest commit, in the checkout's repository; nothing of the person's changes.
+  const app = path.join(org, "app")
+  const old = git(app, "rev-parse", "HEAD")
+  const refs = git(app, "for-each-ref")
   const builder = await send("builder", { repo: "app" })
-  assert.match(builder.text, /the commit the Lead's folder is on/)
-  assert.equal(fs.existsSync(path.join(builder.at, "new.txt")), false)
+  const branch = git(builder.at, "symbolic-ref", "--short", "HEAD")
+  assert.ok(builder.text.includes(`made from ${head} (the newest commit of app; the Lead's own checkout is 1 behind it and has nothing that is only there)`))
+  assert.doesNotMatch(builder.text, /That start is old/)
+  assert.ok(fs.existsSync(path.join(builder.at, "new.txt")))
+  assert.ok(builder.said.includes(`its change is \`git diff ${head}...${branch}\``), builder.said)
+  assert.equal(git(app, "rev-parse", "HEAD"), old)
+  assert.equal(git(app, "for-each-ref").split("\n").filter((line) => !line.includes("refs/heads/ghost/")).join("\n"), refs)
+  assert.equal(git(app, "status", "--porcelain"), "")
+  // A review of it counts its own change, not what was new in the repository.
+  fs.writeFileSync(path.join(builder.at, "mine.txt"), "mine")
+  git(builder.at, "add", "-A")
+  git(builder.at, "commit", "-qm", "mine")
+  const start = await startOf(app, branch)
+  assert.equal(start.slice(0, 12), head)
+  assert.match(await changeDiff(app, branch, start), /mine\.txt/)
+  assert.doesNotMatch(await changeDiff(app, branch, start), /new\.txt/)
+  // It stays where the person is when something is only there, and says how old that is.
+  const stays = async (why) => {
+    const { at, text, said } = await send("builder", { repo: "app" })
+    assert.equal(fs.existsSync(path.join(at, "new.txt")), false, why)
+    assert.match(text, /That start is old: committed just now, and the newest commit of app \([0-9a-f]{12} on \S+\) is 1 commit ahead\./)
+    assert.ok(text.includes(`ghost left it there because the Lead's checkout ${why}.`), text)
+    assert.ok(said.includes(`1 behind the newest of app: your checkout ${why}.`), said)
+  }
+  fs.writeFileSync(path.join(app, "draft.txt"), "draft")
+  await stays("has changes that are not committed")
+  git(app, "checkout", "-qb", "idea")
+  git(app, "add", "-A")
+  git(app, "commit", "-qm", "idea")
+  await stays("has 1 commit of its own, is on the branch idea")
+  git(app, "checkout", "-q", "--detach", old)
+  await stays("is on no branch")
+  git(app, "checkout", "-q", "-")
+  git(app, "checkout", "-q", git(from, "symbolic-ref", "--short", "HEAD"))
+  // Another repository of the same name is not one of its checkouts.
+  fs.renameSync(app, `${app}-real`)
+  git(org, "init", "-q", "app")
+  git(app, "commit", "-q", "--allow-empty", "-m", "another")
+  const other = await send("builder", { repo: "app" })
+  assert.match(other.text, /the commit the Lead's folder is on/)
+  assert.doesNotMatch(other.text, /That start is old/)
+  fs.rmSync(app, { recursive: true })
+  fs.renameSync(`${app}-real`, app)
+  // The same for a Lead that sits in the checkout and names no repository; with no worktrees, only the word about it.
+  const inside = await send("builder", {}, undefined, { folder: app })
+  assert.ok(fs.existsSync(path.join(inside.at, "new.txt")))
+  const plainly = await send("builder", { repo: "app" }, undefined, { worktrees: false })
+  assert.equal(plainly.at, app)
+  assert.match(plainly.text, /Where you work: \S+\/app, the Lead's own checkout\. That start is old: .* ghost left it there because this job has no worktree of its own\./)
+  // Once the checkout has that commit, a review reads the branch against its HEAD again.
+  git(app, "merge", "-q", "--ff-only", head)
+  assert.equal(await startOf(app, branch), null)
+  git(app, "reset", "-q", "--hard", old)
+  // A review reads the checkout.
   assert.equal((await send("reviewer", { repo: "app" })).at, path.join(org, "app"))
   // With no checkout here, from the copy.
   const far = await send("builder", { repo: "far" })
