@@ -322,6 +322,8 @@ export function createMonitors({ ctx, log = null, rulesFor = () => [], options =
       return "`action` is start, list or stop."
     },
     stop,
+    // Whether one of the session's monitors still runs and will wake it. One that was stopped says nothing more.
+    wakes: (session) => [...running.values()].some((monitor) => monitor.session === session && !monitor.ended && !["stopped", "closed"].includes(monitor.stopReason)),
     // Every monitor of one session (it was removed), or all of them (ghost is closing).
     stopAll(session = null) {
       if (!session) {

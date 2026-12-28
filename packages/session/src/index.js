@@ -23,6 +23,7 @@ import { BY_RULE, isProgram, isSender, SENDER_RULE } from "./sender.js"
 
 export { redact, redactDeep, TEXT_LIMITS } from "./redact.js"
 export { ATIF_SCHEMA, toAtif } from "./atif.js"
+export { answersWakes, somethingWakes } from "./wakes.js"
 
 export const EVENT_SCHEMA = "ghost-shift.session-event/1"
 // Streams written before v1 stay readable: v0 events have the same envelope without `actor`.

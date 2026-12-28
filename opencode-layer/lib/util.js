@@ -22,6 +22,8 @@ export function createSessions() {
           cwd: undefined,
           reads: new Map(),
           todos: [],
+          closed: 0,
+          stops: 0,
           progress: false,
           idleWithoutProgress: 0,
           injections: 0,

@@ -115,6 +115,12 @@ export function createLayer({ options: raw, root, synthetic, interrupt, log, not
       }
     },
 
+    // The person or another session wrote.
+    async message(event) {
+      const state = sessions.get(event.sessionID)
+      for (const part of parts) if (part.message) await guard(part, "message", () => part.message(event, state))
+    },
+
     async idle(event) {
       const state = sessions.get(event.sessionID)
       for (const part of parts) {

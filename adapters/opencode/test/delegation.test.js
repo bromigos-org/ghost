@@ -541,3 +541,22 @@ test("three Researchers at once: each has a name of its own and what it is on, a
   // A record from before helpers had names: its helpers are on the screen by their job's.
   assert.equal(createNames({ eventsOf: () => [{ type: "job.delegated", data: { job: "scout" } }, { type: "job.delegated", data: { job: "scout" } }] }).next("s", "scout"), "Finn")
 })
+
+test("a session whose job runs, starts or waits in line will be woken by it", async () => {
+  const { hubFor } = await import("../lib/hub.js")
+  const { somethingWakes } = await import("../../../packages/session/src/index.js")
+  const hub = hubFor({ sinks: [], delegation: { maxChildren: 1 }, fallover: false, guard: false }, { applySteer: async () => {}, tool: "delegate" })
+  assert.equal(somethingWakes("ses_lead"), null)
+  let created
+  const { started } = hub.children.admit("ses_lead", () => new Promise((resolve) => (created = resolve)), { model: "local" })
+  assert.equal(somethingWakes("ses_lead"), "a job it handed out", "not a session yet")
+  created("ses_one")
+  await started
+  assert.ok(hub.children.admit("ses_lead", async () => "ses_two", { model: "local" }).queued)
+  hub.children.finished("ses_one")
+  assert.equal(somethingWakes("ses_lead"), "a job it handed out", "the next in line")
+  assert.equal(somethingWakes("ses_other"), null)
+  await new Promise((resolve) => setImmediate(resolve))
+  hub.children.finished("ses_two")
+  assert.equal(somethingWakes("ses_lead"), null)
+})

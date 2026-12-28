@@ -25,11 +25,26 @@ export const TALK_INPUT = {
   additionalProperties: false,
 }
 
-export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?? process.env, codex }) {
+// How long a session counts as waiting for what another one says to its message: that one need not answer at all.
+export const ANSWER_MS = 30 * 60_000
+
+export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?? process.env, codex, now = Date.now }) {
   if (!options.events) return null
   const talk = createTalk({ stateDir: path.dirname(options.events), paths: controlPaths(controlEnv), config: { company: options.company ?? null, companyFolders: options.companyFolders ?? {} }, codex })
+  const asked = new Map() // session -> the messages it sent whose answer would wake it: [{ id, to, at }]
 
   return {
+    // Whether an answer to a message of this session is still to come. Only another tool's session writes back by
+    // itself; one that isn't open has not even read it.
+    wakes(sessionID) {
+      const open = (asked.get(sessionID) ?? []).filter(({ at }) => now() - at < ANSWER_MS)
+      const back = open.length ? talk.store.list().filter((message) => message.to === sessionID) : []
+      const left = open.filter(({ id, to, at }) => talk.store.read(id)?.state === "handed" && !back.some((message) => message.from.address === to && Date.parse(message.at) >= at))
+      if (left.length) asked.set(sessionID, left)
+      else asked.delete(sessionID)
+      return left.length > 0
+    },
+
     async execute({ action = "send", to, text }, { sessionID }) {
       const info = await ctx().session.get({ sessionID }).catch(() => null)
       const session = info?.data ?? info
@@ -45,6 +60,7 @@ export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?
       if (!to && !wrote) throw new Error("No session has written to this one. Say which one in `to`; `list` shows them.")
       const sent = await talk.send(me, { to: to ?? wrote.from.address, text })
       if (sent.error) throw new Error(sent.error)
+      if (sent.state === "handed" && sent.one.tool !== "ghost") asked.set(sessionID, [...(asked.get(sessionID) ?? []), { id: sent.message.id, to: sent.one.address, at: Date.parse(sent.message.at) }])
       const where = `${sent.one.address} (${sent.one.name})`
       if (sent.state === "failed") throw new Error(`Message ${sent.message.id} to ${where} was not delivered: ${sent.why}`)
       return `Message ${sent.message.id} to ${where}: ${sent.state === "kept" ? "that session isn't open now; the message is kept and handed over at its next start" : sent.read ? "it has read it" : "delivered"}. What it answers wakes you as a message.`

@@ -7,6 +7,7 @@ import { tempDir } from "../../../test/temp.js"
 import { createEventLog, jsonlSink } from "../../../packages/session/src/index.js"
 import { messageStore, messagesDir } from "../../../packages/talk/src/index.js"
 import plugin from "../server.js"
+import { ANSWER_MS, createTalkTool } from "../lib/talk.js"
 
 const CLAUDE = "mirror_claude-code_11111111-2222-4333-8444-555555555555"
 
@@ -38,4 +39,35 @@ test("a ghost session writes to the session that wrote to it, under its own name
   assert.match((await execute({ action: "list" }, { sessionID: "ses_a" })).content, /Claude Code · acme "the website" \| not open now/)
   await assert.rejects(execute({ to: CLAUDE, text: "hi" }, { sessionID: "ses_helper" }), /Only the session the person talks to/)
   await clean()
+})
+
+test("a session that asked another tool's session waits for its answer, for a while", async () => {
+  const root = tempDir("gt-")
+  const acme = path.join(root, "acme")
+  for (const dir of ["acme", "run"]) fs.mkdirSync(path.join(root, dir), { mode: 0o700 })
+  const events = path.join(root, "state", "sessions")
+  const codexOne = "mirror_codex_11111111-2222-4333-8444-555555555555"
+  const log = createEventLog({ sinks: [jsonlSink(events)] })
+  for (const [id, from] of [[codexOne, "codex"], [CLAUDE, "claude-code"]]) await log.emit(id, "session.started", { folder: acme, title: from, mirror: { from, ref: "x", company: "acme", updated: new Date().toISOString() } })
+  let now = Date.now()
+  const talk = createTalkTool({
+    options: { events, controlEnv: { XDG_RUNTIME_DIR: path.join(root, "run") }, companyFolders: { [acme]: "acme" } },
+    ctx: () => ({ session: { get: async () => ({ id: "ses_a", title: "t", location: { directory: acme } }) } }),
+    codex: "true", // takes the message
+    now: () => now,
+  })
+  assert.equal(talk.wakes("ses_a"), false)
+  await talk.execute({ to: CLAUDE, text: "Is it tidy?" }, { sessionID: "ses_a" })
+  assert.equal(talk.wakes("ses_a"), false, "that one isn't open")
+  await talk.execute({ to: codexOne, text: "Is it tidy?" }, { sessionID: "ses_a" })
+  assert.equal(talk.wakes("ses_a"), true)
+  assert.equal(talk.wakes("ses_b"), false)
+  now += ANSWER_MS + 1000
+  assert.equal(talk.wakes("ses_a"), false, "it need not answer at all")
+
+  now = Date.now()
+  await talk.execute({ to: codexOne, text: "And now?" }, { sessionID: "ses_a" })
+  assert.equal(talk.wakes("ses_a"), true)
+  messageStore(messagesDir(path.join(root, "state"))).add({ from: { address: codexOne, name: "Codex", tool: "Codex" }, to: "ses_a", text: "Yes.", state: "handed" })
+  assert.equal(talk.wakes("ses_a"), false, "answered")
 })

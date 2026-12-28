@@ -17,9 +17,9 @@
 - **When:** the run goes idle, meaning the model has stopped and is waiting, while the model's own to-do list still has items not marked done.
 - **What the model is told:** a short message saying which items are still open, and that it should continue with them or mark them done or dropped with a reason.
 - **Limits:**
-  - At most 5 such messages per run.
+  - At most 5 such messages, counted anew when someone writes to the session or work was done since.
   - It stops after 3 idles in a row in which nothing changed: no item changed state and no tool was used. After that the run is allowed to end.
-  - Never while a tool call is in progress.
+  - Never while a tool call is in progress, or while something the session waits for will wake it.
 
 **A2. Recovery after a failed edit or an unreadable tool call.**
 - **When:** a file edit, write or patch fails, for example because the text to replace was not found or matched more than once; or a tool call's arguments could not be parsed.

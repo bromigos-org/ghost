@@ -70,5 +70,7 @@ export function resolveOptions(raw) {
     out[name] = merged
   }
   out.debug = input.debug === true
+  // How often a quiet session that waits for something is looked at again (lib/idle-watch.js).
+  out.againMs = Number.isFinite(input.againMs) && input.againMs > 0 ? input.againMs : 15_000
   return out
 }

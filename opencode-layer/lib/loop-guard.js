@@ -73,7 +73,8 @@ export function loopGuard(options, _tools, host) {
     },
 
     async idle(event, state) {
-      if (state.loopStopped) return
+      // `again`: a run that ended before, looked at once more; it is counted already.
+      if (state.loopStopped || event.again) return
       const waiting = (event.background ?? []).some((work) => work && work.sessionID === event.sessionID)
       if (waiting) return
       const actions = observe(event.sessionID, "run.ended", { outcome: "succeeded" }, "engine")
