@@ -103,8 +103,23 @@ function kindOf(text) {
   return plain || name
 }
 
+// How long a helper has been at it, and since when it gets nowhere, in whole minutes. `calls`, oldest first:
+// { at, how (nothingIn), wrote, running }, times in ms. Getting nowhere: the last calls came back with nothing as the
+// no_result rule counts them, else nothing has come back since the last call that brought something. `stuck` is null
+// while a call runs (a long test run is work) and under `quiet` minutes.
+export function progressOf({ started, calls = [], now, settings = GUARD_DEFAULTS, quiet = 5 }) {
+  const minutes = (from) => Math.max(0, Math.floor((now - from) / 60_000))
+  const wrote = calls.findLastIndex((call) => call.wrote)
+  const ended = calls.slice(wrote + 1).filter((call) => !call.running)
+  const nothing = ended.slice(-settings.calls).filter((call) => call.how)
+  const at = started ?? calls[0]?.at ?? now
+  const since = nothing.length >= settings.empty ? nothing[0].at : calls.at(-1)?.running ? null : (calls.findLast((call) => !call.running && !call.how)?.at ?? at)
+  const stuck = since === null ? 0 : minutes(since)
+  return { minutes: minutes(at), stuck: stuck >= quiet ? stuck : null }
+}
+
 // The tools a helper writes its findings down with (an edit is a diff.changed of its own).
-const NOTES = new Set(["todowrite", "tasks"])
+export const NOTES = new Set(["todowrite", "tasks"])
 
 export function createGuard(options = {}) {
   const settings = guardSettings(options)
