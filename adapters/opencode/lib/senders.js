@@ -2,7 +2,7 @@
 // type it"). The model reads the text in ghost's mark (packages/session sender.js), the screen shows its description, and
 // the metadata, which the model never sees, says who it is from: ghost's screen draws the badge from it (tui.jsx).
 import { badgeOf, clock } from "../../../packages/brand/src/senders.js"
-import { firstLine, isProgram, isSender, markedText, moreLines } from "../../../packages/session/src/index.js"
+import { firstLine, isHelper, isProgram, isSender, markedText, moreLines } from "../../../packages/session/src/index.js"
 
 export const sendersMessage = (sessionID, text, from, { now = Date.now, before = "" } = {}) => {
   const { symbol, name } = badgeOf(from)
@@ -53,9 +53,11 @@ export const monitorsNote = (monitor, text, said) => {
   return ghostsNote(monitor.session, text, { name, said, monitor: monitor.id })
 }
 
+// ghost's own notes are read back by the name it gave. A name from outside was refused before it came in here, the
+// login's too, also with the kind `ghost` (packages/session validateSteer, packages/control session.start).
 const fromIn = (metadata) => {
   const from = metadata?.ghostShift?.from
-  return from && isSender(from.kind) && isProgram(from.name) ? { kind: from.kind, name: from.name } : null
+  return from && isSender(from.kind) && (from.kind === "ghost" ? isHelper : isProgram)(from.name) ? { kind: from.kind, name: from.name } : null
 }
 
 // ghost up to 0.1.31 put a program's name into the text itself, and into the session's record beside it.

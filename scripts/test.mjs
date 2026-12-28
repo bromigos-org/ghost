@@ -1,7 +1,8 @@
 // `npm test`: node's test runner over every test file, with a temp folder of its own that must be empty
 // when the tests end. A test that leaves something behind fails the run, by name: nothing else cleans a
 // developer's temp folder. Arguments are node's (`npm test -- --test-name-pattern x`); a file or a
-// pattern among them runs instead of the whole suite.
+// pattern among them runs instead of the whole suite. GHOST_TEST_LOGIN=builder runs it as if that were the login: a
+// package is built under a login of its own, and a person's can be any word ghost has a meaning for.
 import { spawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -16,6 +17,11 @@ const named = args.some((arg) => !arg.startsWith("-") && (arg.includes("*") || f
 const temp = fs.mkdtempSync(path.join(os.tmpdir().length < 26 ? os.tmpdir() : "/tmp", "gt-"))
 // npm keeps node's compile cache in the temp folder, for reuse: not a test's leftover, so it is off here.
 const env = { ...process.env, GHOST_MIRROR: "off", NODE_DISABLE_COMPILE_CACHE: "1", TMPDIR: temp, TMP: temp, TEMP: temp }
+if (process.env.GHOST_TEST_LOGIN) {
+  const login = process.env.GHOST_TEST_LOGIN
+  const as = new URL("../test/login.mjs", import.meta.url).href
+  Object.assign(env, { USER: login, LOGNAME: login, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${as}`.trim() })
+}
 const child = spawn(process.execPath, ["--test", "--test-timeout=120000", "--test-force-exit", ...args, ...(named ? [] : SUITE)], { env, stdio: "inherit" })
 
 // Ctrl-C reaches node too; this stays to clean up after it.

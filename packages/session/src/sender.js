@@ -25,7 +25,11 @@ const login = (() => {
     return null
   }
 })()
-export const isProgram = (by) => typeof by === "string" && BY.test(by) && !PERSONS.has(plain(by)) && plain(by) !== login
+// A name ghost itself wrote down, for a helper of its own: the login says nothing about it (somebody's login can be
+// "builder", or "lead").
+export const isHelper = (name) => typeof name === "string" && BY.test(name) && !PERSONS.has(plain(name))
+// A name somebody else gives for themselves (the control socket, a steer, a note): never the person's login either.
+export const isProgram = (by) => isHelper(by) && plain(by) !== login
 export const SENDER_RULE = `sender says what \`by\` is: ${Object.keys(SENDERS).join(", ")}`
 export const isSender = (kind) => typeof kind === "string" && Object.hasOwn(SENDERS, kind)
 // The coding tool whose session runs this command, by what it sets for the commands it starts, or null.
