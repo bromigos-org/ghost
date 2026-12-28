@@ -41,8 +41,8 @@ export const EVENT_TYPES = [
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }
   "model.switched", // { job, lane, from, to, reason: plan_limit | plan_reset | server_down | server_up | stuck | next_account, plan, provider, status, resets_at, skipped, account? }
   //   next_account: the same CC: rung on your next Claude sign-in; account: { from, to, number, of }
-  "run.guarded", // { kind: repeat_call | repeat_failure | no_progress | no_result, tool, count, action: redirect | escalate | stop | tell | finish, to }
-  //   no_result (a helper whose calls keep coming back with nothing) also has of, how and since
+  "run.guarded", // { kind: repeat_call | repeat_failure | no_progress | no_result | overtime, tool, count, action: redirect | escalate | stop | tell | finish, to }
+  //   no_result (a helper whose calls keep coming back with nothing) also has of, how and since; overtime's count is the brief's minutes
   "review.sized", // { depth: light | heavy, why, lines, files, risky, findings: [{ kind, path, line, why, rule }], verdict: rejected | to_review, branch }
   "claim.checked", // { claim, verdict: confirmed | unproven | contradicted, evidence: { command, exit_code, at } | null }
   "steer.received", // { steer }

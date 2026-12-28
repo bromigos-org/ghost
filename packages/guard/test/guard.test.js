@@ -178,3 +178,34 @@ test("only a helper, and not with the guard off", () => {
   assert.equal(feed(createGuard({ mode: "off" }), [helper, ...many(60, lost)]).length, 0)
   assert.equal(feed(createGuard({ mode: "redirect" }), [helper, ...many(20, lost)])[0].action, "tell")
 })
+
+// A helper whose brief gives it 8 minutes; `at` in minutes after its run began.
+const timed = (guard, events, session = "s1") => events.flatMap(([at, type, data]) => guard.observe({ session, seq: 1, at: new Date(at * 60_000).toISOString(), type, data }))
+const brief = (stopWhen) => (guard) => guard.observe({ session: "lead", seq: 1, at: new Date(0).toISOString(), type: "job.delegated", data: { child: "s1", brief: { stopWhen } } })
+const begun = [[0, "session.started", { job: "builder", model: "local", parent: "lead" }], [0, "run.started", {}]]
+const works = (at, n = at) => [[at, "tool.started", { call: `c${n}`, tool: "shell", summary: `step ${n}` }], [at, "tool.finished", { call: `c${n}`, tool: "shell", ok: true, summary: "done" }]]
+
+test("a helper past its brief's time is asked for its answer, and stopped when it goes on", () => {
+  const guard = createGuard()
+  brief("When the test passes, or after 8 minutes")(guard)
+  assert.deepEqual(timed(guard, [...begun, ...works(3), ...works(7.9)]), [])
+  const [asked, ...more] = timed(guard, works(8.1))
+  assert.deepEqual([asked.kind, asked.action, asked.count, asked.parent, more.length], ["overtime", "finish", 8, "lead", 0])
+  assert.match(guardMessage(asked), /^ghost: the time your brief gave you \(8 min\) is over\. Start nothing new\. Save what is worth keeping/)
+  assert.deepEqual(timed(guard, Array.from({ length: 10 }, (_, i) => works(9 + i / 10, `s${i}`)).flat()), [], "ten calls to save its work")
+  assert.deepEqual(timed(guard, works(11)).map((a) => [a.kind, a.action]), [["overtime", "stop"]])
+})
+
+test("no time in the brief, a wait for a person, a later turn and the guard off: nobody is asked", () => {
+  const run = (stopWhen, events, options) => {
+    const guard = createGuard(options)
+    brief(stopWhen)(guard)
+    return timed(guard, [...begun, ...events])
+  }
+  assert.equal(run("When the test passes", works(500)).length, 0)
+  assert.equal(run("After 8 minutes", works(500), { mode: "off" }).length, 0)
+  const waited = [[1, "permission.asked", { request_id: "p" }], [31, "permission.answered", { request_id: "p" }]]
+  assert.equal(run("After 8 minutes", [...waited, ...works(37)]).length, 0, "7 of 37 minutes were its own")
+  assert.equal(run("After 8 minutes", [...waited, ...works(39)]).length, 1)
+  assert.equal(run("After 8 minutes", [...works(2), [3, "run.ended", { outcome: "succeeded" }], [60, "run.started", {}], ...works(61)]).length, 0)
+})
