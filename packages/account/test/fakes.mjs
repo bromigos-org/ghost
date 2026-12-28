@@ -18,7 +18,7 @@ export const sessionIdOf = (anchor) => `ses_${crypto.createHash("sha256").update
 // A stand-in for the session store's people's port: POST /v1/t/<company>/own/append with a person's token.
 // Like the store, it puts the token's account on every event, lets the first account own an anchor, keeps
 // one event per key, and is 404 for a company the account is not a member of.
-export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] }, histories: keepsHistories = true, failPut = null } = {}) {
+export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] }, histories: keepsHistories = true, failPut = null, refusePut = null, away = null } = {}) {
   const histories = new Map() // anchor -> { session_id, sub, label, streams }
   const historyPuts = []
   const sessions = new Map() // anchor -> { company, opened_by, events: [] }
@@ -36,6 +36,7 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
       }
       const sub = accounts[(req.headers.authorization ?? "").replace(/^Bearer /, "")]
       requests.push({ url: req.url, sub })
+      if (away?.(req)) return reply(503, { error: { code: "unavailable", message: "starting" } })
       if (!sub) return reply(401, { error: { code: "unauthorized", message: "unauthorized" } })
       const notFound = () => reply(404, { error: { code: "not_found", message: "not found" } })
       const tenant = /^\/v1\/t\/([a-z0-9-]+)\//.exec(req.url)?.[1]
@@ -63,6 +64,7 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
           const [epoch, part, first_turn, turns] = [q.epoch, q.part, q.first_turn, q.turns].map(Number)
           historyPuts.push({ anchor: q.anchor, stream: q.stream, epoch, part, bytes: sent.length })
           if (failPut?.(historyPuts.length)) return reply(503, { error: { code: "unavailable", message: "the history's storage did not answer" } })
+          if (refusePut?.(q)) return reply(400, { error: { code: "bad_request", message: "not this one" } })
           const entry = histories.get(q.anchor) ?? { anchor: q.anchor, session_id: sessionIdOf(q.anchor), sub, label: null, streams: {} }
           if (entry.sub !== sub) return notFound()
           let stream = entry.streams[q.stream] ?? { epoch: 0, parts: [] }

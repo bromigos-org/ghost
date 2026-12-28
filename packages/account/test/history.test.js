@@ -6,11 +6,11 @@ import path from "node:path"
 import { test } from "node:test"
 import { continuedBody, importContinued } from "../../../adapters/opencode/lib/continued.js"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
-import { createDiscovery } from "../../transfer/src/index.js"
+import { createDiscovery, linesOf } from "../../transfer/src/index.js"
 import { companyResolver } from "../../transfer/src/mirror.js"
 import { GH_TOKEN, jsonl } from "../../transfer/test/fixtures.js"
 import { syncCommand } from "../src/cli.js"
-import { accountConfig, continueCommand, createAccountSync, findHistory, handleOf, historyClient, historyCommand, lockHistory, mergeTurns, newestFrom, syncHistory } from "../src/index.js"
+import { accountConfig, continueCommand, createAccountSync, findHistory, handleOf, historyClient, historyCommand, lockHistory, mergeTurns, newestFrom, syncHistory, watchHistory } from "../src/index.js"
 import { tempDir } from "../../../test/temp.js"
 import { fakeStore } from "./fakes.mjs"
 
@@ -309,4 +309,212 @@ test("turns of a source caught up with are put where they were said; the newest 
   const body = continuedBody({ ref: "r", tool: "codex", title: "t", folder: "/x", turns: [{ role: "assistant", at: at(1), text: "", tools: [{ name: "shell", input: "not json", output: null, ok: false }] }], from: 1, brief: "b", spec: { agent: "lead" } })
   assert.deepEqual([body.messages[0].content[0].state.status, body.messages[0].content[0].state.input, body.messages[1].type], ["error", { input: "not json" }, "compaction"])
 
+})
+
+// What a refused part taught (2026-12-27): the newest part goes up while its last turns can still change.
+const words = (n) => "lorem ".repeat(Math.ceil(n / 6))
+const user = (i, content) => ({ sessionId: CLAUDE, version: "2.1.0", type: "user", timestamp: at(i), message: { role: "user", content } })
+const says = (i, content) => ({ sessionId: CLAUDE, version: "2.1.0", type: "assistant", timestamp: at(i), message: { role: "assistant", model: "claude-x", content } })
+const chat = (from, n) => Array.from({ length: n }, (_, i) => [user(from + 2 * i, `ask ${from + i} ${words(400)}`), says(from + 2 * i + 1, [{ type: "text", text: `answer ${from + i}` }])]).flat()
+
+// A computer with one Claude Code session, one subagent of it and one ghost session, each with a last turn that waits.
+function waiting() {
+  const root = tempDir("ghost-grow-")
+  const work = path.join(root, "work", "acme")
+  const stateDir = path.join(root, "state", "ghost-shift")
+  const eventsDir = path.join(stateDir, "sessions")
+  const folder = path.join(root, ".claude", "projects", "work")
+  const log = createEventLog({ sinks: [jsonlSink(eventsDir)] })
+  const call = [{ type: "tool_use", id: "c", name: "Bash", input: { command: "make" } }]
+  const place = (records, more) => records.map((record) => ({ ...record, cwd: work, ...more }))
+  const main = jsonl(path.join(folder, `${CLAUDE}.jsonl`), place([user(0, words(4000)), says(1, call), user(2, "meanwhile"), says(3, [{ type: "text", text: "yes" }])]))
+  const sub = jsonl(path.join(folder, CLAUDE, "subagents", "agent-a1.jsonl"), place([user(0, words(4000)), says(1, call), user(2, "and?"), says(3, [{ type: "text", text: "so" }])], { isSidechain: true }))
+  const add = (records) => {
+    for (const [file, more] of [[main, {}], [sub, { isSidechain: true }]]) fs.appendFileSync(file, place(records, more).map((record) => `${JSON.stringify(record)}\n`).join(""))
+  }
+  const talk = async (id, ...events) => {
+    for (const [type, data] of events) await log.emit(id, type, data)
+  }
+  const syncOnceHere = (store, more = {}) =>
+    syncHistory({ eventsDir, stateDir, store: store.url, token: () => "tok-ana", machine: MACHINE, companyOf: companyResolver({ folders: { [work]: "acme" }, env: {} }), discovery: createDiscovery({ env: {}, home: root }), limits: { raw: 5000, wait: 10, text: 20_000, tool: 4000 }, clientOptions: { waitMs: 1, tries: 2 }, ...more })
+  return {
+    root, stateDir, eventsDir, main, talk, add, sync: syncOnceHere,
+    begin: () => talk("ses_01GROW", ["session.started", { folder: work, job: "lead", title: "grow" }], ["message.user", { text: words(4000) }], ["message.assistant", { text: "On it." }]),
+    // The turns that waited get their answers, too long for the part they are in.
+    async answers() {
+      add([user(4, [{ type: "tool_result", tool_use_id: "c", content: words(3000) }])])
+      await talk("ses_01GROW", ["tool.started", { call: "t", tool: "edit", summary: words(300) }], ["tool.finished", { call: "t", ok: true, summary: words(1500) }])
+    },
+    async more(from, n) {
+      add(chat(from, n))
+      for (let i = 0; i < n; i++) await talk("ses_01GROW", ["message.user", { text: `ask ${from + i} ${words(400)}` }], ["message.assistant", { text: `answer ${from + i}` }])
+    },
+    another: () => talk("ses_02NEXT", ["session.started", { folder: work, job: "lead", title: "next" }], ["message.user", { text: "one after it" }]),
+    // The state as a ghost before `ends` left it.
+    old() {
+      const dir = path.join(stateDir, "history-sync", "acme")
+      for (const name of fs.readdirSync(dir)) {
+        const state = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))
+        for (const stream of Object.values(state.streams)) delete stream.ends
+        fs.writeFileSync(path.join(dir, name), JSON.stringify(state))
+      }
+    },
+    clean: () => fs.rmSync(root, { recursive: true, force: true }),
+  }
+}
+// Every stream in the store: its epoch, its parts' ends, and the turns in it, each number once and in order.
+const kept = (store) =>
+  Object.fromEntries(
+    [...store.histories.values()].flatMap((entry) =>
+      Object.entries(entry.streams).map(([name, stream]) => {
+        const turns = stream.parts.flatMap((part) => linesOf(part.body)).filter((line) => !line.history)
+        assert.deepEqual(turns.map((turn) => turn.n), turns.map((_, i) => i), `${entry.anchor} ${name}: no turn twice or missing`)
+        return [`${entry.anchor.split(":")[0]} ${name}`, { epoch: stream.epoch, parts: stream.parts.length, turns }]
+      }),
+    ),
+  )
+
+test("a last turn that outgrows its part stays in the part it was sent in, and what follows goes up", async () => {
+  const store = await fakeStore()
+  const here = waiting()
+  try {
+    await here.begin()
+    assert.equal((await here.sync(store)).error, null)
+    await here.answers()
+    await here.another()
+    const grown = await here.sync(store)
+    assert.deepEqual([grown.error, grown.parts, grown.behind], [null, 4, []], "three grown parts, and the session after them")
+    assert.equal((await here.sync(store)).parts, 0)
+    await here.more(10, 40)
+    assert.equal((await here.sync(store)).error, null)
+    const there = kept(store)
+    for (const name of ["claude main", "claude sub-agent-a1"]) {
+      assert.deepEqual([there[name].epoch, there[name].turns.length, there[name].turns[1].tools[0].output.length > 1900], [1, 84, true], name)
+      assert.ok(there[name].parts > 3)
+    }
+    assert.equal(there["claude main"].turns.at(-1).text, "answer 49")
+    // Its state lost: the parts are cut where the store has them, and none is sent again.
+    fs.rmSync(path.join(here.stateDir, "history-sync"), { recursive: true })
+    assert.equal((await here.sync(store)).parts, 0)
+  } finally {
+    await store.close()
+    here.clean()
+  }
+})
+
+test("streams an older ghost left stuck catch up by themselves, also when the store restarts meanwhile", async () => {
+  let away = null
+  const store = await fakeStore({ away: (req) => away?.(req) })
+  const here = waiting()
+  try {
+    await here.begin()
+    await here.sync(store)
+    here.old()
+    await here.answers()
+    await here.more(10, 60)
+    // The store refuses the first shorter part, then restarts before it says what it has.
+    away = (req) => req.method === "GET" && /\/own\/history\/[^/]+$/.test(req.url)
+    assert.equal((await here.sync(store)).error, "unreachable")
+    away = null
+    const caught = await here.sync(store)
+    assert.deepEqual([caught.error, caught.behind, caught.held], [null, [], []])
+    const there = kept(store)
+    assert.deepEqual(Object.values(there).map((stream) => stream.epoch), [1, 1, 1], "gone on with, not sent anew")
+    assert.deepEqual([there["claude main"].turns.length, there["claude sub-agent-a1"].turns.length], [124, 124])
+    assert.match(there["ghost main"].turns.at(-1).text, /answer 69$/)
+    assert.equal((await here.sync(store)).parts, 0)
+  } finally {
+    await store.close()
+    here.clean()
+  }
+})
+
+test("a stream the store has more of is said once and offered again only when there is more of it here", async () => {
+  for (const older of [false, true]) {
+    const store = await fakeStore()
+    const here = waiting()
+    try {
+      await here.begin()
+      await here.more(10, 3)
+      await here.sync(store, { limits: { raw: 1e6, wait: 10, text: 20_000, tool: 4000 } })
+      const before = kept(store)
+      // The files are put back as they were earlier, in place: fewer turns than were sent.
+      const files = [here.main, path.join(here.eventsDir, "ses_01GROW.jsonl")]
+      for (const file of files) fs.writeFileSync(file, `${fs.readFileSync(file, "utf8").split("\n").slice(0, 4).join("\n")}\n`)
+      if (older) here.old()
+      const big = { limits: { raw: 1e6, wait: 10, text: 20_000, tool: 4000 } }
+      const told = await here.sync(store, big)
+      assert.deepEqual([told.error, told.behind.map(({ key, stream, turns, store: there }) => [key.split("-")[0], stream, turns < there])], [null, [["claude", "main", true], ["ghost", "main", true]]])
+      let puts = store.historyPuts.length
+      const quiet = async (why) => {
+        const again = await here.sync(store, big)
+        assert.deepEqual([again.error, again.behind, store.historyPuts.length - puts], [null, [], 0], why)
+      }
+      await quiet("nothing changed")
+      assert.deepEqual(kept(store)["claude main"], before["claude main"], "the store keeps the longer one")
+      await here.more(30, 1)
+      const grown = await here.sync(store, big)
+      assert.deepEqual([grown.behind, kept(store)["claude main"]], [[], before["claude main"]], "longer, but not past it: not said again")
+      puts = store.historyPuts.length
+      await quiet("still behind")
+      await here.more(40, 4)
+      const past = await here.sync(store, big)
+      assert.deepEqual([past.error, past.behind], [null, []])
+      for (const name of ["claude main", "ghost main"]) assert.match(kept(store)[name].turns.at(-1).text, /answer 43$/, name)
+    } finally {
+      await store.close()
+      here.clean()
+    }
+  }
+})
+
+test("with its state lost and fewer turns here, a computer leaves the store's longer copy alone", async () => {
+  const store = await fakeStore()
+  const here = waiting()
+  try {
+    await here.begin()
+    await here.more(10, 40)
+    await here.sync(store)
+    const before = kept(store)
+    assert.ok(before["claude main"].parts > 3 && before["ghost main"].parts > 3)
+    for (const file of [here.main, path.join(here.eventsDir, "ses_01GROW.jsonl")]) fs.writeFileSync(file, `${fs.readFileSync(file, "utf8").split("\n").slice(0, 40).join("\n")}\n`)
+    fs.rmSync(path.join(here.stateDir, "history-sync"), { recursive: true })
+    const puts = store.historyPuts.length
+    assert.equal((await here.sync(store)).behind.length, 2)
+    for (let i = 0; i < 2; i++) assert.deepEqual([(await here.sync(store)).behind, store.historyPuts.length - puts], [[], 0])
+    assert.deepEqual(kept(store), before)
+  } finally {
+    await store.close()
+    here.clean()
+  }
+})
+
+test("a stream the store does not take holds back none of the others", async () => {
+  const store = await fakeStore({ refusePut: (q) => q.stream === "main" && (q.anchor.startsWith("claude:") || q.turns === "2") })
+  const here = waiting()
+  try {
+    await here.begin()
+    await here.another()
+    const sent = await here.sync(store)
+    assert.deepEqual([sent.error, sent.held.length, sent.parts], [null, 2, 2])
+    assert.deepEqual(Object.keys(kept(store)).sort(), ["claude sub-agent-a1", "ghost main"])
+    const puts = store.historyPuts.length
+    await here.sync(store)
+    assert.deepEqual(store.historyPuts.slice(puts), [], "not offered again as it is")
+  } finally {
+    await store.close()
+    here.clean()
+  }
+})
+
+test("what the sending process has to say of a session reaches ghost's log, and nothing else of its output", async () => {
+  const { EventEmitter } = await import("node:events")
+  const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill() {} })
+  const said = []
+  const watch = watchHistory({ everyMs: 1, spawnImpl: (_node, args, options) => (assert.deepEqual([args.slice(1), options.stdio], [["sync", "--history", "--quiet"], ["ignore", "ignore", "pipe"]]), child), onError: (error) => said.push(error.message) })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  watch.stop()
+  child.stderr.emit("data", "(node:1) Warning: x\nghost sync: ghost-a is not")
+  child.stderr.emit("data", " sent\n")
+  assert.deepEqual(said, ["ghost-a is not sent"])
 })
