@@ -39,7 +39,7 @@ import {
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
-import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, topicOf, validateBrief } from "../../packages/delegate/src/index.js"
+import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { ownWords, sendersMessage } from "./lib/senders.js"
 import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
@@ -48,6 +48,7 @@ import { hubFor } from "./lib/hub.js"
 import { createRunWait, waitsInRun } from "./lib/runwait.js"
 import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard, searchGuard } from "./lib/permissions.js"
+import { CONTINUE_DESCRIPTION, CONTINUE_INPUT, CONTINUE_TOOL, continueJob } from "./lib/onward.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
 import { TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
@@ -278,9 +279,17 @@ export async function setup(ctx) {
         name: TOOL,
         description:
           "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
-        input: DELEGATE_INPUT,
+        input: delegateInput(hub.usual.said([...live.values()].map((row) => ({ name: displayName(row.job, row.lane), job: row.job, lane: row.lane, model: pickId(row) })))),
         options: { codemode: false },
-        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person, usual: hub.usual }),
+      })
+      // More words to a job it handed out before (lib/onward.js).
+      editor.add({
+        name: CONTINUE_TOOL,
+        description: CONTINUE_DESCRIPTION,
+        input: CONTINUE_INPUT,
+        options: { codemode: false },
+        execute: (input, context) => continueJob({ ctx, children: hub.children, relay: hub.relay, translator: hub.translator, log, rank: hub.rank }, input, context),
       })
       // The goal's shared task list: jobs claim a task before they work on it (lib/tasks.js).
       editor.add({
@@ -489,7 +498,7 @@ export async function moveSession(ctx, sessionID, directory) {
 const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false, usual = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -497,7 +506,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, usual, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
     const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer", model: undefined }, context, log, translator, fallover, more)
@@ -526,6 +535,13 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     return { content: `Not delegated: the ${entry.name} is unavailable on this host (chain: ${all?.chain.join(" > ")}).${entry.strict ? " It is strict, so it does not fall back to a weaker model." : ""}` }
   }
   const topic = topicOf(input)
+  // The time its brief names, held against what such a job takes here (lib/usual.js).
+  // The person's own end stands as it is.
+  const until = untilOf(input.until)
+  const clock = () => new Date().toTimeString().slice(0, 5)
+  if (Number.isNaN(until)) return { content: `Not delegated: \`until\` is the time by which the person needs the answer, such as 19:45, within the next twelve hours (it is ${clock()} now). Leave it out when they named none.` }
+  const time = until ? null : timeFor(minutesOf(input.stopWhen), usual?.of(input.job, input.lane, pickId(row)) ?? null)
+  const longer = until ? ` It is ended at ${input.until.trim()}, whatever it has by then.` : time?.raised ? ` Its time is ${time.minutes} min, not the ${minutesOf(input.stopWhen)} in your brief: nine of ten such jobs need up to that here.` : ""
   // Its own name in this session, once it starts (lib/names.js).
   let called = null
   const name = () => `the ${entry.name}${called ? ` ${called}` : ""}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
@@ -544,6 +560,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   let left = need
 
   const start = async () => {
+    if (until && until <= Date.now()) throw new NotDelegated(`the person needed it by ${input.until.trim()}, and it was still waiting in line then`)
     // It may have waited in line, and they may have changed.
     if (!left && folder !== callerFolder) left = needsYes(top)
     const makes = (writes && worktrees) || left
@@ -591,10 +608,12 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         model: pickId(row),
         skipped: row.skipped,
         brief: input,
+        ...(time ? { minutes: time.minutes, most: time.most } : {}),
+        ...(until ? { until: new Date(until).toISOString() } : {}),
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})
-    const text = renderBrief(input, { name: called }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
+    const text = renderBrief(input, { name: called, time }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID
@@ -619,11 +638,11 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     queued = Boolean(admitted.queued)
     if (admitted.queued) {
       await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: admitted.running, max: children.max }).catch(() => {})
-      return `Queued ${name()}: ${admitted.running} jobs of this session are already running on ${runsOn(row)} (at most ${children.max} at once on one model; delegation.maxChildren in ghost.json). It starts when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.`
+      return `Queued ${name()}: ${admitted.running} jobs of this session are already running on ${runsOn(row)} (at most ${children.max} at once on one model; delegation.maxChildren in ghost.json). It starts when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.${longer}`
     }
     const childID = await admitted.started
     const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
-    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}.${left ? ` ${leftNote(left)}` : ""}`
+    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer}${left ? ` ${leftNote(left)}` : ""}`
   }
   // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
   if (need && need.state !== "no" && person?.here(caller?.data ?? caller)) {

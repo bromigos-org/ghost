@@ -68,6 +68,8 @@ export function createChildren({ max = DEFAULT_MAX_CHILDREN, seat = (model) => m
       return { queued: line.filter((other) => other.on === job.on).indexOf(job) + 1, running: busy }
     },
     running: (caller) => slots(caller).size,
+    // Whose running job this session is, if it is one.
+    callerOf: (child) => callerOf.get(child) ?? null,
     queued: (caller) => waiting.get(caller)?.length ?? 0,
     // A job went on with another model (its plan ran out, it was stuck): it takes a place there, past the cap if it must.
     moved(child, model) {

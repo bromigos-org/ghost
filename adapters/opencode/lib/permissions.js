@@ -40,7 +40,7 @@ export function permissionRules(policyName, { delegateTool = "delegate", mcp = {
 
   // Work is handed out only through the delegate tool, which enforces the brief and depth 1.
   rules.push(rule("subagent", "*", "deny"))
-  if (!policy.delegate) rules.push(rule(delegateTool, "*", "deny"))
+  if (!policy.delegate) rules.push(rule(delegateTool, "*", "deny"), rule("continue_job", "*", "deny"))
   // Filing tickets is the Lead's (and triage's); every other job is denied the tool.
   if (!policy.tickets) rules.push(rule("ticket", "*", "deny"))
   // A read-only job (packages/jobs tools.js): every tool not labelled read-only is denied outright, whatever

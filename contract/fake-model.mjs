@@ -24,6 +24,8 @@
 //   Builder, "WAIT-PROBE": writes one pending todo, starts a monitor and waits; when that has said RUN-FINISHED it stops
 //           with the todo open, and closes it when reminded: "WAIT-DONE".
 //   Lead:   "FALLOVER-PROBE" -> "FALLOVER-DONE" (on whichever model it reaches; see `limit` below).
+//   Lead:   "ONWARD-PROBE" -> a Builder with 6 seconds that needs 12 and answers "ONWARD-PART"; the Lead goes on with the same
+//           one (continue_job), which answers "ONWARD-WHOLE" -> "ONWARD-DONE". "ONWARD-AGAIN": it goes on with that one once more.
 //   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
 //           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
 //           takes FANOUT_MS to answer "FANOUT-<JOB>", so the rig can see whether they overlap in time.
@@ -114,6 +116,14 @@ export function script(body) {
       if (done === 1) return { tool: { name: "bromigos_act", args: { tool: "stop_builder", arguments: { company: "contract", builder: "bld_x" } } } }
       return { text: `OWNER-DONE ${/EXA-\d/.exec(text(convo[asked]))?.[0]}: ${answers.map(text).join(" | ")}` }
     }
+    if (text(last ?? {}).includes("ONWARD-AGAIN")) return { tool: { name: "continue_job", args: { session: /\(session (ses_\w+)\)/.exec(all)?.[1], text: "ONWARD-REST: once more." } } }
+    if (all.includes("ONWARD-PROBE")) {
+      if (all.includes("ONWARD-WHOLE")) return { text: "ONWARD-DONE" }
+      const child = /\(session (ses_\w+)\)/.exec(all)?.[1]
+      if (all.includes("ONWARD-PART")) return all.includes("goes on (session") ? { text: "Waiting for the rest." } : { tool: { name: "continue_job", args: { session: child, text: "ONWARD-REST: 9 and 10 are missing." } } }
+      if (child) return { text: "Waiting for the list." }
+      return { tool: { name: "delegate", args: { job: "builder", goal: "ONWARD-CHILD List the ten steps.", deliverable: "The list.", scope: "This directory.", check: "Ten steps.", stopWhen: "The list is there, or 0.1 minutes." } } }
+    }
     if (all.includes("TICKET-PROBE")) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
       if (last?.role === "tool") return { text: "TICKET-FAILED" }
@@ -183,6 +193,12 @@ export function script(body) {
     if (done === 2) return { tool: { name: "shell", args: { command: "npm test" } } }
     if (done === 3) return { tool: { name: "question", args: { questions: [{ question: "Which colour?", header: "Colour", options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cool" }] }] } } }
     return { text: "CONTROL-DONE" }
+  }
+
+  if (system.includes("You are the Builder") && all.includes("ONWARD-CHILD")) {
+    if (all.includes("ONWARD-REST")) return { text: "ONWARD-WHOLE: steps 1 to 10." }
+    const done = convo.filter((m) => m.role === "tool").length
+    return done < 8 ? { tool: { name: "shell", args: { command: `sleep 1.5; echo step ${done + 1}`, description: "a step" } } } : { text: "ONWARD-PART: steps 1 to 8; 9 and 10 are missing." }
   }
 
   if (system.includes("You are the Builder") && all.includes("DENY-PROBE")) {

@@ -50,6 +50,9 @@ export function systemPrompt(jobId, family = "other", { lane, jobs = {} } = {}) 
     lines.push(
       "You do not write code yourself. Hand each piece of work to one job with the delegate tool: one goal per call,",
       "and a brief with the goal, the deliverable, the scope, the exact check and when to stop.",
+      "End an order by its result, not by a time: name a time only when the person is waiting for the answer. What a job usually takes",
+      "stands in the delegate tool's stopWhen. Set `until` only when the person said by when they need it, never by your own choice. When a result comes back with gaps, use what it has and go on with the same job for the",
+      "rest (the continue_job tool, with its session id): don't drop it, and don't begin the same work anew with another.",
       "To find something out, pick the job by where the answer is: the Scout for our own code, the Analyst for our own logs, runs, records and numbers,",
       "the Researcher only for the outside (library docs, other projects, the web).",
       "When several jobs share one goal, put its pieces on the shared task list with the tasks tool and tell each job to claim its work there.",

@@ -112,6 +112,23 @@ test("in the lab's turn, and in a helper of it, a tool runs unasked only when it
   await assert.rejects(labTurn.before(undefined)({ sessionID: "asked", tool: "ticket", messageID: "m", id: "c" }), /can't be asked for here/)
 })
 
+test("in the lab's turn going on with a helper asks, unless that helper is under the same rule itself", async () => {
+  const logs = { asked: lab(), mine: person() }
+  const made = { of_lab: { lab: true }, of_person: {}, of_nobody: null }
+  const labTurn = createLabTurn({ events: (session) => logs[session] ?? [], metadata: async (session) => (session in made ? made[session] : assert.fail("not found")) })
+  const { call, asked } = host(labTurn, () => false)
+  const on = (session, helper) => call(session, "continue_job", { input: { session: helper, text: "push it" }, asksItself: false })
+  assert.equal(await on("asked", "of_lab"), "ran")
+  assert.equal(await on("asked", " of_lab "), "ran", "the tool trims it too")
+  assert.equal(asked.length, 0)
+  // One of the person's own work is not under the rule: what it did with the lab's words would ask nobody.
+  assert.equal(await labTurn.holds("of_person"), false)
+  assert.equal(await labTurn.holds("of_lab"), true)
+  for (const helper of ["of_person", "of_nobody", "unknown", undefined]) await assert.rejects(on("asked", helper), /turned down/)
+  assert.deepEqual(asked.map(({ action, metadata }) => [action, metadata.input.text]), Array(4).fill(["continue_job", "push it"]))
+  assert.equal(await on("mine", "of_person"), "ran", "the person's own turn is as it was")
+})
+
 test("a yes for one of two calls at once is not the other's", async () => {
   const labTurn = createLabTurn({ events: () => lab() })
   const { call, asked } = host(labTurn, (request) => request.metadata.input.title === "one")

@@ -15,6 +15,9 @@ import { makeWorktree } from "../lib/worktree.js"
 import { createPerson, needsYes } from "../lib/yes.js"
 import { answersFile, inspect, save } from "../../../packages/trust/src/index.js"
 import { createRelay } from "../lib/relay.js"
+import { createUsual } from "../lib/usual.js"
+import { continueJob } from "../lib/onward.js"
+import { tempDir } from "../../../test/temp.js"
 import { serverMap } from "../lib/servers.js"
 import { resolveAll, agentId, seatOf } from "../../../packages/jobs/src/index.js"
 
@@ -490,7 +493,7 @@ test("ghost run holds the Lead until every job's answer has arrived, and no long
   let push
   const queue = []
   const events = { async *[Symbol.asyncIterator]() { for (;;) { while (queue.length) yield queue.shift(); await new Promise((resolve) => (push = resolve)) } } }
-  const send = (type, inboxID) => (queue.push({ type: `session.inbox.${type}`, data: { sessionID: "lead", inboxID } }), push?.())
+  const send = (type, inboxID, item) => (queue.push({ type: `session.inbox.${type}`, data: { sessionID: "lead", inboxID, item } }), push?.())
   const wait = createRunWait({ subscribe: () => events, children, graceMs: 120, pollMs: 5 })
   const held = async (promise, ms = 40) => (await Promise.race([promise.then(() => "free"), new Promise((resolve) => setTimeout(resolve, ms, "held"))])) === "held"
   const idle = () => wait.idle({ sessionID: "lead" })
@@ -501,6 +504,8 @@ test("ghost run holds the Lead until every job's answer has arrived, and no long
   assert.ok(await held(first), "one job works, one is in line")
   wait.ended(children.finished("one"))
   assert.ok(await held(first), "its answer is still on the way, and the second works")
+  send("enqueued", "line", { payload: { metadata: { ghostShift: { quiet: true } } } })
+  assert.ok(await held(first), "a line that starts no turn is no answer")
   send("enqueued", "a")
   assert.ok(!(await held(first)), "an answer is there: the Lead gets its turn")
   send("delivered", "a")
@@ -559,4 +564,93 @@ test("a session whose job runs, starts or waits in line will be woken by it", as
   await new Promise((resolve) => setImmediate(resolve))
   hub.children.finished("ses_two")
   assert.equal(somethingWakes("ses_lead"), null)
+})
+
+test("what jobs took here is kept beside the records, the newest forty; a file it can't read is no times", () => {
+  const file = path.join(tempDir("usual-"), "state", "usual.json")
+  const usual = createUsual({ file, own: (model) => model === "local" })
+  assert.deepEqual(usual.of("scout", null, "local"), { middle: 16, most: 30 })
+  for (let n = 1; n <= 45; n++) usual.took({ job: "scout", lane: null, model: "local", minutes: n })
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).minutes["scout|local"].length, 40)
+  assert.deepEqual(createUsual({ file }).of("scout", "standard", "local"), { middle: 25, most: 41 })
+  assert.deepEqual(usual.said([{ name: "Scout", job: "scout", model: "local" }, { name: "Builder", job: "builder", model: "local" }]), ["Scout 25 min (9 of 10 within 41)"])
+  fs.writeFileSync(file, "{")
+  assert.deepEqual(usual.of("scout", null, "local"), { middle: 16, most: 30 })
+})
+
+test("a brief whose time is far below what such a job takes is raised, in the job's brief, the record and the tool's answer", async () => {
+  const ctx = fakeCtx()
+  const events = []
+  const log = { emit: async (session, type, data) => events.push({ type, data }) }
+  const usual = createUsual({ own: () => true })
+  const run = (input) => delegate(ctx, live, "lab", input, { sessionID: "ses_lead", agent: "lead" }, log, null, null, { usual })
+  const { content } = await run(brief("scout", { stopWhen: "3 minutes or blocker." }))
+  assert.match(content, /Its time is 30 min, not the 3 in your brief: nine of ten such jobs need up to that here\./)
+  assert.match(content, /go on with this same job \(continue_job\)/)
+  assert.match(ctx.prompts[0].text, /Your time: 30 min\. The shorter time above is less than such work takes/)
+  assert.deepEqual([events[0].data.minutes, events[0].data.most], [30, 45])
+  const plain = await run(brief("scout", { stopWhen: "The list is there, or a blocker." }))
+  assert.doesNotMatch(plain.content + ctx.prompts[1].text, /Your time|Its time/)
+  assert.equal("minutes" in events[1].data, false)
+})
+
+test("continue_job: the same session gets the rest, in line like any job; only this session's jobs, and only from the Lead", async () => {
+  const ctx = fakeCtx()
+  const sessions = { ses_one: { caller: "ses_lead", job: "scout", name: "Finn", model: "local" }, ses_other: { caller: "ses_x", job: "scout", model: "local" }, ses_gone: { caller: "ses_lead", job: "builder", model: "local", worktree: "/nowhere/at/all", branch: "ghost/b" } }
+  ctx.session.get = async ({ sessionID }) => {
+    if (!sessions[sessionID]) throw new Error("not found")
+    return { id: sessionID, parentID: sessions[sessionID].caller, metadata: { ghostShift: sessions[sessionID] } }
+  }
+  const events = []
+  const children = createChildren({ max: 1 })
+  const host = { ctx, children, log: { emit: async (session, type, data) => events.push([session, type, data.child]) } }
+  const go = async (session, by = { sessionID: "ses_lead", agent: "lead" }, text = "The last five are missing.") => (await continueJob(host, { session, text }, by)).content
+  assert.match(await go("ses_one"), /^The Scout Finn goes on \(session ses_one\)\./)
+  assert.equal(ctx.prompts[0].sessionID, "ses_one")
+  assert.match(ctx.prompts[0].text, /The last five are missing\.\n\nYou still have what you read and found; don't do it again/)
+  assert.deepEqual(events, [["ses_lead", "job.continued", "ses_one"]])
+  assert.equal(children.running("ses_lead"), 1, "it takes a place, and the caller waits for it")
+  assert.match(await go("ses_one"), /still at it and reads this next/)
+  assert.equal(children.running("ses_lead"), 1)
+  children.finished("ses_one")
+  await children.admit("ses_lead", async () => "ses_busy", { model: "local" }).started
+  assert.match(await go("ses_one"), /goes on when one of the 1 jobs/)
+  children.finished("ses_busy")
+  await tick()
+  assert.equal(ctx.prompts.length, 3)
+  for (const session of ["ses_other", "ses_none"]) assert.match(await go(session), /^Not continued: ses_\w+ is no job this session handed out/)
+  assert.match(await go("ses_gone"), /worktree \/nowhere\/at\/all is gone\. Hand out a new job; its commits are on ghost\/b/)
+  assert.match(await go("ses_one", { sessionID: "ses_lead", agent: "scout" }), /only the Lead/)
+  assert.match(await go("ses_one", undefined, ""), /say what is still missing/)
+  assert.equal(ctx.prompts.length, 3)
+})
+
+test("the end the person set is not raised, is in the brief and the record, and an order still in line then is not started", async () => {
+  const ctx = fakeCtx()
+  const events = []
+  const log = { emit: async (session, type, data) => events.push({ type, data }) }
+  const children = createChildren({ max: 1 })
+  const run = (extra) => delegate(ctx, live, "lab", brief("scout", { stopWhen: "3 minutes or blocker.", ...extra }), { sessionID: "ses_lead", agent: "lead" }, log, null, null, { usual: createUsual({ own: () => true }), children })
+  const clock = (ms) => new Date(ms).toTimeString().slice(0, 5)
+  const until = clock(Date.now() + 5 * 60_000)
+  const { content } = await run({ until })
+  assert.ok(content.includes(`It is ended at ${until}, whatever it has by then.`))
+  assert.doesNotMatch(content + ctx.prompts[0].text, /Its time is|Your time/)
+  assert.ok(ctx.prompts[0].text.includes(`Firm end: the person needs this by ${until}.`))
+  const { data } = events.find((e) => e.type === "job.delegated")
+  assert.deepEqual([clock(Date.parse(data.until)), "minutes" in data], [until, false])
+  assert.match((await run({ until: clock(Date.now() - 5 * 60_000) })).content, /^Not delegated: `until` is the time by which the person needs the answer/)
+  assert.match((await run({ until: "soon" })).content, /Leave it out when they named none/)
+  const realNow = Date.now
+  try {
+    assert.match((await run({ until })).content, /^Queued/)
+    Date.now = () => realNow() + 10 * 60_000
+    children.finished("child_1")
+    await tick()
+    await tick()
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(ctx.created.length, 1)
+  assert.match(ctx.prompts.at(-1).text, new RegExp(`Not delegated: the person needed it by ${until}, and it was still waiting in line then`))
 })

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimsIn, createGuard, GUARD_DEFAULTS, guardMessage, guardSettings, nothingIn, runsChecks } from "../src/index.js"
+import { claimsIn, createGuard, doneSoFar, GUARD_DEFAULTS, guardMessage, guardSettings, nothingIn, runsChecks } from "../src/index.js"
 
 // A session's events in the v1 shapes, numbered in order.
 function feed(guard, events, session = "s1") {
@@ -185,13 +185,13 @@ const brief = (stopWhen) => (guard) => guard.observe({ session: "lead", seq: 1, 
 const begun = [[0, "session.started", { job: "builder", model: "local", parent: "lead" }], [0, "run.started", {}]]
 const works = (at, n = at) => [[at, "tool.started", { call: `c${n}`, tool: "shell", summary: `step ${n}` }], [at, "tool.finished", { call: `c${n}`, tool: "shell", ok: true, summary: "done" }]]
 
-test("a helper past its brief's time is asked for its answer, and stopped when it goes on", () => {
+test("a helper at the most its order may take is asked for its answer, and stopped when it goes on", () => {
   const guard = createGuard()
   brief("When the test passes, or after 8 minutes")(guard)
   assert.deepEqual(timed(guard, [...begun, ...works(3), ...works(7.9)]), [])
   const [asked, ...more] = timed(guard, works(8.1))
   assert.deepEqual([asked.kind, asked.action, asked.count, asked.parent, more.length], ["overtime", "finish", 8, "lead", 0])
-  assert.match(guardMessage(asked), /^ghost: the time your brief gave you \(8 min\) is over\. Start nothing new\. Save what is worth keeping/)
+  assert.match(guardMessage(asked), /^ghost: you have worked on this for 8 min, the most such a job gets\. Start nothing new\. Save what is worth keeping/)
   assert.deepEqual(timed(guard, Array.from({ length: 10 }, (_, i) => works(9 + i / 10, `s${i}`)).flat()), [], "ten calls to save its work")
   assert.deepEqual(timed(guard, works(11)).map((a) => [a.kind, a.action]), [["overtime", "stop"]])
 })
@@ -208,4 +208,54 @@ test("no time in the brief, a wait for a person, a later turn and the guard off:
   assert.equal(run("After 8 minutes", [...waited, ...works(37)]).length, 0, "7 of 37 minutes were its own")
   assert.equal(run("After 8 minutes", [...waited, ...works(39)]).length, 1)
   assert.equal(run("After 8 minutes", [...works(2), [3, "run.ended", { outcome: "succeeded" }], [60, "run.started", {}], ...works(61)]).length, 0)
+})
+
+const order = (guard, data) => guard.observe({ session: "lead", seq: 1, at: new Date(0).toISOString(), type: "job.delegated", data: { child: "s1", brief: { stopWhen: "After 8 minutes" }, ...data } })
+const empty = (at, n = at) => [[at, "tool.started", { call: `e${n}`, tool: "grep", summary: `try ${n}` }], [at, "tool.finished", { call: `e${n}`, tool: "grep", ok: true, summary: "" }]]
+
+test("past its brief's time, one that gets on goes on and that is said once; at the most it may take it is asked", () => {
+  const guard = createGuard()
+  order(guard, { minutes: 8, most: 20 })
+  assert.deepEqual(timed(guard, [...begun, ...works(3), ...works(7.9)]), [])
+  const [on] = timed(guard, works(8.1))
+  assert.deepEqual([on.kind, on.action, on.count, on.most, on.done], ["overtime", "go_on", 8, 20, { results: 3, files: 0, tasks: 0 }])
+  assert.deepEqual(timed(guard, [...works(12), ...works(16), ...works(19.9)]), [])
+  assert.deepEqual(timed(guard, works(20)).map((a) => [a.action, a.count, a.on]), [["finish", 20, true]])
+})
+
+test("past its brief's time, one that got nothing new for five minutes is asked; the same call again is nothing new", () => {
+  const guard = createGuard()
+  order(guard, { minutes: 8, most: 20 })
+  assert.deepEqual(timed(guard, [...begun, ...works(6), ...empty(9)]).map((a) => a.action), ["go_on"])
+  assert.deepEqual(timed(guard, [...empty(10.9)]), [])
+  const [asked] = timed(guard, works(11.1, 6))
+  assert.deepEqual([asked.action, asked.count, asked.on], ["finish", 8, false])
+  assert.match(guardMessage(asked), /^ghost: the time your brief gave you \(8 min\) is over, and your last calls brought nothing new\. Start nothing new\./)
+})
+
+test("a file changed and a task closed are getting on too", () => {
+  const guard = createGuard()
+  order(guard, { minutes: 8, most: 20 })
+  timed(guard, [...begun, [7, "diff.changed", { call: "e", files: ["a.md", "b.md"] }]])
+  timed(guard, [[7.5, "task.done", { task: "t1", session: "s1" }]], "lead")
+  const [on] = timed(guard, empty(9))
+  assert.equal(on.action, "go_on")
+  assert.equal(doneSoFar(on.done), "1 task closed, 2 files changed")
+  assert.equal(doneSoFar({ tasks: 0, files: 1, results: 1 }), "1 file changed, 1 new result")
+})
+
+test("what an order took is told when it ran to its own end, not when it was cut, failed, moved or barely began", () => {
+  const ran = (events, outcome = "succeeded", more = {}) => {
+    const guard = createGuard()
+    order(guard, { minutes: 8, most: 20, ...more })
+    return timed(guard, [...begun, ...events, [14, "run.ended", { outcome }]]).filter((a) => a.type === "took")
+  }
+  const five = [1, 2, 3, 4, 5].flatMap((at) => works(at))
+  assert.deepEqual(ran(five), [{ type: "took", job: "builder", lane: null, model: "local", minutes: 14 }])
+  assert.equal(ran(five.slice(0, 8)).length, 0, "four calls")
+  assert.equal(ran(five, "interrupted").length, 0)
+  assert.equal(ran([...five, [6, "model.switched", { to: "chatgpt-main" }]]).length, 0)
+  assert.equal(ran([...five, ...empty(11)]).length, 0, "asked to close for getting nowhere")
+  assert.equal(ran([...five, ...works(10)], "succeeded", { most: 10 }).length, 1, "it needed at least that long")
+  assert.equal(ran(five, "succeeded", { until: new Date(15 * 60_000).toISOString() }).length, 0, "the person's end may have cut it short")
 })

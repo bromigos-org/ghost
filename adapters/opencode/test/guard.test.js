@@ -198,7 +198,7 @@ test("a helper that calls more tools instead of answering is stopped, and the Le
   assert.equal(r.calls.at(-1)[2], "lead")
 })
 
-test("a helper past its brief's time is asked for its answer, and the Lead hears that it was the time", async () => {
+test("a helper past its brief's time is asked for its answer at the end of it, and the Lead hears that it was the time and how to go on", async () => {
   const sink = memorySink()
   let now = Date.parse("2026-01-01T10:00:00Z")
   const log = createEventLog({ sinks: [sink], now: () => new Date(now).toISOString() })
@@ -212,7 +212,7 @@ test("a helper past its brief's time is asked for its answer, and the Lead hears
   await log.emit("s1", "run.ended", { outcome: "succeeded" }, { actor: "engine" })
   await runner.idle()
   assert.deepEqual(calls.map(([to]) => to), ["s1", "lead"])
-  assert.equal(calls[1][1], "ghost: Researcher (session s1) was ended because the time its brief gave it (8 min) was over. Its answer says what it had. If that is not enough, send the rest as a smaller brief, or with more time.")
+  assert.equal(calls[1][1], "ghost: Researcher (session s1) was ended because its time was up (8 min). Its answer says what it had. If something is missing, use what it has and go on with this same one for the rest (continue_job, with its session id): it still has all it found.")
 })
 
 test("a helper in a loop is ended, not paused, and the Lead hears what it kept doing", async () => {
@@ -247,4 +247,54 @@ test("a helper that keeps failing the same way, or stops working, is ended with 
   for (let i = 0; i < 5; i++) await idle.emit("run.ended", { outcome: "succeeded" })
   await idle.runner.idle()
   assert.match(idle.calls.at(-1)[1], /was ended because it stopped making progress\. Its answer says what it had\. /)
+})
+
+test("a helper past its time that gets on is left to it: the Lead gets one line that starts no turn, and the time it took is kept", async () => {
+  let now = Date.parse("2026-01-01T10:00:00Z")
+  const sink = memorySink()
+  const log = createEventLog({ sinks: [sink], now: () => new Date(now).toISOString() })
+  const calls = []
+  const kept = []
+  const ctx = { session: { prompt: async (input) => calls.push(input), interrupt: async () => {} } }
+  const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, usual: { took: (entry) => kept.push(entry) } })
+  await log.emit("lead", "job.delegated", { child: "s1", minutes: 8, most: 20, brief: { stopWhen: "After 8 minutes" } }, { actor: "engine" })
+  for (const [type, data] of [["session.started", { job: "scout", model: "local", parent: "lead" }], ["run.started", {}]]) await log.emit("s1", type, data, { actor: "engine" })
+  for (let n = 1; n <= 6; n++) {
+    now += 2 * 60_000
+    await log.emit("s1", "tool.started", { call: `c${n}`, tool: "read", summary: `file ${n}` }, { actor: "agent" })
+    await log.emit("s1", "tool.finished", { call: `c${n}`, tool: "read", ok: true, summary: "text" }, { actor: "engine" })
+  }
+  await log.emit("s1", "run.ended", { outcome: "succeeded" }, { actor: "engine" })
+  await runner.idle()
+  assert.deepEqual(calls.map(({ sessionID, resume }) => [sessionID, resume]), [["lead", false]], "once, and the helper itself hears nothing")
+  assert.equal(calls[0].text, "ghost: Scout (session s1) is still working: 4 new results. The 8 min of its brief are over, but it gets on, so it goes on, for 20 min in all at most. Nothing to do.")
+  assert.deepEqual(kept.map(({ job, model, minutes }) => [job, model, minutes]), [["scout", "local", 12]])
+})
+
+test("the end the person set: a helper that gets on is asked before it and stopped at it, also after a move to another model", async () => {
+  const start = async (events, outcome = "interrupted") => {
+    const calls = []
+    const sink = memorySink()
+    const log = createEventLog({ sinks: [sink] })
+    const emit = (session, type, data) => log.emit(session, type, data, { actor: "engine" })
+    const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => (calls.push(["stopped"]), emit("s1", "run.ended", { outcome })) } }
+    const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, options: { mode: "off" }, translator: { expectMessage() {}, lastText: () => "Nine of twelve." } })
+    await emit("lead", "job.delegated", { child: "s1", job: "scout", model: "local", until: new Date(Date.now() + 200).toISOString(), brief: { stopWhen: "1 minutes", until: "19:45" } })
+    await emit("s1", "session.started", { job: "scout", model: "local", parent: "lead" })
+    await emit("s1", "run.started", {})
+    for (const [type, data] of events) await emit("s1", type, data)
+    await new Promise((resolve) => setTimeout(resolve, 320))
+    await runner.idle()
+    runner.close()
+    return { calls, guarded: sink.events.filter((e) => e.type === "run.guarded").map((e) => [e.data.action, e.data.until]) }
+  }
+  const moved = [["run.ended", { outcome: "interrupted" }], ["run.started", {}]]
+  for (const events of [[], moved]) {
+    const { calls, guarded } = await start(events)
+    assert.deepEqual(calls.map(([to]) => to), ["s1", "stopped", "lead"])
+    assert.match(calls[0][1], /^ghost: the person needs your answer by 19:45, in 1 min at most, and you are ended then\. Start nothing new\./)
+    assert.match(calls[2][1], /was ended because the person needed it by 19:45\. It did not finish an answer\. Its last words: Nine of twelve\./)
+    assert.deepEqual(guarded, [["finish", "19:45"], ["stop", "19:45"]])
+  }
+  assert.deepEqual((await start([["run.ended", { outcome: "succeeded" }]])).calls, [], "it was done before: nobody is told anything")
 })

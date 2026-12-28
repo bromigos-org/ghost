@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { getJob, JOB_IDS } from "../../jobs/src/index.js"
-import { DELEGATE_INPUT, minutesOf, renderBrief, topicOf, validateBrief } from "../src/index.js"
+import { DELEGATE_INPUT, delegateInput, minutesOf, renderBrief, timeFor, topicOf, untilOf, usualOf, validateBrief } from "../src/index.js"
 
 const brief = {
   job: "scout",
@@ -71,4 +71,41 @@ test("the time a brief's stop-when gives", () => {
     ["When done; no more than 1.5 hours", 90], ["After half an hour", 30], ["After one pass or 20 minutes of work, at most 30 minutes", 30],
     ["After 40 tool calls", null], ["When the test passes", null], ["Escalate when a command hangs for 5 minutes", null], ["No reply within 2 minutes", null], ["Look at the last 24 hours of logs", null], [undefined, null],
   ]) assert.equal(minutesOf(text), minutes, text)
+})
+
+test("what a job usually takes: this computer's own times once there are five, before that a measurement, for your own model only", () => {
+  assert.deepEqual(usualOf({ job: "scout", model: "local", own: true }), { middle: 16, most: 30 })
+  assert.deepEqual(usualOf({ job: "analyst", model: "local", own: true }), { middle: 3, most: 10 })
+  assert.equal(usualOf({ job: "scout", model: "chatgpt-main" }), null)
+  assert.equal(usualOf({ job: "builder", model: "local", own: true }), null)
+  assert.deepEqual(usualOf({ job: "scout", model: "local", own: true, times: { "scout|local": [1, 2, 3, 4] } }), { middle: 16, most: 30 })
+  assert.deepEqual(usualOf({ job: "scout", model: "chatgpt-main", times: { "scout|chatgpt-main": [5, 1, 2, 3, 4] } }), { middle: 3, most: 5 })
+  assert.equal(usualOf({ job: "builder", lane: "deep", model: "m", times: { "builder|m": [1, 2, 3, 4, 5] } }), null)
+})
+
+test("a brief's time under what half of such jobs need is raised to what nine of ten need; one that gets on may take half as long again", () => {
+  const scout = { middle: 16, most: 30 }
+  assert.deepEqual(timeFor(3, scout), { minutes: 30, most: 45, raised: true })
+  assert.deepEqual(timeFor(20, scout), { minutes: 20, most: 45, raised: false })
+  assert.deepEqual(timeFor(90, scout), { minutes: 90, most: 90, raised: false })
+  assert.deepEqual(timeFor(25, null), { minutes: 25, most: 50, raised: false })
+  assert.equal(timeFor(null, scout), null)
+})
+
+test("the tool says what jobs take here, and to end an order by its result", () => {
+  const { description } = delegateInput(["Scout 16 min (9 of 10 within 30)"]).properties.stopWhen
+  assert.match(description, /only when the person is waiting/)
+  assert.match(description, /usually take here: Scout 16 min \(9 of 10 within 30\)/)
+  assert.equal(delegateInput([]), DELEGATE_INPUT)
+})
+
+test("the end the person set: the next time it is that late, within twelve hours; anything else is no time", () => {
+  const at = (hour, minute, day = 27) => new Date(2026, 11, day, hour, minute).getTime()
+  assert.equal(untilOf(undefined), null)
+  assert.equal(untilOf("19:45", at(19, 30)), at(19, 45))
+  assert.equal(untilOf("0:10", at(23, 50)), at(0, 10, 28))
+  for (const [text, now] of [["19:45", at(19, 50)], ["19:45", at(19, 45)], ["in ten minutes", at(9, 0)], ["25:00", at(9, 0)], ["", at(9, 0)], [5, at(9, 0)]]) assert.ok(Number.isNaN(untilOf(text, now)), String(text))
+  assert.match(renderBrief({ job: "scout", goal: "g", deliverable: "d", scope: "s", check: "c", stopWhen: "w", until: "19:45" }), /Firm end: the person needs this by 19:45\./)
+  assert.match(DELEGATE_INPUT.properties.until.description, /^Only when the person said/)
+  assert.ok(!DELEGATE_INPUT.required.includes("until"))
 })

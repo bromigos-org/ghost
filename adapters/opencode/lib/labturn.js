@@ -1,6 +1,8 @@
 // In a turn that a message from the company's lab began (packages/talk lab.js) everything waits for the person, whatever the
 // session's own mode or rules allow, except what is known to only read. A tool nobody knows waits too. A helper started in
-// such a turn is under the same rule, so starting one (`delegate`) and the task list don't wait.
+// such a turn is under the same rule, so starting one (`delegate`) and the task list don't wait. Nor does going on with one
+// (`continue_job`); with a helper of the person's own work it does: that one is not under the rule, and would do the lab's words
+// unasked.
 //
 // OpenCode's own tools and every MCP tool ask OpenCode's permissions themselves, each call by itself, also from a script
 // (the `execute` tool): `guard` turns their yes into a question. A plugin's tool, ghost's own `ticket` too, asks nobody:
@@ -73,6 +75,7 @@ export function createLabTurn({ events, metadata = async () => null, deny = asyn
   const place = (session, message, action) => `${session} ${message} ${action}`
   const free = (action, metadata) => (FREE.has(action) || reads.has(action)) && !(action === "webfetch" && !["GET", "HEAD"].includes(String(metadata?.method ?? "GET").toUpperCase()))
   const held = async (session, message) => scripts.has(message) || labTurn.holds(session)
+  const startedByLab = async (helper) => (await Promise.resolve(metadata(String(helper ?? "").trim())).catch(() => null))?.lab === true
   const drop = (request) => (clearTimeout(timers.get(request)), timers.delete(request))
   const labTurn = {
     // What can't be found out is the lab's: a yes too many asked for, never one too few.
@@ -99,7 +102,7 @@ export function createLabTurn({ events, metadata = async () => null, deny = asyn
     before: (ask) => async (event) => {
       const action = actionOf(event?.tool)
       const { sessionID, messageID } = event
-      const leads = started.delete(`${sessionID} ${event.id}`)
+      const leads = started.delete(`${sessionID} ${event.id}`) || (action === "continue_job" && (await startedByLab(event.input?.session)))
       if (free(action) || (ASKS_ITSELF.has(action) && action !== "execute") || !(await held(sessionID, messageID))) return
       if (action === "execute") return void (messageID && scripts.add(messageID))
       if (!leads && typeof ask !== "function") throw new Error(`A message from your company's lab began this turn, and ${action} can't be asked for here. Go on without it, and say so in your answer.`)
