@@ -31,6 +31,7 @@
 //           takes FANOUT_MS to answer "FANOUT-<JOB>", so the rig can see whether they overlap in time.
 //   Lead:   "OWNER-PROBE" -> `bromigos_start_builder` (with a made-up owner_proof) and `bromigos_act` (stop_builder),
 //           then "OWNER-DONE <what each answered>": whether ghost signed them.
+//   Lead:   "WATCH-PROBE" (an automation's) -> lists files, 4 seconds late, so that more messages join its turn; "WATCH-DONE".
 //   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
@@ -107,6 +108,8 @@ export function script(body) {
 
   if (system.includes("You are the Lead")) {
     if (all.includes("FALLOVER-PROBE")) return { text: "FALLOVER-DONE" }
+    if (text(last ?? {}).includes("WATCH-PROBE")) return { tool: { name: "glob", args: { pattern: "fixture*" } }, delayMs: 4000 }
+    if (all.includes("WATCH-PROBE")) return { text: "WATCH-DONE" }
     if (all.includes("OWNER-PROBE")) {
       // Each message asking for it gets both calls.
       const asked = convo.findLastIndex((m) => m.role === "user")

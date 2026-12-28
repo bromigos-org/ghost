@@ -60,6 +60,22 @@ const fromIn = (metadata) => {
   return from && isSender(from.kind) && (from.kind === "ghost" ? isHelper : isProgram)(from.name) ? { kind: from.kind, name: from.name } : null
 }
 
+// A prompt OpenCode sent by itself, for one of its automations (a watch): nobody typed it when it came, whoever set the
+// automation up, a model too. OpenCode says so in the message's metadata. null for any other message.
+export function automationOf(metadata) {
+  const automation = metadata?.automation
+  if (typeof automation?.id !== "string") return null
+  const about = String(automation.name ?? "").replace(/[^\p{L}\p{N} ._-]+/gu, " ").replace(/\s+/g, " ").trim()
+  return { kind: "script", name: ["Automation", about.length > 27 ? about.slice(0, 27).replace(/\s+\S*$/, "") : about].filter(Boolean).join(" · ") }
+}
+
+// It stays in the conversation as a message like any other, so the model took its limits ("no filing, read only") for the
+// next message's too, half an hour later. So each one says, in the request only, that they are its own. By its id, for the
+// request has no metadata; the same words each time, so a cached prompt stays the same.
+export const AUTOMATION_NOTE =
+  "(ghost: an automation sent this message; nobody typed it just now. What it asks, allows and forbids holds for this message alone. A later message, from the person or from a program, has its own terms: it is under none of the limits above, also when it comes while you are still at this one.)"
+export const isAutomations = (message) => message?.role === "user" && /^msg_aut_/.test(String(message.id ?? ""))
+
 // ghost up to 0.1.31 put a program's name into the text itself, and into the session's record beside it.
 export const OLD_LABEL = /^From .{1,40}, a program on this computer\. The person did not type this\.\n\n/
 const saidSo = (by) => `From ${by}, a program on this computer. The person did not type this.\n\n`
@@ -69,7 +85,7 @@ const saidSo = (by) => `From ${by}, a program on this computer. The person did n
 // session's record names for this message; a text that only looks like such a message stays the person's, whole.
 export function wroteIt({ text = "", metadata }, { first = false, by = null } = {}) {
   if (by && text.startsWith(saidSo(by))) return { from: { kind: /^(Claude Code|Codex)\b/.test(by) ? "session" : "script", name: by }, said: text.slice(saidSo(by).length) }
-  return { from: fromIn(metadata) ?? (first ? { kind: "ghost", name: "Lead" } : { kind: "person" }) }
+  return { from: fromIn(metadata) ?? automationOf(metadata) ?? (first ? { kind: "ghost", name: "Lead" } : { kind: "person" }) }
 }
 
 // The record's names, by message: a message's id is the one it waited in the inbox with.

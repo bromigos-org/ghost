@@ -72,7 +72,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   // The two that end a helper: no_result and overtime.
   async function helperEnds(session, action) {
     await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, ...(action.kind === "no_result" ? { of: action.of, how: action.how, since: action.since } : action.until ? { until: action.until } : { most: action.most }), action: action.action, to: null }, { actor: "ghost" })
-    if (action.action === "go_on") return about(session, action, { name: await whoIs(session, action), text: `is still working: ${doneSoFar(action.done)}. ${goesOn(action)}`, said: `Still working: ${doneSoFar(action.done)}. The ${action.count} min of its brief are over; it goes on, for ${action.most} min in all at most.`, quiet: true })
+    if (action.action === "go_on") return about(session, action, { name: await whoIs(session, action), text: `is still working: ${doneSoFar(action.done)}. ${goesOn(action)}`, said: `Still working: ${doneSoFar(action.done)}. Its ${action.count} min are over; it goes on, for ${action.most} min in all at most.`, quiet: true })
     if (action.action === "stop") return ctx().session.interrupt({ sessionID: session }).catch(() => {})
     if (action.action === "finish") ending.set(session, action)
     return say(session, guardMessage(action))
@@ -85,7 +85,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     return { what, tried: own.redirects === 0 && !own.escalate ? "" : `, and changing approach${own.escalate ? " and a stronger model" : ""} did not help` }
   }
 
-  const goesOn = (action) => `The ${action.count} min of its brief are over, but it gets on, so it goes on, for ${action.most} min in all at most. Nothing to do.`
+  const goesOn = (action) => `Its ${action.count} min are over, but it gets on, so it goes on, for ${action.most} min in all at most. Nothing to do.`
   const whyEnded = (action) =>
     action.kind === "overtime"
       ? action.until

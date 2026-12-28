@@ -11,7 +11,7 @@ import { fromAgentId, traitsOf } from "../../../packages/jobs/src/index.js"
 import { redact, redactDeep, TEXT_LIMITS } from "../../../packages/session/src/index.js"
 import { describePermission } from "../../../packages/control/src/index.js"
 import { isHardDeny } from "./permissions.js"
-import { sentBy } from "./senders.js"
+import { automationOf, sentBy } from "./senders.js"
 
 export const SUBSCRIBED = [
   "session.created",
@@ -200,6 +200,11 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       if (item.type === "synthetic") return backgroundEnded(data.sessionID, item.payload ?? {})
       if (item.type !== "user") return
       const text = String(item.payload?.text ?? "")
+      const automation = automationOf(item.payload?.metadata)
+      if (automation) {
+        onMessage({ session: data.sessionID, text, actor: "engine" })
+        return emit(data.sessionID, "message.user", { text: redact(text), by: automation.name, sender: automation.kind, ...(data.inboxID ? { inbox: data.inboxID } : {}) }, "engine")
+      }
       const waiting = expected.get(data.sessionID) ?? []
       // A session that stands for a mirrored one gets its new turns in front of the message (server.js, the prompt hook).
       const starts = waiting.findIndex((entry) => text.startsWith(entry.text))

@@ -268,7 +268,7 @@ test("a helper past its time that gets on is left to it: the Lead gets one line 
   await log.emit("s1", "run.ended", { outcome: "succeeded" }, { actor: "engine" })
   await runner.idle()
   assert.deepEqual(calls.map(({ sessionID, resume }) => [sessionID, resume]), [["lead", false]], "once, and the helper itself hears nothing")
-  assert.equal(calls[0].text, "ghost: Scout (session s1) is still working: 4 new results. The 8 min of its brief are over, but it gets on, so it goes on, for 20 min in all at most. Nothing to do.")
+  assert.equal(calls[0].text, "ghost: Scout (session s1) is still working: 4 new results. Its 8 min are over, but it gets on, so it goes on, for 20 min in all at most. Nothing to do.")
   assert.deepEqual(kept.map(({ job, model, minutes }) => [job, model, minutes]), [["scout", "local", 12]])
 })
 
