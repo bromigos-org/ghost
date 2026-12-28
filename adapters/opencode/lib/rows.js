@@ -52,6 +52,43 @@ export function endRows(root, messages) {
   return rows
 }
 
+const COUNTS = /^\d+ (?:command|edit|thought|read|tool|instruction)s?(?:, \d+ (?:command|edit|thought|read|tool|instruction)s?)*$/
+// [{ run, node, text }]: OpenCode's one line for a run of tool calls ("1 command, 73 tools"), by its count, newest first.
+// `runs`: doing.js's activityRuns.
+export function activityRows(root, runs) {
+  const left = [...runs]
+  const rows = []
+  for (const text of all(root, (node) => COUNTS.test(node.plainText), []).reverse()) {
+    const at = left.findLastIndex((run) => run.label === text.plainText)
+    if (at < 0 || !text.parent) continue
+    rows.push({ run: left[at], node: text.parent, text })
+    left.length = at // what stands above it on the screen came before it
+  }
+  return rows
+}
+
+// [{ message, node, parts }]: where OpenCode says it made the conversation shorter, newest first: its heading and, below it,
+// the whole summary. `node` is the box around both, `parts` what is in it.
+export function compactionRows(root, messages) {
+  const left = messages.filter((message) => message.type === "compaction" && message.status !== "failed")
+  if (!left.length) return []
+  const rows = []
+  for (const text of all(root, (node) => /^(?:Provider compaction|Compaction)$/.test(node.plainText), []).reverse()) {
+    const node = text.parent?.parent?.parent
+    const message = node && left.pop()
+    if (message) rows.push({ message, node, parts: children(node) })
+  }
+  return rows
+}
+
+// OpenCode's text of a message, in Markdown: the nodes whose words ghost may change (refs.js).
+export function markdowns(node, found = [], depth = 0) {
+  if (!node || depth > 60 || typeof node.placeholder === "string") return found
+  if (typeof node.rerunInlineHook === "function") found.push(node)
+  else for (const child of children(node)) markdowns(child, found, depth + 1)
+  return found
+}
+
 function all(node, fits, found, depth = 0) {
   if (!node || depth > 60 || typeof node.placeholder === "string") return found
   if (typeof node.plainText === "string" && fits(node)) found.push(node)

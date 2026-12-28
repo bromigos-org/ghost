@@ -306,7 +306,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     check("the Lead gets one line about it, with its next turn, and no turn for it", line && read && turnsAfter === 2, line ? `${turnsAfter} turns after it (its two answers), ${read ? "read" : "not read"}` : "no line")
     const note = ((await api("GET", `/api/session/${onwardID}/message`).catch(() => null))?.data ?? []).find((m) => m.metadata?.ghostShift?.note?.session === helpers[0])
     const gets = model.requests.concat(desk.server.requests ?? []).some((r) => JSON.stringify(r.body).includes(`(session ${helpers[0]}) is still working`))
-    const drawn = `${note?.description}\n${note?.metadata.ghostShift.said}`
+    const drawn = `${note?.description}`
     check("the note about it: the model gets the job's session, the person its name and no id", note?.type === "synthetic" && gets && /Builder/.test(drawn) && !/\b(?:ses|pg|mon|req)_/.test(drawn), note ? `${gets ? "" : "the model did not get the session; "}drawn: ${note.description}` : "no note in the session")
     check("the Lead goes on with the same job for the rest", whole && helpers.length === 1 && own.some((e) => e.type === "job.continued" && e.data.child === helpers[0]), whole ? `${helpers.length} job` : "the rest never came")
 

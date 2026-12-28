@@ -15,6 +15,7 @@ import { createUsual } from "./usual.js"
 import { rankOf } from "./asked.js"
 import { createNames } from "./names.js"
 import { createRelay } from "./relay.js"
+import { createTitler } from "./title.js"
 import { createPerson } from "./yes.js"
 import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
@@ -97,9 +98,10 @@ function createHub(options, { applySteer, tool, forget }) {
     file: () => process.env[TYPED] || null,
 events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
   })
+  const titler = createTitler({ ctx: hub.ctx })
   hub.translator = createTranslator({
     log,
-    onMessage: (message) => hub.said.heard(message),
+    onMessage: (message) => (hub.said.heard(message), void titler(message)),
     sessionInfo: async (sessionID) => {
       const info = await hub.ctx()?.session.get({ sessionID })
       return info?.data ?? info

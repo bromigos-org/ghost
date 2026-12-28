@@ -81,10 +81,15 @@ export async function findDossier({ store, token, company, ref, fetchImpl }) {
 // never lands on another page of the same name.
 export const nameOf = (title) => `${String(title).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "") || "dossier"}-${crypto.randomBytes(3).toString("hex")}`
 
-// One Dossier: { page_id, title, version, about, layout, widgets, text } where `text` is it as plain lines.
+// One Dossier, as readDossier has it.
 export async function openDossier({ store, token, company, ref, fetchImpl }) {
   const id = await findDossier({ store, token, company, ref, fetchImpl })
-  const data = await call({ store, token, path: `/v1/t/${checkCompany(company)}/pages/${id}`, fetchImpl })
+  return readDossier(id, await call({ store, token, path: dossierPath(company, id), fetchImpl }))
+}
+export const dossierPath = (company, id) => `/v1/t/${checkCompany(company)}/pages/${id}`
+
+// The store's answer as { page_id, title, version, about, layout, widgets, text }, where `text` is it as plain lines.
+export function readDossier(id, data) {
   const declaration = data.declaration ?? {}
   const widgets = Array.isArray(declaration.widgets) ? declaration.widgets : []
   const title = declaration.title ?? data.page?.title ?? ""

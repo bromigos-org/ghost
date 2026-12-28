@@ -7,7 +7,8 @@ import { BADGES, badgeOf, colourOf, ICONS, iconSet, roleOf } from "../../../pack
 import { contrast, MARKS, terminal, TOKENS } from "../../../packages/brand/src/index.js"
 import { programAtWork } from "../../../packages/account/src/said.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
-import { endRows, messageRows } from "../lib/rows.js"
+import { titled } from "../lib/refs.js"
+import { activityRows, compactionRows, endRows, markdowns, messageRows } from "../lib/rows.js"
 import { ghostsNote, monitorsNote, namedIn, ownWords, sendersMessage, sentBy, withoutIds, wroteIt } from "../lib/senders.js"
 import { STEER_SCHEMA } from "../../../packages/session/src/index.js"
 import { applySteer } from "../server.js"
@@ -103,7 +104,7 @@ test("a row on the screen is a message only by its very words, and the same word
 })
 
 test("what ghost says about a helper, a queued job or a monitor stands under their name, and no id reaches the drawn line", () => {
-  const drawn = (note) => [note.description, note.metadata.ghostShift.said].join("\n")
+  const drawn = (note) => [note.description, titled(note.metadata.ghostShift.said, { page: () => null, ticket: () => null })].join("\n")
   const monitor = { id: "mon_abcdef12", session: "ses_lead01", description: "finished runs" }
   const notes = {
     stopped: ghostsNote("ses_lead01", "ghost: Scout · Finn (session ses_1234567890) was ended because its time was up (8 min).", { name: "Scout · Finn", job: "scout", session: "ses_1234567890", end: "overtime", said: "Stopped: its time was up (8 min)." }),
@@ -144,4 +145,23 @@ test("OpenCode's own line for a helper that ended is found by its message, cut o
   const message = { id: "m1", type: "synthetic", description: "Scout · Finn · How to attach a page", metadata: { source: "subagent" } }
   assert.deepEqual(endRows(root, [message, { id: "m2", type: "synthetic", description: "Scout · Finn", metadata: {} }]).map(({ message, text }) => [message.id, text]), [["m1", cut]])
   assert.deepEqual(endRows(root, []), [])
+})
+
+test("the count of a stretch of work, the shortened memory and the words with links are found among the rows", () => {
+  const node = (props, ...kids) => {
+    const made = { ...props, getChildren: () => kids }
+    for (const kid of kids) kid.parent = made
+    return made
+  }
+  const [one, two] = ["1 command, 2 reads", "3 tools"].map((plainText) => node({ plainText }))
+  const heading = node({}, node({}), node({}, node({ plainText: "Compaction" })), node({}))
+  const words = node({ rerunInlineHook() {} })
+  const root = node({}, node({}, node({ plainText: "+" }), one), node({}, words), node({}, two), node({}, heading, node({}, node({ rerunInlineHook() {} }))))
+  const runs = [{ label: "1 command, 2 reads" }, { label: "3 tools" }]
+  assert.deepEqual(activityRows(root, runs).map(({ run, text }) => [run, text]), [[runs[1], two], [runs[0], one]])
+  assert.deepEqual(activityRows(root, runs.slice(1)).map(({ text }) => text), [two], "one it doesn't know stays OpenCode's")
+  const [row] = compactionRows(root, [{ id: "c0", type: "compaction", status: "completed" }, { id: "c1", type: "compaction", status: "completed" }, { id: "c2", type: "compaction", status: "failed" }])
+  assert.deepEqual([row.message.id, row.node, row.parts.length], ["c1", heading.parent, 2])
+  assert.deepEqual(compactionRows(root, []), [])
+  assert.equal(markdowns(root).length, 2)
 })

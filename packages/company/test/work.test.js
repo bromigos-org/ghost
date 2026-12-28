@@ -509,3 +509,21 @@ test("each item is read in its own company, and opens there", async () => {
   assert.ok(asked.includes("/v1/t/acme/resolve?ref=plane%3AACME-41"), asked.join(" "))
   assert.equal(three.open.route, null)
 })
+
+test("every ticket a script filed counts, also when it returned only their numbers or less than the answers", () => {
+  const titles = ["Mend the queue", "Sort the logs", "Count the runs"]
+  const script = (text, calls = titles.map((title) => ["file_ticket", { title }])) => ({
+    type: "tool", id: "x", name: "execute", time: { completed: 5 },
+    state: { status: "completed", input: {}, content: [{ type: "text", text }], metadata: { toolCalls: calls.map(([tool, args]) => ({ tool: "acme.act", status: "completed", input: { tool, arguments: args } })) } },
+  })
+  const all = [["ACME-1", "Mend the queue"], ["ACME-2", "Sort the logs"], ["ACME-3", "Count the runs"]]
+  const found = (part) => sessionWork([[{ type: "assistant", content: [part] }]]).map(({ card, title }) => [card, title]).sort()
+  assert.deepEqual(found(script(JSON.stringify(["ACME-1", "ACME-2", "ACME-3"]))), all)
+  assert.deepEqual(found(script("Filed: ACME-1, ACME-2 and ACME-3.")), all)
+  assert.deepEqual(found(script(JSON.stringify({ filed: all.map(([ref]) => ({ ref, state: "backlog" })) }))), all)
+  assert.deepEqual(found(script(JSON.stringify([{ ref: "ACME-3", title: "Count the runs" }, { ref: "ACME-1" }, { ref: "ACME-2" }]))), all, "by its title first, the rest in order")
+  // A ticket it read beside them: which one is whose cannot be told, so only the ones known by title count.
+  assert.deepEqual(found(script(JSON.stringify([{ ref: "ACME-9", title: "Another" }, { ref: "ACME-1", title: "Mend the queue" }, { ref: "ACME-2" }, { ref: "ACME-3" }]))), all.slice(0, 1))
+  assert.deepEqual(found(script("ACME-1, ACME-2, ACME-3", [["ticket", { ref: "ACME-1" }]])), [], "reading files nothing")
+  assert.deepEqual(found(script("Filed it with GPT-6.", [["file_ticket", { title: "Mend the queue" }]])), [])
+})
