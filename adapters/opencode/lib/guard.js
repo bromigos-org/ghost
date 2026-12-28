@@ -6,6 +6,9 @@
 //              the current model and not on a plan that ran out; then the note
 //   stop       ctx.session.interrupt; the session is blocked with a plain note for the owner (the default
 //              mode, stop_first, stops at the first confirmed loop; packages/guard GUARD_MODES)
+//   tell       a helper whose calls keep coming back with nothing is told so once (kind no_result)
+//   finish     the next time it is asked for its answer with what it has; a "stop" when it calls more tools
+//              instead. Either way the session that sent it is told why, when its run ends
 //   claim      ctx.session.prompt with what the session's own check runs show
 // Every act is an event: `run.guarded` and `claim.checked`, plus `model.switched` (reason "stuck") when
 // it escalates.
@@ -20,6 +23,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
   const guard = createGuard(options)
   const queue = []
   let draining = null
+  const ending = new Map() // helper session -> the no_result action that ends it
 
   const say = async (session, text) => {
     translator?.expectMessage(session, text, "ghost")
@@ -44,7 +48,28 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     return pick.unavailable ? null : pickId(pick)
   }
 
+  const nameOf = (job) => (job ? getJob(job)?.name : null) ?? "The session"
+
+  async function noResult(session, action) {
+    await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, of: action.of, how: action.how, since: action.since, action: action.action, to: null }, { actor: "ghost" })
+    if (action.action === "stop") return ctx().session.interrupt({ sessionID: session }).catch(() => {})
+    if (action.action === "finish") ending.set(session, action)
+    return say(session, guardMessage(action))
+  }
+
+  // A helper the guard ended is done: whoever sent it hears why, beside whatever answer it gave.
+  async function ended(session, outcome) {
+    const action = ending.get(session)
+    if (!action) return
+    ending.delete(session)
+    const last = outcome === "succeeded" ? null : translator?.lastText?.(session)
+    const why = `${action.count} of its last ${action.of} calls came back with nothing, most of them the same way (${action.how}), and it wrote nothing down meanwhile`
+    await log.emit(session, "note", { text: `${nameOf(action.job)} was ended: ${why}.` }, { actor: "ghost" })
+    await say(action.parent, `ghost: ${nameOf(action.job)} (session ${session}) was ended because it got nowhere: ${why}. ${outcome === "succeeded" ? "Its answer says what it had." : last ? `It did not finish an answer. Its last words: ${last}` : "It gave no answer."} The same brief will meet the same wall: take another way, another job or another model, or tell the person what stands in the way.`)
+  }
+
   async function act(session, action) {
+    if (action.kind === "no_result") return noResult(session, action)
     if (action.type === "claim") {
       await log.emit(session, "claim.checked", { claim: action.claim, verdict: action.verdict, evidence: action.evidence }, { actor: "ghost" })
       if (action.verdict !== "confirmed") await say(session, guardMessage(action))
@@ -60,7 +85,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
       await log.emit(session, "model.switched", { job: action.job, lane: action.lane ?? null, from: action.model, to, reason: "stuck", plan: null, provider: null, status: null, resets_at: null, skipped: [] }, { actor: "engine" })
       return say(session, `${guardMessage(action)} This session now runs on ${to}, a stronger model.`)
     }
-    const name = action.job ? getJob(action.job)?.name ?? "The session" : "The session"
+    const name = nameOf(action.job)
     const what = { repeat_call: `kept making the same ${action.tool} call`, repeat_failure: `kept hitting the same ${action.tool} failure`, no_progress: "stopped making progress" }[action.kind]
     // In stop_first nothing was tried first; in redirect the note says what was.
     const own = guard.settingsOf(session)
@@ -76,6 +101,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     while (queue.length) {
       const event = queue.shift()
       for (const action of guard.observe(event)) await act(event.session, action).catch((error) => console.error(`ghost: guard: ${error.message}`))
+      if (event.type === "run.ended") await ended(event.session, event.data?.outcome).catch((error) => console.error(`ghost: guard: ${error.message}`))
     }
     draining = null
   }

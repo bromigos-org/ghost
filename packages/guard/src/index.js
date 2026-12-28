@@ -6,6 +6,9 @@
 //   repeat_call     the same tool with the same input `repeat` times in a row
 //   repeat_failure  the same tool failing with the same error `failures` times in a row
 //   no_progress     `idleRuns` runs in a row that used no tool, none of them started by a person
+//   no_result       a helper only (a session with a parent): of its last `calls` calls at least `empty` came back
+//                   with nothing (an error, or an empty result), most of those in one way, and nothing was written
+//                   down meanwhile. Each call may differ from the last, so the rules above don't see it
 // What a confirmed loop does is the guard's `mode` (GUARD_MODES):
 //   stop_first  the default: the run stops at the first confirmed loop and the session is paused for its
 //               owner. On the lab's model it lost no passes against the other two and used about 28% fewer
@@ -13,6 +16,8 @@
 //   redirect    the first loop is redirected (the model is told to change approach); the next one escalates
 //               to a stronger model when one is free, else stops the run.
 //   off         loops are only counted; nothing is done about them.
+// A `no_result` is told the helper once ("tell"). The next one ends it: it is asked for its answer with what it
+// has ("finish"), and when it calls `after` more tools instead, it is stopped ("stop"). Any mode but `off`.
 // `mode` is set for the whole install (the plugin's `guard` option) and for one session (`setMode`).
 //
 // Claims: an assistant message that says the tests, the build or the lint pass is checked against the
@@ -35,7 +40,7 @@ export const GUARD_MODES = Object.freeze({
   redirect: Object.freeze({ redirects: 1, escalate: true, acts: true }),
   off: Object.freeze({ redirects: 0, escalate: false, acts: false }),
 })
-export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2 }
+export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2, calls: 20, empty: 12, after: 3 }
 
 // The settings a guard runs with: the defaults, the mode's own, then what the options name. A session's own
 // mode (`setMode`) replaces the mode's part only.
@@ -48,7 +53,7 @@ function modeSettings(mode) {
   if (!Object.hasOwn(GUARD_MODES, mode)) throw new Error(`guard mode is one of ${Object.keys(GUARD_MODES).join(", ")}, not ${JSON.stringify(mode)}`)
   return GUARD_MODES[mode]
 }
-export const LOOP_KINDS = ["repeat_call", "repeat_failure", "no_progress"]
+export const LOOP_KINDS = ["repeat_call", "repeat_failure", "no_progress", "no_result"]
 export const VERDICTS = ["confirmed", "unproven", "contradicted"]
 
 const CLAIMS = [
@@ -72,6 +77,35 @@ export function claimsIn(text) {
   return found
 }
 
+// How a call came back with nothing, in a few words; null when it brought something. A program that ran several
+// tools (OpenCode's `execute`) ends well even when the tool in it was refused, so its text is looked at too.
+const ERROR_TEXT = /^\s*(?:Uncaught )?((?:[A-Z]\w*)?Error): *(.*)/
+const EMPTY_TEXT = /^\s*(?:\[\]|\{\}|""|null|undefined|\(no output\)|No (?:files|matches|results) found\.?)?\s*$/i
+export function nothingIn({ tool, ok, summary, error }) {
+  const text = String((ok ? summary : error || summary) ?? "")
+  if (!ok) return /\b(interrupted|cancell?ed)\b/i.test(text) ? null : kindOf(text) || "an error" // a person's own stop is no failure
+  if (EMPTY_TEXT.test(text)) return "an empty result"
+  if (tool !== "execute") return null
+  if (ERROR_TEXT.test(text)) return kindOf(text)
+  // It caught the errors and gave them back: nothing, when little else stands beside them.
+  const errors = text.match(CAUGHT_ERROR) ?? []
+  if (!errors.length) return null
+  const rest = text.replace(CAUGHT_ERROR, "").replace(/"[^"]{0,40}" *:/g, "").replace(/\b(?:true|false|null|undefined|function)\b|[^\p{L}]+/gu, "")
+  return rest.length <= BESIDE ? kindOf(errors[0]) : null
+}
+const CAUGHT_ERROR = /\b(?:[A-Z]\w*)?Error: [^"\\\n]*/g
+const BESIDE = 120 // letters
+
+// One kind for errors that differ only in a name, a number or a path: "Unknown tool", not which one.
+function kindOf(text) {
+  const [, name, said] = text.trim().match(ERROR_TEXT) ?? [null, "", text]
+  const plain = said.split("\n")[0].replace(/(["'`]).*?\1/g, "…").replace(/\S*[/\\]\S*/g, "…").replace(/\d+/g, "#").replace(/[.(].*$/, "").split(":").slice(0, 2).join(":").trim().slice(0, 60)
+  return plain || name
+}
+
+// The tools a helper writes its findings down with (an edit is a diff.changed of its own).
+const NOTES = new Set(["todowrite", "tasks"])
+
 export function createGuard(options = {}) {
   const settings = guardSettings(options)
   const sessions = new Map()
@@ -89,6 +123,10 @@ export function createGuard(options = {}) {
         runUsedTool: false,
         runByPerson: false,
         idleRuns: 0,
+        parent: null, // the session that started this one, when it is a helper
+        results: [], // the last `calls` calls: { how: how it came back with nothing, or null, at }
+        noResults: 0, // how often that was too many
+        finishing: null, // tools called since it was asked for its answer
         loops: 0,
         lastEdit: 0,
         checks: new Map(), // kind -> { seq, ok, command, exit_code, at }
@@ -110,6 +148,22 @@ export function createGuard(options = {}) {
     return { type: "loop", kind, tool, count, action, mode: own.mode, model: s.model, job: s.job, lane: s.lane }
   }
 
+  function noResult(s, tool) {
+    const nothing = s.results.filter((result) => result.how)
+    if (s.results.length < settings.calls || nothing.length < settings.empty) return null
+    const counts = new Map()
+    for (const { how } of nothing) counts.set(how, (counts.get(how) ?? 0) + 1)
+    const [how, count] = [...counts].sort((a, b) => b[1] - a[1])[0]
+    if (count * 2 < nothing.length) return null
+    const since = nothing[0].at
+    s.results = []
+    s.noResults += 1
+    if (!s.settings.acts) return null
+    const action = s.noResults === 1 ? "tell" : "finish"
+    if (action === "finish") s.finishing = 0
+    return { type: "loop", kind: "no_result", tool, count: nothing.length, of: settings.calls, how, since, action, mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent }
+  }
+
   function verdict(s, kind) {
     const last = s.checks.get(kind)
     if (!last || last.seq < s.lastEdit) return { verdict: "unproven", evidence: last ? { command: last.command, exit_code: last.exit_code, at: last.at } : null }
@@ -127,7 +181,7 @@ export function createGuard(options = {}) {
       const found = (action) => action && out.push(action)
       switch (event.type) {
         case "session.started":
-          Object.assign(s, { model: data.model ?? s.model, job: data.job ?? s.job, lane: data.lane ?? s.lane })
+          Object.assign(s, { model: data.model ?? s.model, job: data.job ?? s.job, lane: data.lane ?? s.lane, parent: data.parent ?? s.parent })
           break
         case "model.switched":
           s.model = data.to ?? s.model
@@ -146,10 +200,20 @@ export function createGuard(options = {}) {
           s.calls.set(data.call, data.tool)
           s.callRun = s.lastCall === key ? s.callRun + 1 : 1
           s.lastCall = key
+          if (s.finishing !== null && ++s.finishing > settings.after) {
+            s.finishing = null
+            if (s.settings.acts) out.push({ type: "loop", kind: "no_result", tool: data.tool, count: settings.after, of: null, how: null, since: null, action: "stop", mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent })
+            break
+          }
           if (s.callRun >= settings.repeat) found(loop(s, "repeat_call", data.tool, settings.repeat))
           break
         }
         case "tool.finished": {
+          if (s.parent && s.finishing === null) {
+            const how = nothingIn(data)
+            s.results = !how && NOTES.has(data.tool) ? [] : [...s.results, { how, at: event.at ?? null }].slice(-settings.calls)
+            found(noResult(s, data.tool))
+          }
           if (data.ok) {
             s.lastFailure = null
             s.failureRun = 0
@@ -164,11 +228,13 @@ export function createGuard(options = {}) {
         case "diff.changed":
           s.lastEdit = event.seq
           s.idleRuns = 0
+          s.results = []
           break
         case "check.finished":
           s.checks.set(data.kind, { seq: event.seq, ok: Boolean(data.ok), command: data.command ?? null, exit_code: data.exit_code ?? null, at: event.at ?? null })
           break
         case "run.ended":
+          Object.assign(s, { results: [], noResults: 0, finishing: null })
           if (data.outcome !== "succeeded") break
           s.idleRuns = s.runUsedTool || s.runByPerson ? 0 : s.idleRuns + 1
           s.runByPerson = false
@@ -206,6 +272,11 @@ export function guardMessage(action) {
       return `ghost: you said ${action.claim}, but ${what} did not run after your last edit${action.evidence?.command ? ` (last run: \`${action.evidence.command}\`)` : ""}. Run ${what} now and report the real result.`
     }
     return `ghost: you said ${action.claim}, but the last run failed (\`${action.evidence.command}\`, exit ${action.evidence.exit_code ?? "unknown"}). Fix it, or say plainly that it still fails.`
+  }
+  if (action.kind === "no_result") {
+    const what = `${action.count} of your last ${action.of} calls came back with nothing, most of them the same way: ${action.how}`
+    if (action.action === "tell") return `ghost: ${what}. Small changes to the call will not get past that. Write down what you know so far, then take a different way to it. If there is none, end now: answer with what you have, what you could not get and the exact error, so whoever sent you can choose another way.`
+    return `ghost: ${what}, and you were told so before. Call no more tools. Answer now with what you have, what you could not get, and the exact error that stood in the way.`
   }
   if (action.kind === "repeat_call") return `ghost: you have made the same ${action.tool} call with the same input ${action.count} times in a row. Repeating it will not change the result. Say in one line what you expected, then try a different approach, or stop and report what blocks you.`
   if (action.kind === "repeat_failure") return `ghost: ${action.tool} has failed the same way ${action.count} times in a row. Do not retry it unchanged: read the error, check your assumptions (paths, arguments, the file's current text), and change the call or the plan.`

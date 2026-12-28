@@ -9,12 +9,12 @@ function rig(options = {}) {
   const calls = []
   const ctx = {
     session: {
-      prompt: async ({ text }) => calls.push(["prompt", text]),
+      prompt: async ({ sessionID, text }) => calls.push(sessionID === "s1" ? ["prompt", text] : ["prompt", text, sessionID]),
       switchModel: async ({ model }) => calls.push(["switch", model.id]),
       interrupt: async () => calls.push(["interrupt"]),
     },
   }
-  const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, options })
+  const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log, options, translator: { expectMessage() {}, lastText: () => "I still look for the runs." } })
   const emit = (type, data, actor = "engine") => log.emit("s1", type, data, { actor })
   const loop = async () => {
     for (let i = 0; i < 3; i++) await emit("tool.started", { call: `c${i}`, tool: "shell", summary: "npm test" }, "agent")
@@ -153,4 +153,47 @@ test("the same shell command with other words about itself is the same call", as
   assert.equal(inputKey({ limit: 135, offset: 1, filePath: "x" }), inputKey({ filePath: "x", offset: 1, limit: 135 }), "any key order")
   assert.match(inputKey({ filePath: "x" }), /^[0-9a-f]{16}$/)
   assert.notEqual(inputKey({ filePath: "x" }), (await import("node:crypto")).createHash("sha256").update('{"filePath":"x"}').digest("hex").slice(0, 16), "keyed: no guess can be checked against the record")
+})
+
+// A helper of the session `lead` that gets the same refusal, whatever it calls.
+async function stuck(r, calls) {
+  for (let i = 0; i < calls; i++) {
+    r.n = (r.n ?? 0) + 1
+    await r.emit("tool.started", { call: `c${r.n}`, tool: "execute", summary: `try ${r.n}` }, "agent")
+    await r.emit("tool.finished", { call: `c${r.n}`, tool: "execute", ok: true, summary: `Error: Unknown tool 'records.try${r.n}'.` })
+  }
+  await r.runner.idle()
+}
+
+test("a helper that gets nowhere is told once, then asked for its answer, and the Lead hears why when it has given it", async () => {
+  const r = rig()
+  await r.emit("session.started", { job: "researcher", model: "local", parent: "lead" })
+  await stuck(r, 20)
+  assert.deepEqual(r.calls.map((c) => [c[0], c.length]), [["prompt", 2]], "the helper alone")
+  assert.match(r.calls[0][1], /take a different way/)
+  await stuck(r, 20)
+  assert.match(r.calls[1][1], /Answer now with what you have/)
+  assert.equal(r.calls.length, 2, "the Lead hears it when it has ended, not before")
+  await r.emit("run.ended", { outcome: "succeeded" })
+  await r.runner.idle()
+  const [, text, to] = r.calls[2]
+  assert.equal(to, "lead")
+  assert.match(text, /^ghost: Researcher \(session s1\) was ended because it got nowhere: 20 of its last 20 calls came back with nothing, most of them the same way \(Unknown tool …\)/)
+  assert.match(text, /Its answer says what it had\. .*another way, another job or another model/)
+  assert.deepEqual(r.events("run.guarded").map((e) => [e.data.kind, e.data.action, e.data.count, e.data.of]), [["no_result", "tell", 20, 20], ["no_result", "finish", 20, 20]])
+  assert.equal(r.events("state.changed").length, 0, "a helper that was ended waits for nobody")
+  await r.emit("run.ended", { outcome: "succeeded" })
+  await r.runner.idle()
+  assert.equal(r.calls.length, 3, "once")
+})
+
+test("a helper that calls more tools instead of answering is stopped, and the Lead hears its last words", async () => {
+  const r = rig()
+  await r.emit("session.started", { job: "researcher", model: "local", parent: "lead" })
+  await stuck(r, 44)
+  assert.deepEqual(r.calls.at(-1), ["interrupt"])
+  await r.emit("run.ended", { outcome: "interrupted" })
+  await r.runner.idle()
+  assert.match(r.calls.at(-1)[1], /It did not finish an answer\. Its last words: I still look for the runs\./)
+  assert.equal(r.calls.at(-1)[2], "lead")
 })
