@@ -66,6 +66,13 @@ jobs:
         # Each test has 120 s (package.json); the step stops a hang that gets past that, with the log kept.
         timeout-minutes: 5
         run: npm test
+      - name: Run them again under a login named like one of ghost's helpers
+        # A package is built under a login of its own (often `builder`), and a person's can be any word.
+        if: matrix.node == 24
+        timeout-minutes: 5
+        run: npm test
+        env:
+          GHOST_TEST_LOGIN: builder
 
   install:
     name: Installer in a clean home (${{ matrix.os }})
