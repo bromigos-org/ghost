@@ -12,7 +12,7 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
-import { addressOf, createCompanyFeed, createWorkFeed, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
+import { addressOf, createCompanyFeed, createWorkFeed, faceLines, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
 import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
@@ -542,6 +542,51 @@ function VectorLine(props) {
 
 const showVector = (context, folder, sessionID) => context.ui.router.navigate({ type: "plugin", name: "ghost.vector", data: { folder, sessionID } })
 
+// The lab's fleet as three ghosts: running, waiting for a machine, free; under them what the waiting ones wait for. All of
+// one report, whose time stands beside the heading. Too old a report: three blank ghosts and "unknown".
+const FACES = [
+  { key: "running", hint: "Runs of the lab's ghosts that have started: work, reviews and scheduled jobs. Click for the ghosts at work." },
+  { key: "waiting", hint: "Runs handed out that no machine has started yet. Click for everything that holds work, and what frees it." },
+  { key: "free", hint: "Places for work that nobody holds. Click for what keeps work from starting." },
+]
+function LabFleet(props) {
+  const c = () => props.c
+  const dims = useTerminalDimensions()
+  const [now, setNow] = createSignal(Date.now())
+  const timer = setInterval(() => setNow(Date.now()), 30_000)
+  onCleanup(() => clearInterval(timer))
+  const faces = createMemo(() => props.fleet?.(now()) ?? null)
+  const [over, hover] = createSignal(null)
+  const tone = (key) => (!faces().known ? c().ink3 : { running: c().done, waiting: faces().waiting ? c().amberText : c().ink3, free: c().ink3 }[key])
+  const words = ({ key }) => `${faces()[key] === null ? "?" : number(faces()[key])} ${key}`
+  const drawn = () => dims().height >= 44
+  const shells = () => Math.min(faces().shells ?? 0, faces().running ?? 0)
+  return (
+    <Show when={faces()}>
+      <box marginBottom={1}>
+        <box flexDirection="row" justifyContent="space-between">
+          <text fg={c().ink} wrapMode="none"><b>Lab fleet</b></text>
+          <text fg={faces().known ? c().ink3 : c().amberText} wrapMode="none">{`${faces().known ? "report" : "last report"} ${when(faces().at)}`}</text>
+        </box>
+        <box flexDirection="row">
+          <For each={FACES}>{(face) => (
+            <box width={12} flexShrink={0} backgroundColor={over() === face.key ? c().s2 : undefined} onMouseOver={() => hover(face.key)} onMouseOut={() => hover((key) => key === face.key ? null : key)} onMouseUp={() => props.visit(face.key === "running" ? "ghost.fleet" : "ghost.holds")}>
+              <Show when={drawn()}><For each={faceLines(faces().known ? face.key : "blank")}>{(line) => <text fg={tone(face.key)} wrapMode="none">{` ${line}`}</text>}</For></Show>
+              <text fg={tone(face.key)} wrapMode="none">{centred(fit(words(face), 12), 11)}</text>
+            </box>
+          )}</For>
+        </box>
+        <Show when={!faces().known}><text fg={c().ink2} wrapMode="none">Unknown now: the report is too old</text></Show>
+        <For each={faces().for.slice(0, 3)}>{({ words, count }) => (
+          <text fg={c().ink2} wrapMode="none"><span style={{ fg: c().amberText }}>↳ </span>{field(`for ${words}`, 29)}<span style={{ fg: c().amberText }}>{number(count).padStart(5)}</span></text>
+        )}</For>
+        <Show when={shells()}><text fg={c().ink3} wrapMode="none">{fit(`${number(shells())} of the running ${shells() === 1 ? "waits" : "wait"} for a shell`, 36)}</text></Show>
+        <Show when={over()} keyed>{(key) => <text fg={c().ink2} wrapMode="word">{FACES.find((face) => face.key === key).hint}</text>}</Show>
+      </box>
+    </Show>
+  )
+}
+
 function Company(props) {
   const c = () => colours(props.context)
   // The folder's feed reads the store only while this block is on screen; it keeps its last answer for the next time.
@@ -578,7 +623,7 @@ function Company(props) {
             <Show when={state().at}>{(at) => <text fg={c().amberText} wrapMode="none">{`As of ${clock(at())}`}</text>}</Show>
           </Show>
           <Show when={state().view}>
-            {(view) => <box><VectorLine c={c()} vector={view().vector} visit={() => showVector(props.context, folder(), props.sessionID)} /><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
+            {(view) => <box><LabFleet c={c()} fleet={view().fleet} visit={(name) => props.context.ui.router.navigate({ type: "plugin", name, data: { folder: folder(), sessionID: props.sessionID } })} /><VectorLine c={c()} vector={view().vector} visit={() => showVector(props.context, folder(), props.sessionID)} /><Pipeline c={c()} view={view()} /><Writers c={c()} writers={view().writers} /></box>}
           </Show>
         </Show>
       </box>

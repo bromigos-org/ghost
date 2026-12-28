@@ -10,6 +10,8 @@
 // `fully_done`), so the rule scales with the company. A stage with nothing in it is `idle`; one the store
 // cannot count is `unknown`, never a zero.
 
+import { facesOf } from "./faces.js"
+
 export const HEALTH = ["healthy", "slow", "blocked", "idle", "unknown"]
 
 // From ticket to live, in the order a change meets them. `from`: where the count comes from.
@@ -250,6 +252,8 @@ export function companyView({ stats, command, plans = null, vector = null, compa
     // Every open card counted by who moves it and what it waits for (Next Turn reads the clock's waits from it).
     held,
     vector: vectorView(vector, company),
+    // The last report on the fleet, as it reads at a given moment: it grows old while a window stands open.
+    fleet: (at) => facesOf({ stats, company, now: at }),
   }
 }
 
