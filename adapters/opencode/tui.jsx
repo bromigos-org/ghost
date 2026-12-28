@@ -123,9 +123,87 @@ function PromptLine(props) {
         <span style={{ fg: c().ink2 }}>{` ${who().character ?? who().name}`}</span>
         <Show when={model()?.payer}>{` · ${model().payer}`}</Show>
         <Show when={cost()}>{` · ${cost()}`}</Show>
+        <Show when={hasSaved(props.context) && dims().width >= 100}><span style={{ fg: c().info }}>{" · saved: ctrl+x p"}</span></Show>
       </text>
     </Show>
   )
+}
+
+// A thought kept without sending it: OpenCode's own stash, one file on this computer, which no model reads. ghost gives it
+// keys and says that nothing was sent. The list is there to open only when it holds something.
+const hasSaved = (context) => context.keymap.commands().some((command) => command.id === "prompt.stash.list")
+const TICKET_OF = "Make a ticket of this thought, so it is not lost: "
+const nodeSaying = (node, words) => (node.plainText === words ? node : (node.getChildren?.() ?? []).reduceRight((found, child) => found ?? nodeSaying(child, words), null))
+function keepsThoughts(context) {
+  const run = (id) => context.keymap.dispatch(id)
+  const toast = (title, message) => context.ui.toast.show({ title, message, variant: "info", duration: 4000 })
+  const words = () => context.renderer.currentFocusedEditor?.plainText ?? ""
+  const typed = () => Boolean(words().trim())
+  const soon = () => new Promise((resolve) => setTimeout(resolve, 50))
+  // OpenCode puts a chosen thought over what stands in the prompt. So that draft is saved first, and comes back when the
+  // list closes with the prompt empty.
+  const [listing, setListing] = createSignal(null) // { draft: the words that stood in the prompt, or null }
+  let opened = false
+  const back = async ({ draft }) => {
+    await soon()
+    if (!draft || words() === draft) return
+    if (typed()) return toast("Your draft is saved too", "ctrl+x p opens it again")
+    if (!hasSaved(context)) return
+    run("prompt.stash.pop")
+    await soon()
+    // The draft was deleted in the list: what came is another thought, which goes back.
+    if (words() !== draft) run("prompt.stash")
+  }
+  createEffect(() => {
+    const modal = context.keymap.mode.current() === "modal", list = listing()
+    if (!list) return
+    if (modal) opened = true
+    else if (opened) {
+      setListing(null)
+      if (!list.ticket) void back(list)
+    }
+  })
+  async function show() {
+    if (!hasSaved(context)) return toast("No saved thoughts", "alt+enter saves what you typed instead of sending it")
+    const draft = typed() ? words() : null
+    if (draft) run("prompt.stash")
+    opened = false
+    setListing({ draft })
+    run("prompt.stash.list")
+    await soon()
+    const title = nodeSaying(context.renderer.root, "Stash")
+    if (title) title.content = "Saved thoughts · ctrl+t makes a ticket"
+  }
+  // The chosen thought goes to the Lead with what is attached to it, as any ask does.
+  async function ticket() {
+    const list = listing()
+    setListing({ ...list, ticket: true })
+    run("dialog.select.submit")
+    await soon()
+    // Nothing chosen (the search finds none): the list stays open, and the field in focus is its search.
+    if (context.keymap.mode.current() === "modal") return setListing(list)
+    const editor = context.renderer.currentFocusedEditor
+    if (!editor || !typed()) return back(list)
+    const itself = words() === list.draft
+    editor.gotoBufferHome()
+    editor.insertText(TICKET_OF)
+    await soon()
+    run("prompt.submit")
+    if (!itself) await back(list)
+  }
+  context.keymap.layer(() => ({ priority: 1000, commands: [
+    { id: "ghost.thought.save", bind: "alt+return", title: "Save this thought, send nothing", group: "ghost", palette: true, run: () => {
+      if (!typed()) return toast("Nothing to save", "Type a thought first")
+      run("prompt.stash")
+      toast("Saved, not sent", "Only on this computer · ctrl+x p opens it again")
+    } },
+  ] }))
+  context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: "ghost.thought.list", bind: "<leader>p", title: "Saved thoughts: put one back, or make a ticket of it", group: "ghost", palette: true, run: () => void show() },
+  ] }))
+  context.keymap.layer(() => ({ mode: "modal", priority: 1000, enabled: () => Boolean(listing()), commands: [
+    { bind: "ctrl+t", title: "Make a ticket of this thought", group: "ghost", run: () => void ticket() },
+  ] }))
 }
 
 // The sessions below a session's root: every helper that worked for it.
@@ -2954,6 +3032,7 @@ export default {
       { id: "ghost.work.toggle", bind: "<leader>j", title: "Work I started: fold or open", group: "ghost", palette: true, run: toggleWork },
       { id: "ghost.company.toggle", bind: "<leader>h", title: "Company: fold or open", group: "ghost", palette: true, run: toggle },
     ] }))
+    keepsThoughts(context)
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
     const titles = sessionTitles(context, feedFor)
     const sessionOwner = { current: null } // what ghost draws among a session's messages is drawn with, as homeOwner is
