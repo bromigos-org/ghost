@@ -242,6 +242,7 @@ function lead({ sink = memorySink() } = {}) {
     ghostSays: async (text) => (translator.expectMessage("ses_lead", text, "ghost"), inbox("delivered", { inboxID: await inbox("enqueued", { inboxID: "msg_ghost", item: { type: "user", payload: { text } } }) ?? "msg_ghost" })),
     async signed() {
       const answers = new Set()
+      const starts = new Set()
       for (const [tool, more] of [["start_builder", { card: "EXA-1" }], ["steer_builder", { builder: "bld_x", text: "go on" }], ["stop_builder", { builder: "bld_x" }], ["queue_pr", { builder: "bld_x", pr: "example-org/widgets#12" }]]) {
         const input = { company: "bromigos", key: "one-key-0001", owner_proof: "the model's own", ...more }
         for (const through of [false, true]) {
@@ -249,16 +250,23 @@ function lead({ sink = memorySink() } = {}) {
           await signs(event)
           const proof = (through ? event.input.arguments : event.input).owner_proof
           assert.notEqual(proof, "the model's own")
-          answers.add(proof !== undefined)
+          // On somebody else's message only a start is signed, as the Lead's own; the rest as the person's or not at all.
+          const on = proof && JSON.parse(Buffer.from(proof.split(".")[0], "base64url")).on
+          if (tool === "start_builder") starts.add(proof === undefined ? "unsigned" : on)
+          else {
+            answers.add(proof !== undefined)
+            assert.equal(on, undefined)
+          }
         }
       }
-      assert.equal(answers.size, 1, "all four the same, directly and through act")
+      assert.equal(answers.size, 1, "all the same, directly and through act")
+      assert.deepEqual([...starts], [answers.has(true) ? undefined : "script:x"], "a start says whose message the Lead works on")
       return answers.has(true)
     },
   }
 }
 
-test("a program's message: no builder call is signed until the person writes again", async () => {
+test("a program's message: nothing is signed as the person's until they write again", async () => {
   const s = lead()
   await s.read(await s.send("start a builder on EXA-1"))
   assert.equal(await s.signed(), true, "the person's own words")

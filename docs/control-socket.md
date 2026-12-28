@@ -70,10 +70,11 @@ stays as it was sent. The screen shows a badge above it (symbol, name, time) and
 (the default) or `plain` (one-cell signs any font has; the default on a Linux console). A system package that brings the
 font can make `nerd` the default with `{ "icons": "nerd" }` in `defaults.json` beside ghost's folder; over SSH that
 doesn't count. The model reads the message inside a mark
-that only ghost sets, `<ghost-message from="…" sender="…">`; such a mark in a message's own text is escaped, so no
-message can name another sender. In the session's events the message is a `message.user` with `by` and `sender`.
-And while the Lead works on it, ghost signs no builder call as the person's own
-([reference](reference.md)): from the moment the message arrives until the model has the person's next one. `ghost ctl`
+that only ghost sets, `<ghost-message from="…" sender="…" id="…">`, with an id made anew for each message at both ends; such a mark in a
+message's own text is escaped, so no message can name another sender. In the session's events the message is a `message.user` with `by` and `sender`.
+While the Lead works on it (from the moment the message arrives until the model has the person's next one), nothing it
+does is signed as the person's. It may start a builder by its own judgement: that is its own act, and the record names
+the Lead and whose message it was ([reference](reference.md)). A builder it steers, stops or queues then isn't. `ghost ctl`
 puts `by` in by itself when a script leaves it out: `ghost ctl`, or the coding tool it was run from. A message without `by`, sent straight to the socket,
 is taken for the person's, from their phone. So this helps programs that say who they are; it is no wall against one
 that doesn't.
