@@ -39,6 +39,7 @@ import {
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, putBack, settleMark, takeKeys } from "../../packages/keys/src/index.js"
+import { copiesNote, copiesWords, copyLine } from "../../packages/copies/src/index.js"
 import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { AUTOMATION_NOTE, ghostsNote, isAutomations, ownWords, sendersMessage } from "./lib/senders.js"
@@ -242,6 +243,11 @@ export async function setup(ctx) {
   const registrations = []
   const hub = hubFor(options, { applySteer, tool: TOOL })
   const servers = hub.servers
+  // The company a folder belongs to, or null.
+  const companyAt = (folder) => {
+    const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
+    return folder && own !== PERSONAL ? own : null
+  }
   // Servers that are down now (at start, or since) are skipped for the agents' own picks too.
   const down = () => hub.fallover?.book.downServers() ?? new Set()
   // So are the plans an earlier ghost saw run out.
@@ -293,7 +299,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
         input: delegateInput(hub.usual.said([...live.values()].map((row) => ({ name: displayName(row.job, row.lane), job: row.job, lane: row.lane, model: pickId(row) })))),
         options: { codemode: false },
-        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person, usual: hub.usual }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt }),
       })
       // More words to a job it handed out before (lib/onward.js).
       editor.add({
@@ -382,9 +388,7 @@ export async function setup(ctx) {
           said: hub.said,
           companyOf: async (sessionID) => {
             const info = await ctx.session.get({ sessionID })
-            const folder = (info?.data ?? info)?.location?.directory
-            const own = companyResolver({ company: options.company ?? null, folders: options.companyFolders ?? {} })(folder)
-            return folder && own !== PERSONAL ? own : null
+            return companyAt((info?.data ?? info)?.location?.directory)
           },
           // A start signed as the Lead's own act asks nobody (lib/labturn.js).
           onSigned: ({ on, session, call }) => on && hub.labTurn.signed(session, call),
@@ -416,6 +420,21 @@ export async function setup(ctx) {
           event.system.push({ type: "text", text })
         }),
       )
+  }
+  // The current copies of the repositories you named: looked after while a session works here, and said to its model.
+  // The words hold no commit and no age, which change: a job's brief has those (delegate, below).
+  if (hub.copies) {
+    const company = companyAt(ctx.location?.directory)
+    const text = copiesWords(hub.copies.names(company).map((name) => ({ name, current: hub.copies.place(name) })), { tool: TOOL })
+    if (text) {
+      hub.copies.tend(company)
+      registrations.push(
+        await ctx.session.hook("context", (event) => {
+          hub.copies.tend(company)
+          event.system.push({ type: "text", text })
+        }),
+      )
+    }
   }
   // The models on OpenCode's own host: only the ones ghost.json names are listed, and a request to any other is
   // refused as it is about to leave, whatever chose it.
@@ -515,7 +534,7 @@ export async function moveSession(ctx, sessionID, directory) {
 const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false, usual = null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -523,7 +542,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, usual, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, usual, copies, companyAt, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
     const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer", model: undefined }, context, log, translator, fallover, more)
@@ -565,22 +584,46 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   const name = () => `the ${entry.name}${called ? ` ${called}` : ""}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
   const callerFolder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
   // A folder that holds several repositories (a coordinator's): the brief's `repo` says which one.
-  const folder = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
-  if (input.repo && !(folder && fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()))
-    return { content: `Not delegated: there is no folder ${input.repo} in ${callerFolder ?? "this session's folder"}.` }
+  const own = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
+  const ownThere = Boolean(own && fs.statSync(own, { throwIfNoEntry: false })?.isDirectory())
   // A job that writes code gets its own worktree, so jobs running together never edit the same checkout.
   const writes = ["worktree", "tester"].includes(entry.policy)
+  // Of a repository ghost keeps a current copy of (packages/copies), a job that only reads gets the copy: the checkout
+  // here may be weeks old. A review reads the work, which is here; a job that writes starts from the copy only when
+  // there is no checkout.
+  const company = copies ? companyAt(callerFolder) : null
+  const wanted = input.repo?.trim().replace(/\/+$/, "")
+  const fromCopy = Boolean(wanted && copies?.has(wanted, company) && (writes ? !ownThere : !(ownThere && REVIEW_JOBS.includes(input.job))))
+  let seen = []
+  let folder = own
+  const lookAgain = async () => {
+    seen = copies ? await copies.now(company) : []
+    if (!fromCopy) return null
+    const copy = seen.find(({ name }) => name === wanted)
+    folder = copy.folder ?? own
+    return copy.folder || ownThere ? null : copyLine(copy)
+  }
+  const missing = await lookAgain()
+  if (missing) return { content: `Not delegated: there is no folder ${wanted} in ${callerFolder ?? "this session's folder"}, and ghost has no copy of it to work from: ${missing}.` }
+  if (input.repo && !fromCopy && !ownThere) return { content: `Not delegated: there is no folder ${input.repo} in ${callerFolder ?? "this session's folder"}.` }
+  const inCopy = () => fromCopy && folder !== own
   let tree = null
   // Settings there that nobody allowed (lib/yes.js), and whether this job works without them.
   // A job with a worktree starts at its top, where a subfolder's do not load.
-  const top = writes && worktrees ? rootOf(folder) : folder
-  const need = folder !== callerFolder ? needsYes(top) : null
+  const topOf = () => (writes && worktrees ? rootOf(folder) : folder)
+  const need = folder !== callerFolder ? needsYes(topOf()) : null
   let left = need
+
+  const leftOut = (what) => (inCopy() ? `That repository's own settings for coding agents (${what.what}) were left out.` : leftNote(what))
 
   const start = async () => {
     if (until && until <= Date.now()) throw new NotDelegated(`the person needed it by ${input.until.trim()}, and it was still waiting in line then`)
-    // It may have waited in line, and they may have changed.
-    if (!left && folder !== callerFolder) left = needsYes(top)
+    // It may have waited in line, and they may have changed; so may the copies.
+    const before = folder
+    const gone = await lookAgain()
+    if (gone) throw new NotDelegated(gone)
+    if (folder !== before) left = null
+    if (!left && folder !== callerFolder) left = needsYes(topOf())
     const makes = (writes && worktrees) || left
     tree = makes ? await makeWorktree(folder, { job: input.job, lane: input.lane }) : null
     if (!left && !tree?.directory && folder !== callerFolder) left = needsYes(folder)
@@ -631,7 +674,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})
-    const text = renderBrief(input, { name: called, time }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
+    const first = copiesNote(seen, inCopy() && !writes ? { start: wanted, own: ownThere ? own : null } : {})
+    const text = renderBrief(input, { name: called, time, first }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null }) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID
@@ -659,14 +703,15 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     }
     const childID = await admitted.started
     const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
-    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer}${left ? ` ${leftNote(left)}` : ""}`
+    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer}${left ? ` ${leftOut(left)}` : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
   }
   // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
-  if (need && need.state !== "no" && person?.here(caller?.data ?? caller)) {
+  // Never for a copy: each commit's is another folder, and the job works without them.
+  if (need && !inCopy() && need.state !== "no" && person?.here(caller?.data ?? caller)) {
     void person
       .ask(need, context.sessionID)
       .then((answer) => {
-        if (answer) left = needsYes(top)
+        if (answer) left = needsYes(topOf())
         return go()
       })
       .catch(failed)

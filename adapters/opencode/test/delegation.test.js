@@ -13,6 +13,7 @@ import { createNames } from "../lib/names.js"
 import { createRunWait } from "../lib/runwait.js"
 import { makeWorktree } from "../lib/worktree.js"
 import { createPerson, needsYes } from "../lib/yes.js"
+import { createCopies, readRepositories } from "../../../packages/copies/src/index.js"
 import { answersFile, inspect, save } from "../../../packages/trust/src/index.js"
 import { createRelay } from "../lib/relay.js"
 import { createUsual } from "../lib/usual.js"
@@ -276,6 +277,61 @@ test("in a folder of several repositories, `repo` says which one: a Builder's wo
   assert.match(missing.content, /^Not delegated: there is no folder nope/)
   const outside = await delegate(fakeCtx({ folder: org }), live, "lab", brief("builder", { repo: "../x" }), context, null, null, null, { children: createChildren() })
   assert.match(outside.content, /`repo` is a path under this folder/)
+})
+
+test("a repository ghost keeps a copy of: a Scout reads it as it is now, every job is told, and work stays in the checkout", async (t) => {
+  const from = gitRepo()
+  const org = tempDir("ghost-org-")
+  const state = tempDir("ghost-state-")
+  const data = tempDir("ghost-data-")
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { ...SYNC, cwd, encoding: "utf8" }).trim()
+  git(org, "clone", "-q", from, "app")
+  const saved = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  t.after(() => {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = saved
+    execFileSync("chmod", ["-R", "u+w", data], SYNC)
+    fs.rmSync(from, { recursive: true, force: true })
+  })
+  fs.writeFileSync(path.join(from, "new.txt"), "new")
+  git(from, "add", "-A")
+  git(from, "commit", "-qm", "newer")
+  const head = git(from, "rev-parse", "HEAD").slice(0, 12)
+  const copies = createCopies({ list: readRepositories({ app: { from }, far: { from }, theirs: { from, company: "acme" }, gone: { from: path.join(org, "nowhere") } }), env: { ...process.env, XDG_DATA_HOME: data } })
+  const send = async (job, extra = {}, companyAt = () => null) => {
+    const ctx = fakeCtx({ folder: org })
+    const said = await delegate(ctx, live, "lab", brief(job, extra), { sessionID: "ses_lead", agent: "lead" }, null, null, null, { children: createChildren(), relay: { note: () => {} }, copies, companyAt })
+    return { said: said.content, text: ctx.prompts[0]?.text ?? "", at: ctx.moved[0]?.directory ?? null }
+  }
+  const scout = await send("scout", { repo: "app" })
+  assert.equal(scout.at, path.join(data, "ghost-shift", "repositories", "app", "at", head))
+  assert.ok(fs.existsSync(path.join(scout.at, "new.txt")))
+  assert.match(scout.said, /It reads app as it is now/)
+  const lines = scout.text.split("\n")
+  assert.match(lines[2], /^The repositories as they are now/)
+  assert.match(lines[3], new RegExp(`^- app: .*at/${head} \\(\\S+ at ${head}, committed .*; looked at just now\\)$`))
+  assert.ok(scout.text.indexOf("Any other checkout") < scout.text.indexOf("Goal:"))
+  assert.ok(scout.text.includes(`The Lead's own checkout of it is ${path.join(org, "app")}`))
+  assert.doesNotMatch(scout.text, /theirs/)
+  assert.match((await send("scout", {}, () => "acme")).text, /- theirs: /)
+  // Without a repository named it stays where it was, and knows where to read.
+  const plain = await send("scout")
+  assert.equal(plain.at, null)
+  assert.match(plain.text, /- app: /)
+  assert.doesNotMatch(plain.text, /You start in the copy/)
+  // Work goes on in the checkout; a review reads it.
+  const builder = await send("builder", { repo: "app" })
+  assert.match(builder.text, /the commit the Lead's folder is on/)
+  assert.equal(fs.existsSync(path.join(builder.at, "new.txt")), false)
+  assert.equal((await send("reviewer", { repo: "app" })).at, path.join(org, "app"))
+  // With no checkout here, from the copy.
+  const far = await send("builder", { repo: "far" })
+  assert.match(far.text, /made from [0-9a-f]{12} \(the newest commit of far\)/)
+  assert.ok(fs.existsSync(path.join(far.at, "new.txt")))
+  fs.writeFileSync(path.join(far.at, "new.txt"), "changed")
+  assert.match((await send("scout", { repo: "gone" })).said, /^Not delegated: there is no folder gone in .*, and ghost has no copy of it to work from: gone: no copy yet \(it could not be fetched: /)
+  assert.match((await send("scout", { repo: "theirs" })).said, /^Not delegated: there is no folder theirs/)
 })
 
 // A ghost started in a folder of several repositories, loading project settings; `app` there brings settings of its own.

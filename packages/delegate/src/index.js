@@ -32,7 +32,7 @@ export const DELEGATE_INPUT = {
     check: { type: "string", description: "The exact check that proves the goal: a command, a test name, a file that must exist." },
     stopWhen: { type: "string", description: "What ends it: the result is there, or a named blocker, or ESCALATE. Name a time only when the person is waiting for the answer; an order cut short is paid for and has gaps." },
     until: { type: "string", description: "Only when the person said by when they need the answer: that time on their clock, such as `19:45`. The job is then ended at it, also when it gets on. Never a time of your own." },
-    repo: { type: "string", description: "When this folder holds several git repositories: the one the job works in, as a path under this folder (such as `ghost` or `apps/web`). A job that writes code gets its own worktree from it; any other job starts in it." },
+    repo: { type: "string", description: "When this folder holds several git repositories: the one the job works in, as a path under this folder (such as `ghost` or `apps/web`). A job that writes code gets its own worktree from it; any other job starts in it. A repository ghost keeps a current copy of goes by its name there, also when this folder has no checkout of it: a job that only reads starts in the copy." },
     branch: { type: "string", description: "Reviewer and Risk Reviewer only: the branch to review, as the job that wrote it named it. ghost sizes the review from its diff against this folder's HEAD; without it, the newest branch a job brought back, else this folder's uncommitted change." },
   },
   required: ["job", "goal", "deliverable", "scope", "check", "stopWhen"],
@@ -121,9 +121,9 @@ export function topicOf({ topic, goal } = {}) {
 }
 
 // `name`: the helper's own name in this session, when it isn't the one its job is known by.
-// `time`: what its time comes to (usual.js timeFor).
-export function renderBrief(brief, { name = null, time = null } = {}) {
+// `time`: what its time comes to (usual.js timeFor). `first`: lines before its goal.
+export function renderBrief(brief, { name = null, time = null, first = "" } = {}) {
   const entry = getJob(brief.job)
   const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}${name && name !== entry.character ? `. You are called ${name} in this session` : ""}`
-  return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), ...(brief.until ? [`Firm end: the person needs this by ${brief.until.trim()}. Have your answer ready before that; what isn't done by then is lost.`] : []), ...(time?.raised ? [`Your time: ${time.minutes} min. The shorter time above is less than such work takes; do it properly.`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why and what is missing."].join("\n")
+  return [head, "", ...(first ? [first, ""] : []), ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), ...(brief.until ? [`Firm end: the person needs this by ${brief.until.trim()}. Have your answer ready before that; what isn't done by then is lost.`] : []), ...(time?.raised ? [`Your time: ${time.minutes} min. The shorter time above is less than such work takes; do it properly.`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why and what is missing."].join("\n")
 }

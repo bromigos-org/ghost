@@ -990,6 +990,7 @@ packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenC
 packages/plugins     Agent Plugins: a manifest (plugin.json) read and checked; `ghost install` copies one in, its skills and mcp.json servers for every session (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)
 packages/claude      your own Claude Code program: found, asked if it is signed in, run with ghost's tools  (no host imports)
+packages/copies      read-only, current copies of the repositories ghost.json names, for the jobs that read      (no host imports)
 packages/servers     model servers besides the gateway: ghost.json "servers", providers, keys, --scan (no host imports)
 packages/brand       ghost's look: the colour tokens, the OpenCode theme, the ghost art, job marks, CLI colour  (no host imports)
 adapters/opencode    the OpenCode 2 server plugin: jobs as agents, the delegate tool, @job, events, control acts;
@@ -1107,6 +1108,43 @@ Two things the question doesn't cover:
 - Moving to another folder, or opening a session from one, inside an open terminal, in a ghost you started in a
   repository you said yes to. That folder's settings load without a question. Start ghost in the other folder instead.
 - A job runs as you, so it could write an answer into `trusted.json` itself. `ghost trust --list` shows what is there.
+
+## Current copies of your repositories
+
+A job that answers "is this so in the code?" is only as good as the checkout it reads, and the one on your disk may
+be weeks old. Name your repositories in ghost.json, and ghost keeps a read-only copy of each that is current:
+
+```json
+{
+  "repositories": {
+    "shop": { "from": "https://git.example/acme/shop.git" },
+    "infra": { "from": "https://git.example/acme/infra.git", "branch": "release", "git": ["acme-git"], "company": "acme" }
+  }
+}
+```
+
+- `from`: an https or ssh address, or a folder on this computer. An address with a sign-in in it is refused.
+- `branch`: the repository's own main branch when you leave it out.
+- `git`: a command to use in git's place to reach that server, such as one that signs in for you. Left out, it's
+  your git with your own sign-ins. ghost never asks for one: a repository that needs an answer isn't fetched, and
+  ghost says so.
+- `company`: only sessions in that company's folders (`companyFolders`) are told about it.
+
+What it does:
+
+- **Every job is told**, in the first lines of its brief: where each copy is, its branch and commit, when that was
+  committed, and when ghost last looked. A copy whose server doesn't answer stays as it was and says "NOT current",
+  since when and why.
+- **A job that only reads and names one of them as its `repo` starts in the copy**, whatever your own checkout of it is
+  at. Its brief says where yours is, for work that is there alone. A reviewer reads your checkout, as before. A job that
+  writes code gets its worktree from your checkout, and from the copy when you have none.
+- **When it looks:** at the start of a session, while it works and before each job, at most every 5 minutes. A job waits
+  20 seconds for it at most. The first copy of a large repository takes longer, and the brief says it is under way.
+- **Where:** `$XDG_DATA_HOME/ghost-shift/repositories/<name>/` (`~/.local/share` by default). Each commit handed out has a
+  folder of its own that never changes, so a job reads the same code from start to end; `current` is a link to the
+  newest. A commit's folder goes a day after its last use. Nothing of a repository's runs: no hooks, and none of this
+  computer's filters (a large file is its pointer there). Submodules aren't fetched.
+- **`ghost repositories`** brings them up to date and says all this; `ghost repositories shop` for one.
 
 ## Which models answer
 

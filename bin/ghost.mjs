@@ -31,6 +31,8 @@
 //                                       servers serve now). Without --check these read no key and ask nothing
 //   ghost trust [folder] [--yes|--no|--forget|--list]   a repository's own settings (opencode.json, .opencode/) can
 //                                       run programs as you, so ghost leaves them out until you say yes; shows them
+//   ghost repositories [name]           the read-only copies of the repositories ghost.json names ("repositories"), which
+//                                       ghost keeps current for its jobs: brings them up to date, says where they are
 //   ghost --version                     ghost's version and the OpenCode version it pins
 //   ghost banner                        the ghost and its wordmark, as large as the terminal fits
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
@@ -183,6 +185,7 @@ import { companyHere, companyNamed, companyResolver } from "../packages/transfer
 import { contextFor } from "../packages/context/src/index.js"
 import { contextCommand, skillsCommand } from "../packages/context/src/cli.js"
 import { installCommand } from "../packages/plugins/src/install.js"
+import { createCopies, readRepositories, repositoriesCommand } from "../packages/copies/src/index.js"
 import { decide, answersFile, inspect, SKILL_FOLDERS, summary } from "../packages/trust/src/index.js"
 import { ask as askTrust, save as saveTrust, trustCommand } from "../packages/trust/src/cli.js"
 import { automaticMounts, runSandboxed, sandboxFlags, signInExposed } from "../packages/box/src/index.js"
@@ -366,6 +369,11 @@ export function userConfig(file = userConfigPath()) {
   const folders = config.companyFolders ?? {}
   if (typeof folders !== "object" || Array.isArray(folders) || Object.values(folders).some((name) => typeof name !== "string" || !COMPANY.test(name)))
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
+  try {
+    readRepositories(config.repositories, { home })
+  } catch (error) {
+    throw new Error(`${file}: ${error.message}`)
+  }
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
   if ("herdr" in config && typeof config.herdr !== "boolean") throw new Error(`${file}: "herdr" is true (in Herdr's list of agents, the default) or false`)
@@ -516,7 +524,7 @@ async function companyRulesNow(folder, user = userConfig()) {
 
 // What every OpenCode settings file has: the plugins with ghost.json's options, and the MCP servers.
 function baseSettings(user, extra) {
-  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror", "jobs", "monitor", "opencodeModels"].filter((key) => key in user).map((key) => [key, user[key]]))
+  const own = Object.fromEntries(["fallover", "guard", "engines", "lead", "delegation", "tasks", "review", "company", "companyFolders", "mirror", "jobs", "monitor", "opencodeModels", "repositories"].filter((key) => key in user).map((key) => [key, user[key]]))
   const tickets = ticketsConfig(user, userConfigPath())
   const account = accountConfig(user, { where: userConfigPath() })
   const mcpReadOnly = readOnlyToolsOf(user)
@@ -783,6 +791,11 @@ async function main(argv) {
     const live = await gatewayModels()
     console.log(JSON.stringify(settings({ live: live.models, info: live.info, claude: await claudeNow(), context: contextAdds(process.cwd()) }), null, 2))
     return 0
+  }
+  if (command === "repositories") {
+    const list = readRepositories(userConfig().repositories, { home })
+    const company = companyOf(userConfig())(process.cwd())
+    return repositoriesCommand(rest, { copies: createCopies({ list }), list, company, log: (line) => console.log(line), error: (line) => console.error(line) })
   }
   if (command === "trust") return trustCommand(rest, { cwd: process.cwd(), own: ownSettings(), file: answersFile(), home, log: (line) => console.log(line), error: (line) => console.error(line) })
   if (command === "host") {

@@ -2,6 +2,7 @@
 // the event stream, the session log and the control socket belong to the process: the hub subscribes to
 // the event stream once, through one attached instance, and serves the control socket once.
 
+import { createCopies, readRepositories } from "../../../packages/copies/src/index.js"
 import { blankKeys } from "../../../packages/keys/src/index.js"
 import { answersWakes, createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
@@ -64,6 +65,8 @@ function createHub(options, { applySteer, tool, forget }) {
     servers,
     tool,
     jobs: options.jobs ?? {},
+    // Current copies of the repositories ghost.json names (packages/copies), or null.
+    copies: options.repositories ? createCopies({ list: readRepositories(options.repositories) }) : null,
     // Called when a named server goes down or answers again, or a remembered plan is no longer held, so each instance can re-pick its agents' models.
     onServers(listener) {
       serverListeners.add(listener)
