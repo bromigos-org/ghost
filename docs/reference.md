@@ -340,6 +340,10 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 - **Work I started, in few lines.** With more than three things, those that stand still at the same place share a heading
   ("6 filed, not picked up yet") with a title each, the newest four, then "+ 2 more", which opens. What moves or needs
   somebody keeps its own bar.
+- **A thought to keep.** `alt+enter` saves what you typed instead of sending it: nobody is asked, nothing wakes. `ctrl+x p`
+  lists the saved thoughts; Enter puts one back into the prompt, `ctrl+t` asks the Lead to make a ticket of it, `ctrl+d` twice
+  deletes it. A draft that stands in the prompt is saved first, and comes back. It is OpenCode's own stash: one file on this
+  computer, the last 50. A new line in the prompt is `shift+enter`, `ctrl+enter` or `ctrl+j`.
 - **What the Lead did.** Where OpenCode counts calls ("1 command, 73 tools"), ghost says them: "Filed 5 tickets, read 12 run records".
   The line opens the calls as before. When OpenCode shortens a long conversation, one line says so ("Tidied up its memory,
   7:11 PM"); a click or `ctrl+x o` shows what it kept.
