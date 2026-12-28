@@ -1,6 +1,6 @@
 import { plainWords } from "./view.js"
 
-// The /fleet view's data: every ghost or builder at work, each on the track from ticket to live, at the stop its
+// The /fleet view's data (its picture is maze.js): every ghost or builder at work, each on the track from ticket to live, at the stop its
 // work has reached, and how many cards wait at each stop. From the same answers as the rest (the Command Center's
 // cards, the store's flow, and this session's own work). Pure: the view animates; this only says where.
 
@@ -21,8 +21,6 @@ const name = (title) => {
   return words && !/^[A-Z][A-Z0-9]{0,11}-[0-9]+$/.test(words) ? words : null
 }
 
-const STOP_AT = Object.fromEntries(STOPS.map((stop, index) => [stop.key, index]))
-
 // A card's stop, from the words the store gives its state (phrase) and who moves it next.
 export function stopOfCard(card) {
   const words = `${card?.phrase ?? card?.state ?? ""}`.toLowerCase()
@@ -30,7 +28,8 @@ export function stopOfCard(card) {
   if (/merg/.test(words)) return "line"
   if (/check|\bci\b/.test(words)) return "ci"
   if (/pull request/.test(words)) return "pr"
-  if (/writ|fix|build|work/.test(words)) return "writing"
+  // A ghost has it, and the store gives no step ("A ghost is on it"): counted with the ones a ghost works on.
+  if (/writ|fix|build|work|sandbox/.test(words) || (card?.mover === "ghost" && !/start|queue/.test(words))) return "writing"
   return "ticket"
 }
 
@@ -52,7 +51,8 @@ export function blockedWord(reason) {
   return text.split(/\W+/).find(Boolean) ?? "blocked"
 }
 
-// { stops: [{ key, label, count }], ghosts: [{ key, job, title, stop, waiting, blocked, reason, mine }] }.
+// { stops: [{ key, label, count, busy }], ghosts: [{ key, job, title, stop, waiting, blocked, reason, mine, liveAt }] }.
+//   busy: more waits there than goes live in a day.
 //   counts: the cards and changes waiting at each stop (queued and working from the cards, the middle from the
 //   flow, live today), the same numbers as the Company block.
 //   ghosts: this session's own work first (all of it, `mine`), then the company's cards moving now (a ghost, the
@@ -71,14 +71,15 @@ export function fleetView({ view = null, tickets = null, work = [], most = 24 } 
   const mine = work.map((item) => ({
     key: item.key,
     route: item.open?.route ?? null,
-    job: item.kind === "builder" ? "builder" : null,
+    job: item.ghost ?? (item.kind === "builder" ? "builder" : null),
     title: name(item.title),
     stop: stopOfStep(item.status?.step),
-    // Waiting at its step, or behind others in the merge line.
-    waiting: Boolean(item.status?.waiting) || (item.status?.step === "line" && /^waiting/.test(item.status?.detail ?? "")),
+    // Waiting at its step, for a review, or behind others in the merge line.
+    waiting: Boolean(item.status?.waiting) || item.status?.step === "review" || (item.status?.step === "line" && /^waiting/.test(item.status?.detail ?? "")),
     blocked: item.status?.blocked ? blockedWord(item.status.blocked) : null,
     reason: item.status?.blocked ?? item.status?.detail ?? null,
     mine: true,
+    liveAt: item.times?.live ?? null,
   }))
   const now = tickets?.groups?.find((group) => group.key === "now")?.cards ?? []
   const moving = now
@@ -90,7 +91,7 @@ export function fleetView({ view = null, tickets = null, work = [], most = 24 } 
       job: card.ghost ?? null,
       title: name(card.title),
       stop: stopOfCard(card),
-      waiting: card.mover === "reviewer",
+      waiting: card.mover === "reviewer" || /^waiting/i.test(card.state ?? ""),
       blocked: null,
       reason: card.state ?? null,
       mine: false,
@@ -103,21 +104,7 @@ export function fleetView({ view = null, tickets = null, work = [], most = 24 } 
   const ghosts = [...own, ...moving.filter(once)].slice(0, Math.max(own.length, most))
   // The store counts no stop for open pull requests or checks: there, the ghosts known to be at it.
   for (const key of ["pr", "ci"]) counts[key] = ghosts.filter((one) => one.stop === key).length || null
-  return { stops: STOPS.map((stop) => ({ ...stop, count: counts[stop.key] })), ghosts }
-}
-
-// What moved between two readings, for the view's one-off effects: { key: "arrived" | "moved" | "live" | "blocked" | "gone" }.
-export function movesOf(before, after) {
-  const was = new Map((before?.ghosts ?? []).map((one) => [one.key, one]))
-  const moves = {}
-  for (const one of after?.ghosts ?? []) {
-    const old = was.get(one.key)
-    if (!old) moves[one.key] = "arrived"
-    else if (one.stop === "live" && old.stop !== "live") moves[one.key] = "live"
-    else if (one.blocked && !old.blocked) moves[one.key] = "blocked"
-    else if (STOP_AT[one.stop] !== STOP_AT[old.stop]) moves[one.key] = "moved"
-    was.delete(one.key)
-  }
-  for (const key of was.keys()) moves[key] = "gone"
-  return moves
+  const slow = (key) => view?.stages?.find((one) => one.key === key)?.health === "blocked"
+  const busy = { ticket: slow("queued"), review: slow("review"), line: slow("merge") }
+  return { stops: STOPS.map((stop) => ({ ...stop, count: counts[stop.key], busy: Boolean(busy[stop.key]) })), ghosts }
 }

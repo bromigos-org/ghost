@@ -407,14 +407,20 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   report older than an hour says that it is unknown, never that a ghost is free; a number the report leaves out is "?". Hover for what each
   counts; a click on the first opens the ghosts at work, on the others why it waits. Under 44 lines the counts stay
   and the drawing goes.
-- **The fleet, live.** `/fleet`, or "Fleet" in the command list, shows every ghost and builder at work as a small
-  ghost (ghost's own mark, in its job's colour) drifting along a track from ticket to live: writing, PR, review,
-  CI, the merge line. Each stop shows how many wait there. A ghost glides on when its work moves, shows `…` while
-  it waits, flickers red with one word when it is blocked (`!CI`, `!stuck`), and fades out with a sparkle when
-  its change goes live. Yours come first. ↑↓ picks one, Enter opens it, `s` folds the view into a strip above
-  the prompt ("Fleet strip: show or hide" in the command list keeps it there). At most four frames a second, and
-  only while it is on screen; `GHOST_REDUCED_MOTION=1` or `REDUCE_MOTION` stops the motion, and `NO_COLOR` the
-  colour (every state keeps its glyph and word).
+- **The fleet, live.** `/fleet`, or "Fleet" in the command list, draws the fleet as a maze of seven rooms, one for
+  each step: ticket, writing, pull request, review, checks, merge line, live today. A ghost stands in the room its
+  work has reached: `>_` working, `--` waiting, `!!` blocked (its room turns red and says why), `OK` live today; `*`
+  is work this session started. Beside a room's name is how many the store counts there, amber when more wait than go
+  live in a day, `?` when the store gives no number. The more ghosts, the smaller they are drawn; `+12 more` when a
+  room can't hold them. On the left, the open tickets that wait for somebody, a bar for each: Enter or a click on one
+  opens the list of what waits and why. Under them, what stands in another room than when you last looked, and your
+  own work; from 190 columns, a list of all the work beside the maze. The arrow keys, Tab or the pointer pick a thing
+  and the line at the foot says what it is; Enter opens it (a ghost its page, a room its list, why it waits, or what
+  went live), Esc goes back. What moved since the last look goes its way through the rooms once; nothing else moves,
+  and nothing at all with `GHOST_REDUCED_MOTION=1`, `REDUCE_MOTION` or animations off, or while the terminal is not in
+  front. Under 120 columns or 36 lines the same facts stand in words and bars; `p` switches to them in any window, and
+  ghost keeps that. `s` folds the view into a strip above the prompt ("Fleet strip: show or hide" in the command list
+  keeps it there). `NO_COLOR` takes the colour (every state keeps its sign and word).
 - **Work I started.** Each builder and ticket this session started (a `start_builder` or `file_ticket` it called,
   ghost's own `ticket` tool, a pull request its jobs opened with the GitHub CLI), first in the sidebar, with a
   rail of its steps from filed to live: started, writing, PR, review, CI (checks done of all), the merge line

@@ -1,8 +1,8 @@
 // The /fleet view's data: which stop each ghost or builder is at on the track from ticket to live, the counts at
-// each stop, one word for a blocked one, and what moved between two readings.
+// each stop, and one word for a blocked one. Its picture: maze.test.js.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { blockedWord, fleetView, movesOf, STOPS, stopOfCard, stopOfStep } from "../src/index.js"
+import { blockedWord, fleetView, STOPS, stopOfCard, stopOfStep } from "../src/index.js"
 
 test("the track's seven stops, ticket to live", () => {
   assert.deepEqual(STOPS.map((stop) => stop.key), ["ticket", "writing", "pr", "review", "ci", "line", "live"])
@@ -17,6 +17,10 @@ test("a card's stop from the words of its state and who moves it next", () => {
   assert.equal(stopOfCard({ state: "Checks running" }), "ci")
   assert.equal(stopOfCard({ state: "Merging" }), "line")
   assert.equal(stopOfCard({}), "ticket")
+  // The store gives no step: a ghost has it, so it is not a ticket still waiting for one.
+  assert.equal(stopOfCard({ state: "A ghost is on it", mover: "ghost" }), "writing")
+  assert.equal(stopOfCard({ state: "Waiting for sandbox", mover: "ghost" }), "writing")
+  assert.equal(stopOfCard({ state: "Waiting for checks", mover: "ghost" }), "ci")
 })
 
 test("a work item's step folds onto the track: merged and pinned are still on their way to live", () => {
@@ -63,12 +67,6 @@ test("the fleet: this session's own work first, then the ghosts moving now; the 
   assert.equal(fleetView({ view, tickets, work, most: 3 }).ghosts.length, 3)
   assert.deepEqual(fleetView().ghosts, [])
   assert.ok(fleetView().stops.every((stop) => stop.count === null))
-})
-
-test("what moved between two readings: arrived, moved, went live, blocked, gone", () => {
-  const before = { ghosts: [{ key: "a", stop: "pr" }, { key: "b", stop: "line" }, { key: "c", stop: "ci" }, { key: "d", stop: "writing" }, { key: "e", stop: "review" }] }
-  const after = { ghosts: [{ key: "a", stop: "review" }, { key: "b", stop: "live" }, { key: "c", stop: "ci", blocked: "CI" }, { key: "e", stop: "review" }, { key: "f", stop: "ticket" }] }
-  assert.deepEqual(movesOf(before, after), { a: "moved", b: "live", c: "blocked", d: "gone", f: "arrived" })
 })
 
 test("the same work once, by its session, never by its title; two cards with one title are two", () => {
