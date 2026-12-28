@@ -390,3 +390,17 @@ test("a monitor whose time runs out while it is being started again is ended and
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a running monitor will wake its session; one that ended or was stopped will not", async () => {
+  const { monitors, events } = setup()
+  const start = (command) => monitors.execute({ action: "start", command, description: "x" }, { sessionID: "ses_1", agent: "lead", folder: process.cwd() })
+  await start("sleep 0.2")
+  assert.equal(monitors.wakes("ses_1"), true)
+  assert.equal(monitors.wakes("ses_2"), false)
+  await until(() => !monitors.wakes("ses_1"), "the monitor ended")
+  await start("trap '' TERM; sleep 30")
+  assert.equal(monitors.wakes("ses_1"), true)
+  await monitors.execute({ action: "stop", id: events.at(-1).data.monitor }, { sessionID: "ses_1" })
+  assert.equal(monitors.wakes("ses_1"), false, "at once, though its command still ends")
+  monitors.stopAll()
+})

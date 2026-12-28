@@ -414,6 +414,8 @@ runs commands:
   monitor runs for 30 minutes unless `timeoutMinutes` says otherwise (at most a week, 10080), and one that wakes
   its session more than 20 times a minute is stopped. `ghost run` does not wait for a monitor, so use a
   background shell there.
+- **A session that waits is left alone.** While a monitor, a background command, a job it handed out or a session it
+  asked will wake it, ghost doesn't remind it of open items on its to-do list. It does once nothing is left to wait for.
 - **Monitors outlast a restart.** Each running monitor is written down in
   `$XDG_STATE_HOME/ghost-shift/monitors.json` (readable by you only). When ghost closes (the TUI, `ghost serve`,
   an update or a crash), its monitors stop but stay written down, and the next ghost that holds the control

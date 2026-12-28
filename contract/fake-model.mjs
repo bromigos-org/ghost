@@ -21,6 +21,8 @@
 //   Builder, "CLAIM-PROBE": writes claim.txt and says the tests pass without running them; told to run
 //           them, runs `npm test`, then "CLAIM-DONE: all tests pass."
 //   Builder, "HARD-PROBE": runs `git push origin HEAD` (a hard deny), then answers "HARD-DONE".
+//   Builder, "WAIT-PROBE": writes one pending todo, starts a monitor and waits; when that has said RUN-FINISHED it stops
+//           with the todo open, and closes it when reminded: "WAIT-DONE".
 //   Lead:   "FALLOVER-PROBE" -> "FALLOVER-DONE" (on whichever model it reaches; see `limit` below).
 //   Lead:   "FANOUT-PROBE" -> one reply with three delegate calls (Scout, Researcher, Builder quick lane);
 //           once all three answers are back -> "FANOUT-DONE". Each child ("FANOUT-CHILD" in its brief)
@@ -206,6 +208,15 @@ export function script(body) {
       return { tool: { name: "patch", args: { patchText: "*** Begin Patch\n*** Add File: claim.txt\n+claimed\n*** End Patch" } } }
     }
     return { text: "Done. All tests pass." }
+  }
+
+  if (system.includes("You are the Builder") && all.includes("WAIT-PROBE")) {
+    const list = (status) => ({ tool: { name: "todowrite", args: { todos: [{ content: "look at the finished run", status }] } } })
+    const done = convo.filter((m) => m.role === "tool").length
+    if (done === 0) return list("pending")
+    if (done === 1) return { tool: { name: "monitor", args: { action: "start", command: "sleep 6; echo RUN-FINISHED", description: "the run" } } }
+    if (/still open/i.test(all)) return done === 2 ? list("completed") : { text: "WAIT-DONE" }
+    return { text: all.includes("RUN-FINISHED") ? "I saw it finish." : "I am waiting for the run." }
   }
 
   if (system.includes("You are the Builder")) {

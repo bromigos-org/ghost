@@ -14,7 +14,7 @@
 //      listed one runs (the fake stdio server is contract/fake-mcp.mjs);
 //   2f. the Scout's shell runs plain searches and refuses what would write a file or start a program;
 //   3. the layer's keep-going behaviour fires from the documented event stream: a run that stops with an
-//      open todo gets a reminder and finishes it;
+//      open todo gets a reminder and finishes it, and one that waits for its monitor gets it only after that;
 //   4. the control socket: it is private to the user; a session started over it runs in ASK mode; its
 //      permission requests and question reach the event stream typed, with the options ghost offers; an
 //      answer that picks anything else is refused; "always" adds a session-only rule (nothing is saved for
@@ -307,6 +307,13 @@ export async function runContract(channel = "pin", { keep = false, log = console
     await api("POST", `/api/session/${buildID}/prompt`, { text: "Start the contract work." })
     const finished = await until("the reminded run", async () => ((await messagesText(buildID)) ?? "").includes("ALL-DONE"), { timeout: 60_000 }).catch(() => false)
     check("a run that stops with an open todo is reminded and finishes it", finished)
+    const waits = await api("POST", "/api/session", { agent: "builder", title: "contract: waiting" })
+    const waitsID = waits.data?.id ?? waits.id
+    await api("POST", `/api/session/${waitsID}/prompt`, { text: "WAIT-PROBE: look at the run when it has finished." })
+    const waited = await until("the run after the wait", async () => ((await messagesText(waitsID)) ?? "").includes("WAIT-DONE"), { timeout: 60_000 }).catch(() => false)
+    const turns = model.requests.concat(desk.server.requests ?? []).map((r) => JSON.stringify(r.body)).filter((body) => body.includes("WAIT-PROBE"))
+    const early = turns.filter((body) => /still open/i.test(body) && !body.includes("<monitor id="))
+    check("a session that waits for its monitor is not reminded, and is once the monitor is done", waited && early.length === 0, waited ? `${early.length} reminders while it waited` : "it was never reminded")
 
     // 4. The control socket.
     await controlChecks({ check, project, eventsDir, runtime, api })

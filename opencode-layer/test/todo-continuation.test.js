@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import plugin from "../server.js"
+import { answersWakes } from "../../packages/session/src/index.js"
 import { fakeHost, tempDir } from "./fake-host.js"
 
 const todos = (...items) => ({ todos: items.map(([content, status]) => ({ content, status })) })
@@ -107,4 +108,85 @@ test("the stop is said once in the run's output", async () => {
   assert.equal(sent.length, 3)
   assert.equal(notices.length, 1)
   assert.match(notices[0], /stopped reminding about 1 open todo \(3 idles in a row with nothing done\)/)
+})
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+test("waits while ghost knows of something that will wake the session, and only that session", async (t) => {
+  const host = await setup()
+  const open = todos(["a", "pending"])
+  await host.call("todowrite", open, todowrite)
+  await host.call("todowrite", open, todowrite, { sessionID: "ses_2" })
+  let running = true
+  t.after(answersWakes((session) => (session === "ses_1" && running ? "a monitor" : null)))
+  t.after(answersWakes(() => { throw new Error("can't tell") }))
+  for (let i = 0; i < 8; i++) assert.equal(await host.idle(), false)
+  assert.equal(await host.idle({ sessionID: "ses_2" }), true, "another session is reminded")
+  running = false
+  assert.equal(await host.idle(), true, "the waits used up no reminder")
+})
+
+test("what it waited for is gone and nothing woke it: the reminder comes then, once", async (t) => {
+  const host = await setup({ againMs: 20 })
+  await host.call("todowrite", todos(["a", "pending"]), todowrite)
+  let running = true
+  t.after(answersWakes(() => (running ? "a monitor" : null)))
+  assert.equal(await host.idle(), false)
+  await wait(100)
+  assert.equal(host.synthetic.length, 0)
+  running = false
+  for (let i = 0; i < 100 && !host.synthetic.length; i++) await wait(10)
+  await wait(100)
+  assert.equal(host.synthetic.length, 1)
+})
+
+test("a session that was woken is not looked at again for the wait before", async (t) => {
+  const host = await setup({ againMs: 20 })
+  await host.call("todowrite", todos(["a", "pending"]), todowrite)
+  let running = true
+  t.after(answersWakes(() => (running ? "a monitor" : null)))
+  await host.idle()
+  running = false
+  await host.emit({ type: "session.execution.started", data: { sessionID: "ses_1" } })
+  await wait(150)
+  assert.equal(host.synthetic.length, 0, "it runs")
+})
+
+test("after the last reminder a message starts the count anew: the person's or another session's, not ghost's own", async () => {
+  const host = await setup()
+  const useUp = async () => {
+    let sent = 0
+    while (await host.idle()) {
+      sent++
+      await host.call("read", { path: "x" }, () => ({ content: "x" }))
+    }
+    return sent
+  }
+  const from = (kind) => ({ ghostShift: { from: { kind, name: "someone" } } })
+  await host.call("todowrite", todos(["a", "pending"]), todowrite)
+  assert.equal(await useUp(), 5)
+  await host.enqueue({ type: "user", payload: { text: "ghost: a job ended", metadata: from("ghost") } })
+  await host.enqueue({ type: "synthetic", payload: { text: "continue", metadata: { source: "opencode-layer" } } })
+  assert.equal(await useUp(), 0)
+  await host.enqueue({ type: "user", payload: { text: "go on" } })
+  assert.equal(await useUp(), 5)
+  await host.enqueue({ type: "synthetic", payload: { text: "ready", metadata: from("session") } })
+  assert.equal(await useUp(), 5)
+})
+
+test("work done since starts the count anew too: an item closed or a file changed", async () => {
+  const host = await setup()
+  await host.call("todowrite", todos(["a", "pending"], ["b", "pending"]), todowrite)
+  const useUp = async () => {
+    let sent = 0
+    while (await host.idle()) sent++
+    return sent
+  }
+  assert.equal(await useUp(), 3)
+  await host.call("todowrite", todos(["a", "in_progress"], ["b", "pending"]), todowrite)
+  assert.equal(await useUp(), 0, "a list written again is no work")
+  await host.call("todowrite", todos(["a", "completed"], ["b", "pending"]), todowrite)
+  assert.equal(await useUp(), 3)
+  await host.call("edit", { path: "x", oldString: "a", newString: "b" }, () => ({ content: "ok" }))
+  assert.equal(await useUp(), 3)
 })

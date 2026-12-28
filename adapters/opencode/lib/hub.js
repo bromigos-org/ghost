@@ -3,7 +3,7 @@
 // the event stream once, through one attached instance, and serves the control socket once.
 
 import { blankKeys } from "../../../packages/keys/src/index.js"
-import { createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
+import { answersWakes, createEventLog, jsonlSink, readEvents } from "../../../packages/session/src/index.js"
 import { controlPaths, createControl, isLive, makeForwarder, sessionInfo, startControlServer } from "../../../packages/control/src/index.js"
 import { createOpenCodeEngine } from "./engine.js"
 import { accountSwitched, createClaudeModels } from "./claude.js"
@@ -193,6 +193,16 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   // Messages between this computer's sessions (lib/talk.js); what waited while no ghost ran goes to ghost's sessions now.
   hub.talk = createTalkTool({ options, ctx: hub.ctx })
 
+  // What will wake a session that has gone quiet (packages/session wakes.js), the one place that knows it. OpenCode's own
+  // background shells and child sessions are the asker's to see; a job in line, one still starting, or one that runs in
+  // its own worktree without being a child is known only here.
+  const offWakes = answersWakes((session) => {
+    if (hub.monitors.wakes(session)) return "a monitor"
+    if (hub.children.running(session) + hub.children.queued(session) > 0) return "a job it handed out"
+    if (hub.talk?.wakes(session)) return "an answer from another session"
+    return null
+  })
+
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
   const offReviews = log.subscribe((event) => hub.reviews.seen(event))
@@ -340,6 +350,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         offTasks()
         offReviews()
         offMoves()
+        offWakes()
         hub.fallover?.close()
         hub.guard?.close()
         hub.runWait?.close()
