@@ -702,7 +702,7 @@ async function ownerProofChecks({ check, api, messagesText, runtime }) {
   const mine = programs === null ? null : ((await answer("EXA-3")) ?? "").split(" | ")
   check(
     "after another program's message the Lead's builder calls go unsigned, and signed again after the person's next one",
-    programs !== null && programs.trim() === "PROOF=none | PROOF=none" && /From a-script, a program on this computer/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop"),
+    programs !== null && programs.trim() === "PROOF=none | PROOF=none" && /<ghost-message from=\\*"a-script/.test((await messagesText(id)) ?? "") && signed(mine?.[0], "start") && signed(mine?.[1], "stop"),
     programs === null ? `no answer (${JSON.stringify(sent.error ?? null)})` : `${programs} || ${mine?.join(" | ")}`,
   )
 }

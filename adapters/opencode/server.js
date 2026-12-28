@@ -37,7 +37,8 @@ import {
 } from "../../packages/jobs/src/index.js"
 import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
 import { DELEGATE_INPUT, renderBrief, REVIEW_JOBS, validateBrief } from "../../packages/delegate/src/index.js"
-import { STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
+import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
+import { ownWords, sendersMessage } from "./lib/senders.js"
 import { instructionText, real, rootOf } from "../../packages/trust/src/index.js"
 import { CLAUDE_PACKAGE } from "./lib/claude.js"
 import { hubFor } from "./lib/hub.js"
@@ -416,10 +417,12 @@ export async function setup(ctx) {
 
 // An inbound steer (core/session's message) applied to a live session. The control socket's `steer`
 // method calls this; a later account sync will too.
-export async function applySteer(ctx, steer, { provider = "lab", log, servers = null } = {}) {
+export async function applySteer(ctx, steer, { provider = "lab", log, servers = null, pending = null } = {}) {
   const problems = validateSteer(steer)
   if (problems.length) throw new Error(`bad steer: ${problems.join("; ")}`)
   await log?.emit(steer.session, "steer.received", { steer }, { actor: steer.from === "remote" ? "remote" : "person" })
+  // What a mirrored session's own tool added since comes first, as before the person's message (the prompt hook, which these don't pass).
+  if (steer.kind === "message" && steer.by) return ctx.session.synthetic(sendersMessage(steer.session, steer.text, senderOf(steer), { before: (await pending?.(steer.session)) ?? "" }))
   if (steer.kind === "message") return ctx.session.prompt({ sessionID: steer.session, text: steer.text, delivery: "steer" })
   if (steer.kind === "stop") return ctx.session.interrupt({ sessionID: steer.session })
   // With named servers, "desk/qwen3:8b" is that server's model.
@@ -541,7 +544,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       .catch(() => {})
     const text = renderBrief(input) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : "") + (left ? `\n${leftNote(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
-    await ctx.session.prompt({ sessionID: childID, text })
+    await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID
   }
 
@@ -552,7 +555,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   // To the Lead after its call has ended: why a job that waited did not start.
   const tell = async (said) => {
     translator?.expectMessage(context.sessionID, said, "ghost")
-    await ctx.session.prompt({ sessionID: context.sessionID, text: said })
+    await ctx.session.prompt({ sessionID: context.sessionID, text: said, metadata: ownWords() })
   }
   const go = async () => {
     let queued = false

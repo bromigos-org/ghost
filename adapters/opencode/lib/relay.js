@@ -4,6 +4,8 @@
 // runs as a session of the worktree's folder, not a child, and ghost brings its answer back to the caller
 // itself when its run ends, the way OpenCode does for a child: the caller's next turn starts with it (`watch`).
 
+import { ownWords } from "./senders.js"
+
 export function createRelay({ ctx, translator, log }) {
   const watched = new Map() // job session -> { caller, name, tree }
   const noted = new Map() // child job session in a worktree -> { caller, tree }
@@ -34,7 +36,7 @@ export function createRelay({ ctx, translator, log }) {
       ].join("\n")
       translator?.expectMessage(info.caller, text, "ghost")
       await log?.emit(info.caller, "job.returned", { child: session, outcome, worktree: info.tree.directory, branch: info.tree.branch }).catch(() => {})
-      await ctx().session.prompt({ sessionID: info.caller, text })
+      await ctx().session.prompt({ sessionID: info.caller, text, metadata: ownWords() })
       return true
     },
   }

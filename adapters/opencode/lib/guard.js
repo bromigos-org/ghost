@@ -14,6 +14,7 @@ import { createGuard, guardMessage } from "../../../packages/guard/src/index.js"
 import { getJob, isLab, parseRung, pickId, resolve } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import { waitsInRun } from "./runwait.js"
+import { ownWords } from "./senders.js"
 
 export function createGuardRunner({ ctx, provider, log, translator, fallover = null, servers = serverMap({}, provider), available = () => null, engines = () => new Set(), models = {}, options = {} }) {
   const guard = createGuard(options)
@@ -22,7 +23,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
 
   const say = async (session, text) => {
     translator?.expectMessage(session, text, "ghost")
-    await ctx().session.prompt({ sessionID: session, text })
+    await ctx().session.prompt({ sessionID: session, text, metadata: ownWords() })
   }
 
   // A stronger model for the job: its chain without the lab's models, the current one, or an out plan.

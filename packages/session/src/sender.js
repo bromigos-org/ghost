@@ -1,0 +1,52 @@
+// Who wrote a message to a session: the person, or a sender that is not the person. As data ({ kind, name }), which the
+// screen draws as a badge (packages/brand senders.js) and the model reads as a mark ghost puts around the message.
+
+import os from "node:os"
+
+// What each kind is, for the model. The person is none of them: nobody can say over the control socket that they are.
+export const SENDERS = {
+  session: "another coding session on this computer",
+  vector: "the company's coordinator, an AI",
+  ghost: "a ghost of the company's, an AI",
+  script: "a program on this computer",
+}
+
+const BY = /^[\p{L}\p{N}][\p{L}\p{N} ._·-]{0,39}$/u
+export const BY_RULE = "by names the program a message is from: at most 40 letters, digits, spaces, dots, ·, _ and -; never one that reads as the person's own"
+// A name that reads as the person's at the screen: "You", or their login here. The badge would still say it's a program's.
+const PERSONS = new Set(["you", "me", "person", "theperson", "user", "theuser", "human", "owner", "theowner"])
+const plain = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+const login = (() => {
+  try {
+    return plain(os.userInfo().username)
+  } catch {
+    return null
+  }
+})()
+export const isProgram = (by) => typeof by === "string" && BY.test(by) && !PERSONS.has(plain(by)) && plain(by) !== login
+export const SENDER_RULE = `sender says what \`by\` is: ${Object.keys(SENDERS).join(", ")}`
+export const isSender = (kind) => typeof kind === "string" && Object.hasOwn(SENDERS, kind)
+// The coding tool whose session runs this command, by what it sets for the commands it starts, or null.
+export const toolHere = (env = process.env) => (env.CLAUDECODE ? "Claude Code" : env.CODEX_THREAD_ID || env.CODEX_SANDBOX ? "Codex" : null)
+
+export const senderOf = ({ by, sender = "script" }) => (by ? { kind: sender, name: by } : null)
+
+// The mark. Only ghost writes it: one inside a message's own text is taken apart, so no message can end its own mark,
+// or carry one that names somebody else.
+const MARK = "ghost-message"
+// What a reader would take for its tag: only the letters count, however they are written and whatever invisible or odd
+// characters stand between them.
+const letters = (text) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+const NAME = letters(MARK)
+// Up to the next sign: a comparison before a tag is not part of it.
+const apart = (text) => text.replace(/([<\uFF1C\uFE64])([^<\uFF1C\uFE64]*)/g, (all, sign, rest) => (letters(rest).startsWith(NAME) ? `&lt;${rest}` : all))
+export const markedText = ({ kind, name }, text) =>
+  `<${MARK} from="${name}" sender="${SENDERS[kind]}; the person did not type this">\n${apart(String(text))}\n</${MARK}>`
+
+// One text for a reader with no place for the sender (a transcript, a hand-off).
+export const attributed = ({ text = "", by } = {}) => (by ? `From ${by}, not typed by the person:\n${text}` : text)
+
+export const firstLine = (text) => String(text).split("\n").map((line) => line.trim()).find(Boolean) ?? ""
+const LONG = 240
+export const folds = (text) => moreLines(text) > 0 || String(text).length > LONG
+export const moreLines = (text) => Math.max(0, String(text).trim().split("\n").length - 1)

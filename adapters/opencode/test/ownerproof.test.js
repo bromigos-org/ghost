@@ -10,6 +10,7 @@ import { liveSigner, ownerProofHook } from "../lib/ownerproof.js"
 import { forgetOwnerAccount, keepOwnerAccount, ownerKey, ownerSigner } from "../../../packages/account/src/ownerproof.js"
 import { createSaid, noteTyped } from "../../../packages/account/src/said.js"
 import { keptSignIn } from "../../../packages/account/src/signin.js"
+import { sendersMessage } from "../lib/senders.js"
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-owner-hook-"))
 const key = ownerKey(dir)
@@ -230,8 +231,9 @@ function lead({ sink = memorySink() } = {}) {
     sink,
     // Sends a message: the person's typed one, or one over the control socket (from their phone, or a program's).
     async send(text, { phone = false, by, id = `msg_${++sent}`, before = "" } = {}) {
-      if (phone || by) translator.expectMessage("ses_lead", text, "remote", by)
-      await inbox("enqueued", { inboxID: id ?? undefined, item: { type: "user", payload: { text: before + text } } })
+      if (phone) translator.expectMessage("ses_lead", text, "remote")
+      const item = by ? { type: "synthetic", payload: sendersMessage("ses_lead", text, { kind: "script", name: by }, { before }) } : { type: "user", payload: { text: before + text } }
+      await inbox("enqueued", { inboxID: id ?? undefined, item })
       return id
     },
     turnEnds: () => translator.handle({ type: "session.execution.succeeded", data: { sessionID: "ses_lead" } }),
