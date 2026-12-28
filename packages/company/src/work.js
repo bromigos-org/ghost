@@ -5,7 +5,8 @@
 // What counts as started here, by the tool call that did it:
 //   an MCP `act` call to start_builder        a builder on a card ({ card, builder_id } in its answer); the call
 //                                             made directly, or from JavaScript in OpenCode's Code Mode `execute`
-//   an MCP `act` call to file_ticket          a ticket a ghost will pick up ({ ref, url, title })
+//   an MCP `act` call to file_ticket          a ticket a ghost will pick up ({ ref, url, title }); from JavaScript, each
+//                                             one it filed, also when the code returned no more than their numbers
 //   ghost's own `ticket` tool                 the same, filed through ghost's ticket service
 //   a shell command that runs `gh pr create`  the pull request it opened (the address gh prints)
 // Nothing else a tool printed is taken for this session's work: a pull request a command only read about is
@@ -94,7 +95,8 @@ export function opened(part) {
     collect(text, answers)
     // Each answer belongs to one call: two builders on one card in the same code are two answers, two builders.
     const used = new Set()
-    return calls.flatMap((call) => fromAct(call, answers, at, used))
+    const filed = ticketsFiled(calls.filter((call) => call.tool === "file_ticket"), answers, text)
+    return calls.flatMap((call) => fromAct(call, filed.has(call) ? [filed.get(call)] : answers, at, used))
   }
   if (name === "ticket") {
     // Only a ticket it filed ("Filed ACME-12 in ..."): not a preview, one already there, or one refused.
@@ -119,6 +121,27 @@ export function opened(part) {
     return pr ? [{ kind: "pr", key: `pr:${pr}`, pr, title: null, url: prUrl(pr), at }] : []
   }
   return []
+}
+
+// Which ticket each filing of a script is: Map call -> { ref, title, ... }. By title first. A script often returns less than
+// the answers, or only the numbers: what is left over is matched in the order it was filed, and only where there are as many
+// tickets as filings left, so that a ticket the script merely read never passes for one it filed.
+const TICKET_REF = /\b(?!(?:GPT|UTF|SHA|ISO|RFC)-)[A-Z][A-Z0-9]{0,11}-[1-9][0-9]{0,8}\b/g
+const isRef = (value) => typeof value === "string" && new RegExp(`^(?:${TICKET_REF.source})$`).test(value)
+function ticketsFiled(calls, answers, text) {
+  const found = new Map()
+  const seen = new Map() // ref -> its answer, the first with a title
+  for (const one of answers) if (isRef(one?.ref) && !(seen.has(one.ref) && (seen.get(one.ref).title || !one.title))) seen.set(one.ref, one)
+  const take = (call, one) => (found.set(call, { ...one, result: one.result ?? "filed" }), seen.delete(one.ref))
+  for (const call of calls) {
+    const one = [...seen.values()].find((answer) => call.arguments?.title && answer.title === call.arguments.title)
+    if (one) take(call, one)
+  }
+  const left = calls.filter((call) => !found.has(call))
+  const matched = new Set([...found.values()].map(({ ref }) => ref))
+  const refs = seen.size ? [...seen.values()] : [...new Set(text.match(TICKET_REF) ?? [])].filter((ref) => !matched.has(ref)).map((ref) => ({ ref }))
+  if (refs.length === left.length) left.forEach((call, index) => take(call, refs[index]))
+  return found
 }
 
 // One `act` call's thing, from the answers seen ({ ref, title } for file_ticket, { card, status } for start_builder).

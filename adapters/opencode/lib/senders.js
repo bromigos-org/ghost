@@ -21,7 +21,7 @@ export const ownWords = (name = "ghost") => ({ ghostShift: { from: { kind: "ghos
 
 // What ghost says about somebody or something (a helper it stopped, a job that didn't start), or passes on from a helper: on
 // the screen under their own name and mark, not ghost's. `text` is the model's, ids and all; the person sees `said`, never
-// the text. `end`: how a helper was ended ("overtime", "no_result"), which the crew list shows too. `quiet`: it is
+// the text (its ids as titles, lib/refs.js). `end`: how a helper was ended ("overtime", "no_result"), which the crew list shows too. `quiet`: it is
 // read with the next turn and starts none (lib/runwait.js).
 export const ghostsNote = (sessionID, text, { name, job = null, said = text, session = null, end = null, answer = false, monitor = null, quiet = false }, { now = Date.now } = {}) => {
   const shown = withoutIds(said)
@@ -31,7 +31,7 @@ export const ghostsNote = (sessionID, text, { name, job = null, said = text, ses
     sessionID,
     text,
     description: `${badgeOf(from, { job }).symbol} ${name} · ${clock(now())}  ${firstLine(shown)}${more ? `  + ${more} line${more === 1 ? "" : "s"}` : ""}`,
-    metadata: { ghostShift: { from, said: shown, note: { job, session, end, ...(answer ? { answer } : {}), ...(monitor ? { monitor } : {}) }, ...(quiet ? { quiet } : {}) } },
+    metadata: { ghostShift: { from, said, note: { job, session, end, ...(answer ? { answer } : {}), ...(monitor ? { monitor } : {}) }, ...(quiet ? { quiet } : {}) } },
     ...(quiet ? { resume: false } : {}),
   }
 }

@@ -17,7 +17,7 @@ import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile 
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
 import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
-import { TextRenderable } from "@opentui/core"
+import { TextAttributes, TextRenderable } from "@opentui/core"
 import { barLines } from "../../packages/company/src/index.js"
 import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/index.js"
 import { topicOf } from "../../packages/delegate/src/index.js"
@@ -29,10 +29,12 @@ import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
 import { startScreen as startLayout } from "../../packages/brand/src/start.js"
 import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 import { goesThere, openedFor } from "./lib/opened.js"
-import { endRows, messageRows } from "./lib/rows.js"
+import { activityRows, compactionRows, endRows, markdowns, messageRows } from "./lib/rows.js"
 import { claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
-import { callsOf, stepLines } from "./lib/doing.js"
-import { ticketTitles, titled } from "./lib/refs.js"
+import { activityRuns, callsOf, didOf, stepLines } from "./lib/doing.js"
+import { workLines } from "./lib/started.js"
+import { createTitles, refOf, refsIn, ticketTitles, titled, titledSpans } from "./lib/refs.js"
+import { dossierPath, readDossier } from "../../packages/account/src/dossiers.js"
 import { namedIn, OLD_LABEL, sentBy, withoutIds, wroteIt } from "./lib/senders.js"
 import { badgeOf, roleOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
@@ -188,16 +190,16 @@ function helpersOf(context, sessionID, { now, claims }) {
 
 // A job's latest steps, from its own session's messages: what each call does in words, the same ones in a row counted
 // together, and the first line of what it wrote. Newest last.
-function stepsOf(context, sessionID, limit, titleOf) {
+function stepsOf(context, sessionID, limit, titles) {
   const steps = []
   for (const message of context.data.session.message.list(sessionID) ?? []) {
     if (message?.type !== "assistant") continue
     for (const part of message.content ?? []) {
       if (part?.type === "tool") steps.push(...callsOf(part))
-      else if (part?.type === "text" && part.text?.trim()) steps.push({ said: titled(part.text.trim().split("\n")[0], titleOf) })
+      else if (part?.type === "text" && part.text?.trim()) steps.push({ said: titled(part.text.trim().split("\n")[0], titles) })
     }
   }
-  return stepLines(steps, { titleOf }).slice(-limit)
+  return stepLines(steps, { titleOf: titles.ticket }).slice(-limit)
 }
 
 // How long a helper has been at it, and how long without getting anywhere (packages/guard progressOf).
@@ -227,15 +229,7 @@ function Working(props) {
   const work = props.useWork(() => props.sessionID)
   const c = () => colours(props.context)
   const rows = createMemo(() => crewOf(props.context, props.sessionID).filter((row) => row.status === "running"))
-  // The tickets' titles, from the company's cards, read only while someone works, and from the work this session started.
-  const [groups, setGroups] = createSignal([])
-  const folder = createMemo(() => (rows().length ? props.context.data.session.get(props.sessionID)?.location?.directory : null))
-  createEffect(() => {
-    const where = folder()
-    if (where) onCleanup(untrack(() => props.feedFor(where).subscribe((state) => setGroups(state.tickets?.groups ?? []))))
-  })
-  const titles = createMemo(() => ticketTitles(groups(), work().items))
-  const titleOf = (key) => titles().get(key) ?? null
+  createEffect(() => props.titles.started(work().items))
   // The shared work tracker loads each job's messages, including the steps shown here.
   const depth = () => (rows().length === 1 ? 6 : rows().length === 2 ? 3 : 0)
   return (
@@ -250,7 +244,7 @@ function Working(props) {
                 <span style={{ fg: c().info }}> working</span>
                 {` · ${row.who.topic ?? withoutIds(goalOf(row))}`}
               </text>
-              <For each={depth() ? stepsOf(props.context, row.session.id, depth(), titleOf) : []}>
+              <For each={depth() ? stepsOf(props.context, row.session.id, depth(), props.titles) : []}>
                 {(step) => (
                   <text fg={c().ink3} wrapMode="none">
                     {"  "}
@@ -697,6 +691,9 @@ function WorkStarted(props) {
   const unavailable = () => state().state === "unavailable"
   const [over, hover] = createSignal(false)
   const visit = ticketVisitor(props.context)
+  const [open, setOpen] = createSignal(new Set())
+  const turn = (key) => setOpen((keys) => { const next = new Set(keys); if (!next.delete(key)) next.add(key); return next })
+  const lines = createMemo(() => workLines(items(), { words: (item) => workWords(item.status), open: open() }))
   return (
     <Show when={items().length || unavailable()}>
       <box flexShrink={0} marginTop={1}>
@@ -717,7 +714,16 @@ function WorkStarted(props) {
           <Show when={state().at}>{(at) => <text fg={c().amberText}>{`As of ${clock(at())}`}</text>}</Show>
         </Show>
         <Show when={!props.collapsed}>
-          <For each={items()}>{(item) => <WorkEntry item={item} c={c()} visit={visit} />}</For>
+          <For each={lines()}>{(line) => {
+            if (line.kind === "item") return <WorkEntry item={line.item} c={c()} visit={visit} />
+            if (line.kind === "group") return <text fg={c().ink2} wrapMode="none">{fit(line.words, 36)}</text>
+            if (line.kind === "more") return <FoldLine c={c()} toggle={() => turn(line.key)}>{line.open ? "  − less" : `  + ${line.count} more`}</FoldLine>
+            return (
+              <HoverRow c={c()} explain={[workTitle(line.item), stepsHint].join("\n")} visit={() => visit(line.item.open)}>
+                <text fg={c().ink} wrapMode="none">{`  ${fit(workTitle(line.item), 34)}`}</text>
+              </HoverRow>
+            )
+          }}</For>
         </Show>
       </box>
     </Show>
@@ -2279,30 +2285,112 @@ const BAR = { topLeft: "", bottomLeft: "", vertical: "┃", topRight: "", bottom
 function SentMessage(props) {
   const c = () => colours(props.context)
   const { from, note } = props
-  const said = withoutIds(props.said)
-  const more = moreLines(said)
-  const shut = () => folds(said) && !props.open()
+  const said = createMemo(() => titled(props.said, props.titles))
+  const more = () => moreLines(said())
+  const shut = () => folds(said()) && !props.open()
   const [over, setOver] = createSignal(false)
-  const rest = () => `${more ? `+ ${more} line${more === 1 ? "" : "s"}` : "+ the rest"}${props.hint() ? " · click or ctrl+x o" : ""}`
+  const rest = () => `${more() ? `+ ${more()} line${more() === 1 ? "" : "s"}` : "+ the rest"}${props.hint() ? " · click or ctrl+x o" : ""}`
   return (
     <box {...(props.bar ? { border: ["left"], borderColor: toneOf(props.context, from, note?.job), customBorderChars: BAR, paddingLeft: 2 } : {})} paddingRight={2} flexDirection="column" flexShrink={0}
       onMouseOver={() => setOver(true)} onMouseOut={() => setOver(false)}
-      onMouseUp={() => { if (folds(said) && !props.context.renderer.getSelection?.()?.getSelectedText()) props.toggle() }}>
+      onMouseUp={() => { if (folds(said()) && !props.context.renderer.getSelection?.()?.getSelectedText()) props.toggle() }}>
       <Badge context={props.context} from={from} note={note} at={props.at} />
-      <Show when={shut()} fallback={<text fg={c().ink2} wrapMode="word">{said.trim()}</text>}>
+      <Show when={shut()} fallback={<text fg={c().ink2} wrapMode="word">{said().trim()}</text>}>
         <box flexDirection="row" gap={2}>
-          <text ref={(node) => copiesAll(node, said)} fg={c().ink2} wrapMode="none" truncate flexShrink={1} minWidth={0}>{firstLine(said)}</text>
+          <text ref={(node) => copiesAll(node, said())} fg={c().ink2} wrapMode="none" truncate flexShrink={1} minWidth={0}>{firstLine(said())}</text>
           <text fg={over() ? c().ink : c().ink3} wrapMode="none" flexShrink={0} selectable={false}>{rest()}</text>
         </box>
       </Show>
-      <Show when={folds(said) && !shut()}><text fg={over() ? c().ink : c().ink3} flexShrink={0} selectable={false}>− less</text></Show>
+      <Show when={folds(said()) && !shut()}><text fg={over() ? c().ink : c().ink3} flexShrink={0} selectable={false}>− less</text></Show>
     </box>
   )
 }
 
+// Titles for the pages and tickets a session's words name (lib/refs.js): a page's from the company's store, a ticket's from
+// the company's open cards and the work this session started. The cards are read only once a ticket is named.
+function sessionTitles(context, feedFor) {
+  const [version, arrived] = createSignal(0)
+  const [groups, setGroups] = createSignal([])
+  const [items, started] = createSignal([])
+  const [wanted, want] = createSignal(false)
+  let folder = null
+  let off = null
+  const cards = createRoot((dispose) => {
+    onCleanup(() => off?.())
+    const memo = createMemo(() => ticketTitles(groups(), items()))
+    return Object.assign(() => memo(), { dispose })
+  })
+  const found = createTitles({
+    changed: () => arrived((n) => n + 1),
+    tickets: cards,
+    async loadPage({ company, id }) {
+      const source = await pageStore(folder, () => true)
+      return source ? readDossier(id, await source.get(dossierPath(company ?? source.company, id))).title : null
+    },
+  })
+  return {
+    started,
+    version: () => [version(), cards()],
+    page: (ref) => (version(), found.page(ref)),
+    ticket: (key) => (untrack(wanted) || queueMicrotask(() => want(true)), found.ticket(key)),
+    cardOf: (key) => groups().flatMap((group) => [...(group.cards ?? []), ...(group.movers ?? []).flatMap((mover) => mover.cards ?? [])]).find((card) => card.ref === key) ?? items().find((item) => item.card === key)?.open ?? null,
+    // The session on the screen: its folder says which company.
+    follow(session) {
+      const where = context.data.session.get(session)?.location?.directory ?? null
+      if (where !== folder) {
+        off?.()
+        off = null
+        folder = where
+      }
+      if (folder && !off && untrack(wanted)) off = feedFor(folder).subscribe((state) => setGroups(state.tickets?.groups ?? []))
+    },
+    close: () => cards.dispose(),
+  }
+}
+
+// A page of the company's, its words read here: BRODEC draws it whole, with its live parts.
+function Page(props) {
+  const { context, close, data } = props
+  const c = () => colours(context)
+  const [shown, show] = createSignal({ title: data.title ?? "A page", text: "Reading…" })
+  let open = true
+  onCleanup(() => { open = false })
+  void pageStore(data.folder, () => open)
+    .then(async (source) => source && readDossier(data.id, await source.get(dossierPath(data.company ?? source.company, data.id))))
+    .then((page) => page && open && show(page))
+    .catch((error) => open && show({ ...shown(), text: `It can't be read now: ${error.message || error}` }))
+  // Its title and its line about stand above already.
+  const words = () => shown().page_id ? shown().text.split("\n").slice(shown().about ? 3 : 1).join("\n").trim() : shown().text
+  let list
+  const move = (by) => list?.scrollBy(by)
+  const copy = () => {
+    const done = context.renderer.copyToClipboardOSC52?.(`page:${data.company ? `${data.company}/` : ""}${data.id}`)
+    context.ui.toast.show({ title: "Page", message: done ? "Its id is copied" : "This terminal can't take a copy", variant: "info", duration: 4000 })
+  }
+  const keys = { up: () => move(-1), k: () => move(-1), down: () => move(1), j: () => move(1), pageup: () => move(-20), pagedown: () => move(20), c: copy, escape: close }
+  context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen, commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })) }))
+  return (
+    <box width="100%" height="100%" paddingX={2} paddingTop={1} backgroundColor={c().s1}>
+      <text fg={c().ink} flexShrink={0} wrapMode="word"><b>{shown().title}</b></text>
+      <Show when={shown().about}><text fg={c().ink2} flexShrink={0} wrapMode="word">{withoutIds(shown().about)}</text></Show>
+      <scrollbox ref={list} flexGrow={1} flexBasis={0} marginY={1} scrollX={false}>
+        <text fg={c().ink} wrapMode="word">{titled(words(), props.titles)}</text>
+      </scrollbox>
+      <text fg={c().ink2} flexShrink={0} wrapMode="none">↑↓ PgUp/Dn scroll   c copy its id   Esc back</text>
+    </box>
+  )
+}
+
+const PAGE = "ghost.page"
+function registerPage(context, titles) {
+  const { router } = context.ui
+  const isOpen = () => router.current().type === "plugin" && router.current().name === PAGE
+  return router.register({ name: PAGE, render: ({ data }) => <Page context={context} titles={titles} data={data} isOpen={isOpen} close={() => router.navigate({ type: "session", sessionID: data.sessionID })} /> })
+}
+
 // Each message on the screen gets its badge: OpenCode's row is found by its message (lib/rows.js) and ghost's drawing put in
 // it. OpenCode's own line is only hidden, so whatever goes wrong here, or once ghost is gone, the screen is OpenCode's again.
-function senders(context, owner) {
+function senders(context, owner, titles) {
   const placed = new Map() // the row's node -> undo
   const [open, setOpen] = createSignal({ all: false, turned: new Set() }) // turned: the messages that are the other way round than `all`
   const [hinted, setHinted] = createSignal(null) // the session's first folded message, which says how to open it
@@ -2318,9 +2406,11 @@ function senders(context, owner) {
     } catch {}
   }
   // `hides`: the node of OpenCode's that ours stands for; `pad`: the row's own left edge while ours is there.
-  function put(host, draw, { hides = null, pad = null } = {}) {
+  // `first`: whether ours goes above what is in it, else where the hidden node stands.
+  function put(host, draw, { hides = null, pad = null, first = true } = {}) {
     createRoot((dispose) => {
       const ours = draw()
+      ours.ghosts = true
       const left = host.paddingLeft
       const off = () => {
         if (hides && !hides.isDestroyed) hides.visible = true
@@ -2331,7 +2421,7 @@ function senders(context, owner) {
         dispose()
       }
       try {
-        host.add(ours, 0)
+        host.add(ours, first ? 0 : Math.max(0, host.getChildren().indexOf(hides)))
         if (hides) hides.visible = false
         if (pad !== null) host.paddingLeft = pad
         placed.set(host, off)
@@ -2348,6 +2438,84 @@ function senders(context, owner) {
     placed.set(node, () => {
       if (!row.isDestroyed) row.visible = true
     })
+  }
+  // Pages and tickets in OpenCode's own words are drawn by their titles, and a click opens them. OpenCode's own links, to
+  // sessions, stay: its hook runs first, and its click is asked for all that isn't ours.
+  const visit = ticketVisitor(context)
+  const linked = new Map() // a Markdown node -> undo
+  function link(node) {
+    const { inlineHook: before, inlineHookFilter: filter } = node
+    const click = node._mouseListeners?.up
+    const hook = (spans, { syntaxStyle, conceal, tableCell, ...rest }) => {
+      const given = before ? before(spans, { syntaxStyle, conceal, tableCell, ...rest }) : spans
+      const style = syntaxStyle?.mergeStyles?.("markup.link.url") ?? {}
+      return titledSpans(given, { titles, conceal, tableCell, style: { fg: style.fg, attributes: (style.attributes ?? 0) | TextAttributes.UNDERLINE } })
+    }
+    node.inlineHook = hook
+    node.inlineHookFilter = ["_", "-"]
+    node.onMouseUp = (event) => {
+      const target = node.targetAt?.(event.x, event.y)
+      const ref = refOf(target)
+      if (!ref) return click ? click.call(node, event) : undefined
+      if (!event.isDragging || event.modifiers?.ctrl || event.modifiers?.alt || event.modifiers?.shift || context.renderer.getSelection?.()?.isStart !== true) return
+      event.stopPropagation()
+      const route = context.ui.router.current()
+      const session = context.data.session.get(route.sessionID)
+      if (ref.page) return context.ui.router.navigate({ type: "plugin", name: PAGE, data: { ...ref.page, title: titles.page(ref.page), folder: session?.location?.directory, sessionID: route.sessionID } })
+      visit(titles.cardOf(ref.ticket) ?? {})
+    }
+    linked.set(node, () => {
+      node.onMouseUp = click
+      if (before) node.inlineHook = before
+      node.inlineHookFilter = before ? filter : []
+    })
+  }
+  let drawnWith = null
+  function links() {
+    for (const node of [...linked.keys()]) if (node.isDestroyed) linked.delete(node)
+    for (const node of markdowns(context.renderer.root)) if (!linked.has(node)) link(node)
+    const now = titles.version()
+    if (drawnWith && now.every((one, i) => one === drawnWith[i])) return
+    drawnWith = now
+    for (const node of linked.keys()) node.rerunInlineHook((source) => refsIn(source).some((ref) => ref.page || ref.ticket))
+  }
+  // What a stretch of the Lead's work did, in words, where OpenCode counts its calls ("1 command, 73 tools"). Its line opens
+  // the calls as before.
+  const did = new Map() // the row's node -> the words it shows
+  function work(messages) {
+    const seen = new Set()
+    for (const { run, node, text } of activityRows(context.renderer.root, activityRuns(messages))) {
+      const words = didOf(run.calls)
+      if (!words) continue
+      seen.add(node)
+      if (did.has(node) && placed.has(node)) did.get(node)(words)
+      else {
+        const [said, say] = createSignal(words)
+        did.set(node, say)
+        put(node, () => <text fg={colours(context).ink3} wrapMode="word" flexShrink={1}>{said()}</text>, { hides: text, first: false })
+      }
+    }
+    for (const node of [...did.keys()])
+      if (!seen.has(node)) {
+        if (placed.has(node)) undo(node)
+        did.delete(node)
+      }
+  }
+  // OpenCode made the conversation shorter: one line for the person; the summary, which is for the model, on request.
+  function memory(messages) {
+    for (const { message, node, parts } of compactionRows(context.renderer.root, messages)) {
+      const ours = placed.has(node)
+      const shows = isOpen(message.id)
+      for (const part of parts) if (!part.ghosts) part.visible = shows
+      if (ours) continue
+      const at = clock(message.time?.created ?? Date.now())
+      put(node, () => <Memory context={context} at={at} message={() => context.data.session.message.list(context.ui.router.current().sessionID)?.find((one) => one.id === message.id) ?? message} open={() => isOpen(message.id)} toggle={() => turn(message.id)} />)
+      const undone = placed.get(node)
+      if (undone) placed.set(node, () => {
+        undone()
+        for (const part of parts) if (!part.isDestroyed) part.visible = true
+      })
+    }
   }
   function look() {
     for (const node of [...placed.keys()]) if (node.isDestroyed) undo(node)
@@ -2366,6 +2534,10 @@ function senders(context, owner) {
       if (saidAbout(message)) hide(node)
       else if (!placed.has(node)) put(node, () => <EndLine context={context} message={message} />, { hides: text })
     }
+    titles.follow(session)
+    links()
+    work(messages)
+    memory(messages)
     for (const { message, sent, node } of messageRows(context.renderer.root, messages)) {
       const { from, said, note } = sent ?? who(message)
       // The bar has its writer's colour; OpenCode's says which job answers, and is put back by it now and then.
@@ -2374,7 +2546,7 @@ function senders(context, owner) {
       const at = message.time?.created ?? Date.now()
       if (typeof said !== "string") put(node, () => <Badge context={context} from={from} at={at} />)
       else
-        put(node, () => <SentMessage context={context} from={from} said={said} note={note} at={at} bar={Boolean(sent)} open={() => isOpen(message.id)} toggle={() => turn(message.id)} hint={() => hinted() === message.id} />,
+        put(node, () => <SentMessage context={context} titles={titles} from={from} said={said} note={note} at={at} bar={Boolean(sent)} open={() => isOpen(message.id)} toggle={() => turn(message.id)} hint={() => hinted() === message.id} />,
           sent ? { hides: node.getChildren().find((line) => line.getChildren?.()[1]?.plainText === message.description), pad: 0 } : { hides: node.getChildren().find((line) => line.plainText === message.text) })
     }
   }
@@ -2388,7 +2560,19 @@ function senders(context, owner) {
   return () => {
     clearInterval(timer)
     for (const node of [...placed.keys()]) undo(node)
+    for (const [node, off] of linked) if (!node.isDestroyed) off()
   }
+}
+
+function Memory(props) {
+  const c = () => colours(props.context)
+  const [over, hover] = createSignal(false)
+  const running = () => props.message().status === "running"
+  return (
+    <box paddingLeft={3} onMouseUp={props.toggle} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)}>
+      <text fg={over() ? c().ink : c().ink3} wrapMode="none">{running() ? "Tidying up its memory…" : `${props.open() ? "▾" : "▸"} Tidied up its memory, ${props.at}${over() ? props.open() ? "  fold" : "  what it kept" : ""}`}</text>
+    </box>
+  )
 }
 
 // The session on screen, for ghost to say how to go on with it once OpenCode has quit (bin/ghost.mjs, packages/brand
@@ -2498,6 +2682,7 @@ export default {
       { id: "ghost.company.toggle", bind: "<leader>h", title: "Company: fold or open", group: "ghost", palette: true, run: toggle },
     ] }))
     const [strip, updateStrip] = context.storage.store("ghost.fleet.strip", { initial: { visible: false } })
+    const titles = sessionTitles(context, feedFor)
     const sessionOwner = { current: null } // what ghost draws among a session's messages is drawn with, as homeOwner is
     const offs = [
       registerTickets(context, feedFor, useWork), registerFleet(context, feedFor, useWork, updateStrip),
@@ -2507,7 +2692,7 @@ export default {
       registerTimeline(context, feedFor, useWork, Throughput, "throughput", "Throughput"),
       registerTimeline(context, feedFor, useWork, Evaluation, "evaluate", "Evaluate the system"),
       registerTimeline(context, feedFor, useWork, VectorRecord, "vector", "VECTOR's record: what it did and why"),
-      startScreen(context, feedFor), exitNote(context), offTyped, senders(context, sessionOwner),
+      startScreen(context, feedFor), exitNote(context), offTyped, registerPage(context, titles), senders(context, sessionOwner, titles), titles.close,
     ]
     offs.push(
       context.ui.slot({ replace: "home.footer", render: () => {
@@ -2519,7 +2704,7 @@ export default {
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
       context.ui.slot({ append: "session.composer.top", render: (input) => ((sessionOwner.current = getOwner()),
         <box flexShrink={0}>
-          <Working context={context} sessionID={input.sessionID} useWork={useWork} feedFor={feedFor} />
+          <Working context={context} sessionID={input.sessionID} useWork={useWork} titles={titles} />
           <Show when={strip.visible}><FleetStrip context={context} sessionID={input.sessionID} feedFor={feedFor} useWork={useWork} /></Show>
         </box>
       ) }),

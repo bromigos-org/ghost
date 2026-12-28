@@ -322,6 +322,18 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   start or a monitor stands under that one's name with its own mark, the word for what it is beside it ("note", "answer",
   "Machine report"; "Program" for another program's message), and "out of time" where its time was up. It is ghost's note, not the helper's
   words. Session, page, monitor and request ids are not drawn; the model still gets them.
+- **Pages and tickets by their titles.** Where the Lead writes a page's id or a ticket's number, the screen has its title,
+  underlined: a click opens the page's words here (`c` copies its id, Esc goes back) or the ticket where the company keeps
+  it. A page ghost can't read is "a page", a ticket it doesn't know keeps its number. Code you may want to copy and the raw
+  Markdown view stay as written, and what the model reads is never changed.
+- **Work I started, in few lines.** With more than three things, those that stand still at the same place share a heading
+  ("6 filed, not picked up yet") with a title each, the newest four, then "+ 2 more", which opens. What moves or needs
+  somebody keeps its own bar.
+- **What the Lead did.** Where OpenCode counts calls ("1 command, 73 tools"), ghost says them: "Filed 5 tickets, read 12 run records".
+  The line opens the calls as before. When OpenCode shortens a long conversation, one line says so ("Tidied up its memory,
+  7:11 PM"); a click or `ctrl+x o` shows what it kept.
+- **A session's title.** One that began with a hello is named after the first request that says something, once; the
+  session `ses_lead` is "Lead".
 - **In Herdr.** In a Herdr pane, the session is in Herdr's list of agents with its title and what it does
   ([herdr.md](herdr.md)); `"herdr": false` in ghost.json turns that off.
 - **What the clock starts next.** `/next`, or "Next turn" in the command list, scrolls the scheduled jobs toward a

@@ -58,6 +58,7 @@ test("a helper's task: the Lead's words, else the task it took, else the request
 
 test("a heading is the first sentence that says something, in whole words, without codes", () => {
   assert.equal(headingOf("Great, thanks!\n19 stuck tickets need a look, from ses_abcdef123 on."), "19 stuck tickets need a look…")
+  assert.equal(headingOf("Then settle the five, please."), "Settle the five")
   assert.equal(headingOf("yes"), null)
   assert.equal(headingOf(undefined), null)
   assert.doesNotMatch(headingOf("Count the runs of page:acme/pg_abc12345 by day"), /pg_/)

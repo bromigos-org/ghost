@@ -112,7 +112,7 @@ export function headingOf(text, width = 30) {
     let words = sentence.replace(/^(?:[\s#>*•-]+|\d+[.)]\s+)+/, "").replace(/\s+/g, " ").trim()
     while (HELLO.test(words)) words = words.replace(HELLO, "")
     if (words.split(" ").length < 2) continue
-    return cut(words[0].toUpperCase() + words.slice(1).replace(/[\s.,;:!?]+$/, ""), width)
+    return cut(words[0].toUpperCase() + words.slice(1).replace(/[\s.,;:!?]+$/, "").replace(/,? (?:please|thanks|thank you)$/i, ""), width)
   }
   return null
 }

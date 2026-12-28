@@ -23,7 +23,7 @@ const NOISE = new Set(["the", "a", "an", "of", "by", "for", "to", "in", "tool", 
 const ID = /\b(?:ses|pg|mon|req|bld|msg|run|prt|call)_[\w-]+|\b[0-9a-f]{7,64}\b/gi
 const TICKET = /\b[A-Z][A-Z0-9]{1,11}-\d+\b/
 const READS = new Set(["read", "look", "list", "search", "check"])
-const many = (what, count) => (count === 1 || !what || /(?:s|list|data|history|status)$/.test(what) ? what : `${what}s`)
+const many = (what, count) => (count === 1 ? what.replace(/([^su])s$/, "$1") : !what || /(?:s|list|data|history|status)$/.test(what) ? what : `${what}s`)
 // "reads 3 run records", but "searches the web · 3".
 const FIXED = /^(?:the|for|its|in|a) /
 const plain = (value) => String(value ?? "").replace(/\s+/g, " ").trim()
@@ -49,6 +49,10 @@ const OWN = {
   shell: (i) => act("run", "commands", plain(i.command).replace(/^cd \S+ && /, "") || plain(i.description)),
   tasks: (i) => (i.action === "add" ? act("write", "the task list") : i.action === "claim" ? act("start", "its task") : i.action === "done" ? act("write", "its task as done") : act("read", "the task list")),
   delegate: (i) => act("hand", "jobs", i.topic),
+  continue_job: () => act("send", "jobs", "a job on"),
+  ticket: (i) => act("file", "tickets", i.title ? `“${plain(i.title)}”` : ""),
+  monitor: (i) => (i.action === "stop" ? act("stop", "monitors") : i.action === "list" ? act("read", "its monitors") : act("start", "monitors", i.description)),
+  message_session: () => act("send", "messages"),
   todowrite: () => act("write", "its steps"),
   skill: (i) => act("read", "instructions", i.name),
   question: () => act("send", "a question"),
@@ -128,4 +132,82 @@ function sayStep({ act: key, what, detail, count }, titleOf) {
   if (title) return `${now} “${title}”`
   if (detail) return /^for /.test(detail) ? `${now} ${what} ${detail}`.replace(/\s+/g, " ") : `${now} ${detail}`
   return `${now} ${what}`.trim()
+}
+
+// What a stretch of work did, once it is over: "filed 5 tickets, read 12 run records, ran 1 command". The three that say most,
+// what changed something first; null where nothing of it is over.
+export function didOf(calls, { most = 3 } = {}) {
+  const counts = new Map()
+  let failed = 0
+  for (const { tool, input, status } of calls) {
+    if (!tool || running(status)) continue
+    if (status === "error") {
+      failed++
+      continue
+    }
+    const { act: key, what } = doingOf(tool, input)
+    counts.set(`${key} ${what}`, { key, what, count: (counts.get(`${key} ${what}`)?.count ?? 0) + 1 })
+  }
+  const order = ["file", "send", "change", "write", "start", "stop", "remove", "hand", "run", "check"]
+  const weight = ({ key }) => (order.includes(key) ? order.indexOf(key) : order.length)
+  const said = [...counts.values()].sort((a, b) => weight(a) - weight(b) || b.count - a.count)
+  const words = said.slice(0, most).map(({ key, what, count }) => (FIXED.test(what) || !what ? `${ACTS[key][1]} ${what}`.trim() + (count > 1 ? ` ${count} times` : "") : `${ACTS[key][1]} ${count} ${many(what, count)}`))
+  const rest = said.slice(most).reduce((sum, one) => sum + one.count, 0)
+  if (rest) words.push(`${rest} more`)
+  if (failed) words.push(`${failed} failed`)
+  if (!words.length) return null
+  const text = words.join(", ")
+  return text[0].toUpperCase() + text.slice(1)
+}
+
+// OpenCode's own line for a run of tool calls and thoughts ("1 command, 1 read, 73 tools"), which is how the screen's line is
+// known again: its count, and the calls it stands for. One entry for each such run in the session, oldest first.
+//   messages: the session's, as OpenCode keeps them; a run ends at a text, a question, or a message of another kind.
+export function activityRuns(messages) {
+  const runs = []
+  let run = null
+  const end = () => {
+    if (run && (run.calls.length || run.thoughts)) runs.push(run)
+    run = null
+  }
+  for (const message of messages) {
+    if (message.type === "idle") continue
+    const paths = message.type === "synthetic" ? message.metadata?.instruction?.paths : null
+    if (Array.isArray(paths) && paths.length) {
+      run ??= { calls: [], thoughts: 0, files: new Set(), counts: {} }
+      for (const file of paths) run.files.add(file)
+      continue
+    }
+    if (message.type !== "assistant") {
+      end()
+      continue
+    }
+    for (const part of message.content ?? []) {
+      if (part.type === "text" ? part.text?.trim() : part.type === "tool" && String(part.name).toLowerCase() === "question") {
+        end()
+        continue
+      }
+      if (part.type !== "tool" && part.type !== "reasoning") continue
+      run ??= { calls: [], thoughts: 0, files: new Set(), counts: {} }
+      const add = (kind) => (run.counts[kind] = (run.counts[kind] ?? 0) + 1)
+      if (part.type === "reasoning") {
+        if (part.text?.trim() && (part.time?.completed !== undefined || message.time?.completed !== undefined)) add("thought"), run.thoughts++
+        continue
+      }
+      const calls = callsOf(part)
+      run.calls.push(...calls)
+      const nested = part.name === "execute" ? (part.state?.metadata?.toolCalls ?? []).filter((call) => call.status !== "running") : []
+      if (part.name === "execute" && nested.length) for (const call of nested) add(/^(?:.*\.)?read$/i.test(call.tool ?? "") ? "read" : "tool")
+      else if (!running(part.state?.status)) add({ shell: "command", bash: "command", read: "read", edit: "edit", write: "edit", patch: "edit", apply_patch: "edit" }[part.name] ?? "tool")
+    }
+    if (message.finish && message.finish !== "tool-calls") end()
+  }
+  end()
+  return runs.map(({ calls, counts, files }) => ({
+    calls,
+    label: ["command", "edit", "thought", "read", "tool", "instruction"].flatMap((kind) => {
+      const count = kind === "instruction" ? files.size : (counts[kind] ?? 0)
+      return count ? [`${count} ${kind}${count === 1 ? "" : "s"}`] : []
+    }).join(", "),
+  }))
 }
