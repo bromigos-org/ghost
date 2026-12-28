@@ -391,6 +391,8 @@ export function createFallover({
   // Try each plan that is out and due a try; those that answer are no longer out, here or for the next ghost.
   async function tryOut() {
     const result = await book.tryOut(tryOne, now)
+    const failed = result.still.filter(({ why }) => why === "failed").length
+    if (failed) console.error(`ghost: plan recovery probe failed (${failed} plan(s))`)
     // A plan that ran out again after its try answered (while another plan was tried) keeps its note.
     for (const plan of result.back) if (!book.isOut(plan, now())) noteSpent(spentFile, plan, null, now())
     if (result.back.length) heldChanged()
@@ -414,7 +416,13 @@ export function createFallover({
     if (anyDown) wait = Math.min(wait, settings.probeMs)
     const due = book.nextTry(now())
     if (due !== null) wait = Math.min(wait, Math.max(due - now(), 1))
-    timer = setTimeout(() => void tick().catch(() => {}), wait)
+    const scheduled = setTimeout(() => {
+      void tick().catch(() => {
+        console.error("ghost: fallover timer tick failed")
+        if (timer === scheduled) arm()
+      })
+    }, wait)
+    timer = scheduled
     timer.unref?.()
   }
   arm()
