@@ -50,10 +50,11 @@ export async function makeWorktree(folder, { job, lane, env = process.env, id = 
   return { directory, branch, base, repo: top }
 }
 
-export function worktreeNote(tree) {
+// `copy`: the name of the repository, when the worktree comes from ghost's own copy of it (packages/copies).
+export function worktreeNote(tree, { copy = null } = {}) {
   return [
     "",
-    `Where you work: your own git worktree, ${tree.directory}, on the branch ${tree.branch}, made from ${tree.base.slice(0, 12)} (the commit the Lead's folder is on; changes not committed there are not in it). Other jobs may be working at the same time in their own worktrees.`,
+    `Where you work: your own git worktree, ${tree.directory}, on the branch ${tree.branch}, made from ${tree.base.slice(0, 12)} (${copy ? `the newest commit of ${copy}` : "the commit the Lead's folder is on; changes not committed there are not in it"}). Other jobs may be working at the same time in their own worktrees.`,
     "Commit your change on that branch when the check passes. Do not push or merge.",
   ].join("\n")
 }
