@@ -14,6 +14,7 @@ import { openedFor } from "./opened.js"
 import { sendersMessage } from "./senders.js"
 import { firstLine } from "../../../packages/session/src/sender.js"
 import { beforeWaking, needsYes } from "./yes.js"
+import { paneHere } from "../../../packages/herdr/src/index.js"
 import { agentId, chainFor, pickId, policyOf } from "../../../packages/jobs/src/index.js"
 import { redactDeep } from "../../../packages/session/src/index.js"
 import { askRules, hardDenyAskRules, permissionRules } from "./permissions.js"
@@ -213,12 +214,12 @@ export function createOpenCodeEngine({ hub, opened = openedFor() }) {
 
     async attachInfo(session) {
       const folder = await folderOf(session)
-      const pane = process.env.HERDR_PANE_ID
+      const at = paneHere() // null in tmux, where the session may be shown in any pane, or in none
       return {
         session,
         folder,
         pid: process.pid,
-        herdr: pane ? { pane, tab: process.env.HERDR_TAB_ID ?? null, workspace: process.env.HERDR_WORKSPACE_ID ?? null } : null,
+        herdr: at ? { pane: at.pane, tab: at.tab, workspace: at.workspace } : null,
         // Without a pane the session runs headless in this ghost; open it in a terminal with this command.
         command: folder ? ["ghost", folder, "--session", session] : null,
       }

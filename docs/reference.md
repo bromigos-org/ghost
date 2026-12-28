@@ -289,6 +289,8 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   agent list, the session titles, the sidebar's **Crew** (every job that worked in the session, and whether it
   is working, done, failed or stopped), and a short notice
   when work changes hands ("Lead · VECTOR → Scout · Skye: …") and when it comes back ("… · done").
+- **In Herdr.** In a Herdr pane, the session is in Herdr's list of agents with its title and what it does
+  ([herdr.md](herdr.md)); `"herdr": false` in ghost.json turns that off.
 - **What the clock starts next.** `/next`, or "Next turn" in the command list, scrolls the scheduled jobs toward a
   NOW line: one lane per runner pool, 3-minute beats, each job's next runs as `◆`, the last beat's misses as `×`
   below NOW. What frees up for the whole fleet crosses every lane with its effect: GitHub's API allowance coming
@@ -894,6 +896,7 @@ packages/guard       the loop guard and claim checks, from the session event str
 packages/control     the control socket: protocol, same-user Unix socket, permission options      (no host imports)
 packages/transfer    moving sessions: readers, the bundle, writers, and the mirror of Claude Code, Codex, Copilot CLI, Gemini CLI and Cursor sessions (no host imports)
 packages/context     your instructions (AGENTS.md, CLAUDE.md, ...) and Agent Skills from every tool: found, checked, added, packed, and public ones pinned, licence-checked and synced (no host imports)
+packages/herdr       ghost in Herdr's list of agents: what a session does, told from the pane it is shown in (no host imports)
 packages/mcp         the MCP servers in ghost.json: checked, and handed to OpenCode's MCP client   (no host imports)
 packages/plugins     Agent Plugins: a manifest (plugin.json) read and checked; `ghost install` copies one in, its skills and mcp.json servers for every session (no host imports)
 packages/providers   your own accounts (ChatGPT, Copilot, API keys): their models, the jobs they run, the walk-through (no host imports)

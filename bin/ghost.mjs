@@ -36,6 +36,8 @@
 //   ghost host [pin|latest|dev]         install an OpenCode build and print its path
 //   ghost ctl <method> [json params]    call the control socket, e.g. `ghost ctl sessions.list`,
 //                                       `ghost ctl events.follow '{"session":"ses_...","after":0}'`
+//   ghost pane --session <id> [--label "<name>"] -- <command>   run a command that shows a session of another process
+//                                       (tmux attach), with that session in Herdr's list of agents (docs/herdr.md)
 //   ghost import <file> --company <c>   a Claude Code, Codex, Copilot CLI, Gemini CLI or Cursor session file kept outside
 //                                       their usual folders into ghost (or --to claude-code|codex); the ones there
 //                                       ghost finds by itself and keeps current (/sessions, `ghost ctl sessions.list`)
@@ -166,6 +168,7 @@ import { claudeProvider } from "../packages/claude/src/opencode.js"
 import { accountConfig } from "../packages/account/src/index.js"
 import { TYPED } from "../packages/account/src/said.js"
 import { GUARD_MODES } from "../packages/guard/src/index.js"
+import { followNote, paneHere, showInHerdr } from "../packages/herdr/src/index.js"
 import { loginCommand, logoutCommand, syncCommand, whoamiCommand } from "../packages/account/src/cli.js"
 import { accessToken, continueCommand, historyClient, historyCommand } from "../packages/account/src/index.js"
 import { importContinued } from "../adapters/opencode/lib/continued.js"
@@ -245,6 +248,39 @@ async function ctl(method, raw) {
   client.close()
   return response.ok ? 0 : 1
 }
+
+// `ghost pane --session <id> [--label <name>] -- <command>`: runs a command that shows a ghost session of another process,
+// such as `tmux attach`, and shows that session in Herdr's list while the command runs (packages/herdr).
+async function paneCommand(args) {
+  const at = args.indexOf("--")
+  const flags = at < 0 ? [] : args.slice(0, at)
+  const [command, ...rest] = at < 0 ? [] : args.slice(at + 1)
+  const value = (name) => (flags.includes(name) ? flags[flags.indexOf(name) + 1] : null)
+  const session = value("--session")
+  if (!command || !/^ses_[A-Za-z0-9_]{1,120}$/.test(session ?? "")) {
+    console.error('usage: ghost pane --session <id> [--label "<name>"] -- <command> [arguments]')
+    return 2
+  }
+  const child = spawn(command, rest, { stdio: "inherit" })
+  const keep = () => {}
+  process.on("SIGINT", keep)
+  // A ghost.json that can't be read is no reason to keep the session from you.
+  let herdr = null
+  try {
+    herdr = herdrPane()
+  } catch {}
+  const line = herdr ? showInHerdr({ at: herdr, events: path.join(stateHome, "ghost-shift", "sessions"), session, label: value("--label") }) : null
+  const code = await new Promise((resolve) => {
+    child.on("error", (error) => (console.error(`ghost: ${error.message}`), resolve(127)))
+    child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)))
+  })
+  process.off("SIGINT", keep)
+  await line?.end()
+  return code
+}
+
+// The Herdr pane this terminal is in, unless ghost.json says "herdr": false or no screen is shown here.
+const herdrPane = () => (process.stdin.isTTY && process.stdout.isTTY && userConfig().herdr !== false ? paneHere() : null)
 
 // The gateway now: environment first, then what `ghost setup` kept (packages/gateway). Its address and CA only: the
 // key is read by gatewayKey(), and only by what talks to a model.
@@ -332,6 +368,7 @@ export function userConfig(file = userConfigPath()) {
     throw new Error(`${file}: "companyFolders" maps a folder to a company, e.g. { "~/work/acme": "acme" }`)
   if ("mirror" in config && config.mirror !== false && (typeof config.mirror !== "object" || Array.isArray(config.mirror) || ("maxMb" in config.mirror && !(Number.isFinite(config.mirror.maxMb) && config.mirror.maxMb > 0)) || ("native" in config.mirror && !(Number.isInteger(config.mirror.native) && config.mirror.native >= 0))))
     throw new Error(`${file}: "mirror" is false (off) or { "maxMb": <disk for mirrored histories>, "native": <how many in OpenCode's session list> }`)
+  if ("herdr" in config && typeof config.herdr !== "boolean") throw new Error(`${file}: "herdr" is true (in Herdr's list of agents, the default) or false`)
   if ("opencodeModels" in config && !(Array.isArray(config.opencodeModels) && config.opencodeModels.every((id) => typeof id === "string" && id.trim())))
     throw new Error(`${file}: "opencodeModels" names the models on OpenCode's own host you want, e.g. ["big-pickle"]; none unless you name them`)
   const accountProblems = validateAccounts(config.accounts)
@@ -754,6 +791,7 @@ async function main(argv) {
     return 0
   }
   if (command === "ctl") return ctl(rest[0], rest[1])
+  if (command === "pane") return paneCommand(rest)
   if (command === "setup" && rest[0] === "bromigos") return bromigosCommand(rest.slice(1))
   if (command === "setup") {
     // Another account or plan may be behind the same model now: each is asked again.
@@ -1209,7 +1247,11 @@ async function runHost(all, { session = true } = {}) {
   const box = session ? sandboxFlags(all, { say: (line) => console.error(line), extra: claudeFolders }) : { on: false, argv: all }
   const argv = box.argv
   const host = opencodeHost()
-  if (box.on) return sandboxed(box, host)
+  if (box.on) {
+    const herdr = session && !NO_SPLASH.has(argv[0]) && !(TYPED in process.env) ? herdrPane() : null
+    const line = herdr ? showInHerdr({ at: herdr, events: null, label: "ghost · sandbox" }) : null
+    return sandboxed(box, host).finally(() => line?.end())
+  }
   const project = await projectSettings(argv)
   if (session) splash(argv)
   // Ask the gateway which models it has, so jobs only get models it serves; unreachable means list them all.
@@ -1299,6 +1341,10 @@ async function runHost(all, { session = true } = {}) {
   if (argv[0] === "serve") return serveHost({ binary: host.binary, args: hostArgs(argv), env }).finally(() => held?.close())
   // `ghost run` is shown as ghost shows it (bin/run-view.mjs), unless OpenCode's own JSON was asked for.
   const viewed = argv[0] === "run" && !argv.some((arg, at) => arg === "--format=json" || (arg === "--format" && argv[at + 1] === "json"))
+  // A screen of your own in a Herdr pane is in Herdr's list; one started inside another ghost is that one's.
+  const herdr = onScreen && !(TYPED in process.env) ? herdrPane() : null
+  const line = herdr ? showInHerdr({ at: herdr, events: env.GHOST_EVENTS, session: openedSession(argv) }) : null
+  const offNote = line && exitNote ? followNote(exitNote, (text) => readNote(text, exitNonce), (session, title) => line.on(session, title), { opened: openedSession(argv) }) : null
   const child = spawn(host.binary, hostArgs(argv), { stdio: viewed ? ["inherit", "pipe", "pipe"] : "inherit", env })
   // OpenCode prints its steps and tools on stderr and the answers on stdout; each keeps its own stream.
   if (viewed) {
@@ -1312,6 +1358,8 @@ async function runHost(all, { session = true } = {}) {
   let code = await new Promise((resolve) => child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))))
   process.off("SIGINT", keep)
   held?.close()
+  offNote?.()
+  await line?.end()
   if (typed) fs.rmSync(typed, { force: true })
   if (runNote) {
     let ran = null
