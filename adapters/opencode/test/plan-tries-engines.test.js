@@ -184,6 +184,27 @@ for (const hang of ["prompt", "create"]) {
   })
 }
 
+for (const [name, waitMs, tryPlanOf] of [
+  ["whose program never answers", 1500, (models) => (model, options) => models.tryPlan(model, { ...options, text: 'FAKE:[{"hang":true}]' })],
+  ["that never settles", 50, () => () => new Promise(() => {})],
+]) {
+  test(`a Claude Code try ${name} ends after tryWaitMs and does not hold up the tick`, async (t) => {
+    let clock = START
+    const tryPlan = tryPlanOf(claudeRig(t))
+    let ended = null
+    const claude = { tryPlan: (model, options) => (ended = tryPlan(model, options)) }
+    const fallover = createFallover({ ctx: () => ({ session: {} }), provider: "lab", log: createEventLog({ sinks: [memorySink()] }), engines: () => new Set(["claude-code"]), now: () => clock, claude: () => claude, options: { tryWaitMs: waitMs, chains: { lead: ["CC:opus-5.5", "local"] } } })
+    t.after(() => fallover.close())
+    fallover.book.markOut("claude", new Date(START + 3 * 86400_000).toISOString(), START)
+    clock += 30 * MIN
+    const result = await fallover.tryOut()
+    assert.deepEqual(result.still, [{ plan: "claude", why: "failed", message: `no answer within ${Math.round(waitMs / 1000)} s` }])
+    assert.equal(fallover.book.isOut("claude", clock), true)
+    if (waitMs > 50) assert.equal((await ended).ok, false, "its turn is stopped too, and the program with it")
+    await fallover.tick()
+  })
+}
+
 test("a plan back from its try but out again before the tick ends keeps its note for the next ghost", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-try-spent-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
