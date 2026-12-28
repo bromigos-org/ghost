@@ -193,7 +193,9 @@ minutes (a call that brought something it had not asked before, a file changed, 
 Lead finds one line about it at its next turn: "still working, 14 new results". One that gets nowhere is asked for
 its answer the same way, with ten more tool calls to save its work, and the Lead is told. So is one that has had all
 the time such a job may take: half as long again as nine of ten such jobs need, or twice its brief's time when
-ghost doesn't know that. The time it waited for your yes or your answer doesn't count, and what the Lead asks it
+ghost doesn't know that. A brief that names no time has one all the same, for a helper can look at one thing after
+another for ever, each call new: 30 minutes, an hour in all, or what such jobs take here (10 and 15 at least); for a job that writes files
+60 minutes, three hours in all. The time it waited for your yes or your answer doesn't count, and what the Lead asks it
 later has no limit.
 
 What jobs usually take is measured on your computer, by the job and its model, from orders that ran to their own end

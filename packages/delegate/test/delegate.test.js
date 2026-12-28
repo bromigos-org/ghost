@@ -92,7 +92,16 @@ test("a brief's time under what half of such jobs need is raised to what nine of
   assert.deepEqual(timeFor(20, scout), { minutes: 20, most: 45, raised: false })
   assert.deepEqual(timeFor(90, scout), { minutes: 90, most: 90, raised: false })
   assert.deepEqual(timeFor(25, null), { minutes: 25, most: 50, raised: false })
-  assert.equal(timeFor(null, scout), null)
+})
+
+test("a brief that names no time has one all the same: what such jobs take, else a wide one, wider for a job that writes", () => {
+  assert.deepEqual(timeFor(null, null), { minutes: 30, most: 60, raised: false })
+  assert.deepEqual(timeFor(null, { middle: 3, most: 10 }), { minutes: 10, most: 15, raised: false })
+  assert.deepEqual(timeFor(null, { middle: 1, most: 2 }), { minutes: 10, most: 15, raised: false }, "a few quick ones cut nobody short")
+  assert.deepEqual(timeFor(null, { middle: 16, most: 30 }), { minutes: 30, most: 45, raised: false })
+  assert.deepEqual(timeFor(null, null, { writes: true }), { minutes: 60, most: 180, raised: false })
+  assert.deepEqual(timeFor(null, { middle: 2, most: 4 }, { writes: true }), { minutes: 60, most: 180, raised: false })
+  assert.deepEqual(timeFor(null, { middle: 90, most: 150 }, { writes: true }), { minutes: 150, most: 225, raised: false })
 })
 
 test("the tool says what jobs take here, and to end an order by its result", () => {

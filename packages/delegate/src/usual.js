@@ -13,6 +13,9 @@ export const ENOUGH = 5 // times of its own before this computer's count instead
 // How far a job that gets on may go: past the time nine of ten need, by half; twice its brief's time when nothing is known.
 const PAST_MOST = 1.5
 const UNKNOWN = 2
+// A brief that names no time: until when it is only said that the job is still at it, and its end while it gets on. Wide, for
+// a job that writes; a job that only looks and asks can go on for ever, each call a little different from the last.
+const UNTIMED = { writes: { minutes: 60, most: 180 }, reads: { minutes: 30, most: 60 }, known: { minutes: 10, most: 15 } }
 
 export const usualKey = (job, lane, model) => `${job}${lane && lane !== "standard" ? `.${lane}` : ""}|${model}`
 
@@ -27,9 +30,13 @@ export function usualOf({ job, lane = null, model, own = false, times = {} }) {
 }
 
 // What a brief's time comes to: { minutes, most, raised }. A time under what half of such jobs need is raised to what nine
-// of ten need. `most`: how long the job may take in all while it gets on (packages/guard, overtime).
-export function timeFor(limit, usual = null) {
-  if (limit === null) return null
+// of ten need. `most`: how long the job may take in all while it gets on (packages/guard, overtime). `limit` null: the brief
+// names no time. `writes`: the job writes files.
+export function timeFor(limit, usual = null, { writes = false } = {}) {
+  if (limit === null) {
+    const least = writes ? UNTIMED.writes : usual ? UNTIMED.known : UNTIMED.reads
+    return { minutes: Math.max(least.minutes, usual?.most ?? 0), most: Math.max(least.most, Math.ceil((usual?.most ?? 0) * PAST_MOST)), raised: false }
+  }
   const raised = Boolean(usual) && limit < usual.middle
   const minutes = raised ? usual.most : limit
   return { minutes, most: Math.max(minutes, Math.ceil(usual ? usual.most * PAST_MOST : limit * UNKNOWN)), raised }

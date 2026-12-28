@@ -31,6 +31,7 @@ test("whose turn it is: the lab's from its message to the person's next one, or 
   for (const tool of ["write", "bash", "delegate", "monitor", "todowrite", "tasks", "acme_file_ticket"]) assert.equal(labHolds([...person(), ...lab(), used(tool), over(), wokenByJob]), true, tool)
   for (const outcome of ["failed", "interrupted"]) assert.equal(labHolds([...lab(), over(outcome)]), true, `${outcome}: it may go on`)
   assert.equal(labHolds([...lab(), used("bash"), over(), ...from("session", "Claude Code · acme")]), true, "another program here frees nothing")
+  assert.equal(labHolds([...lab(), used("bash"), over(), ...from("script", "Automation · Tickets")]), true, "nor does an automation, which a lab's turn could have set up")
   assert.equal(labHolds([...lab(), used("bash"), over(), ...person()]), false, "the person's own word does")
   const reads = new Set(["acme_flow"])
   assert.equal(labHolds([...person(), ...lab(), used("acme_flow"), over()], reads), false, "an MCP tool listed as reading reads")

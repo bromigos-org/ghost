@@ -583,7 +583,7 @@ test("a brief whose time is far below what such a job takes is raised, in the jo
   const events = []
   const log = { emit: async (session, type, data) => events.push({ type, data }) }
   const usual = createUsual({ own: () => true })
-  const run = (input) => delegate(ctx, live, "lab", input, { sessionID: "ses_lead", agent: "lead" }, log, null, null, { usual })
+  const run = (input) => delegate(ctx, live, "lab", input, { sessionID: "ses_lead", agent: "lead" }, log, null, null, { usual, worktrees: false })
   const { content } = await run(brief("scout", { stopWhen: "3 minutes or blocker." }))
   assert.match(content, /Its time is 30 min, not the 3 in your brief: nine of ten such jobs need up to that here\./)
   assert.match(content, /go on with this same job \(continue_job\)/)
@@ -591,7 +591,9 @@ test("a brief whose time is far below what such a job takes is raised, in the jo
   assert.deepEqual([events[0].data.minutes, events[0].data.most], [30, 45])
   const plain = await run(brief("scout", { stopWhen: "The list is there, or a blocker." }))
   assert.doesNotMatch(plain.content + ctx.prompts[1].text, /Your time|Its time/)
-  assert.equal("minutes" in events[1].data, false)
+  assert.deepEqual([events[1].data.minutes, events[1].data.most], [30, 45], "no time in the brief: held to what such jobs take, and nobody is told a time")
+  await run(brief("builder", { stopWhen: "The test passes, or a blocker." }))
+  assert.deepEqual([events[2].data.minutes, events[2].data.most], [60, 180])
 })
 
 test("continue_job: the same session gets the rest, in line like any job; only this session's jobs, and only from the Lead", async () => {

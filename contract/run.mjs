@@ -332,6 +332,9 @@ export async function runContract(channel = "pin", { keep = false, log = console
     // 2e. Your Lead's builder calls, signed by ghost in a real OpenCode (lib/ownerproof.js).
     await ownerProofChecks({ check, api, messagesText, runtime })
 
+    // 2g. What an automation asks for limits nobody else's message.
+    await automationChecks({ check, api, messagesText, eventsDir, runtime, model })
+
     // 3. The layer's keep-going behaviour, from the event stream.
     const build = await api("POST", "/api/session", { agent: "build", title: "contract: keep going" })
     const buildID = build.data?.id ?? build.id
@@ -782,6 +785,41 @@ async function ownerProofChecks({ check, api, messagesText, runtime }) {
     "a message that doesn't say who it is from counts as a program's, and only one that says it is the person's, from their phone, as theirs",
     /^PROOF=signed op=start .* on=script:unnamed program \| PROOF=none$/.test(nobody?.trim() ?? "") && signed(phone?.[0], "start") && signed(phone?.[1], "stop") && !phone.join().includes(" on="),
     `${nobody} || ${phone?.join(" | ")}`,
+  )
+}
+
+async function automationChecks({ check, api, messagesText, eventsDir, runtime, model }) {
+  const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: automation" })
+  const id = lead.data?.id ?? lead.id
+  const made = await api("POST", "/api/experimental/automation", {
+    sessionID: id,
+    name: "Contract watch",
+    trigger: { type: "at", at: "in 2 hours" },
+    action: { type: "prompt", prompt: "WATCH-PROBE: read only. File nothing, start nobody.", to: { session: id } },
+  })
+  const automation = made.data?.id ?? made.id
+  await api("POST", `/api/experimental/automation/${automation}/run`)
+  // Both arrive while its turn runs: the person's as the screen sends it, a program's over the socket.
+  await until("the automation's turn", async () => model.requests.some((r) => JSON.stringify(r.body).includes("WATCH-PROBE")), { every: 100, timeout: 20_000 }).catch(() => null)
+  await api("POST", `/api/session/${id}/prompt`, { text: "WATCH-PERSON: file the ticket" })
+  await request(controlPaths({ XDG_RUNTIME_DIR: runtime }).control, "steer", { session: id, kind: "message", by: "a-script", text: "WATCH-PROGRAM: start a builder" })
+  const joined = await until("the request with all three", async () => model.requests.find((r) => ["WATCH-PROBE", "WATCH-PERSON", "WATCH-PROGRAM"].every((word) => JSON.stringify(r.body).includes(word))), { timeout: 30_000 }).catch(() => null)
+  const NOTE = "ghost: an automation sent this message"
+  const users = (joined?.body.messages ?? []).filter((message) => message.role === "user").map((message) => JSON.stringify(message.content))
+  const all = users.join(" || ")
+  check(
+    "a message that comes while an automation's turn runs reaches the model after a note that the automation's limits are its own",
+    joined && all.split(NOTE).length === 2 && all.indexOf("WATCH-PROBE") < all.indexOf(NOTE) && all.indexOf(NOTE) < Math.min(all.indexOf("WATCH-PERSON"), all.indexOf("WATCH-PROGRAM")),
+    joined ? all.slice(0, 900) : "no such request",
+  )
+  const stored = await until("its turn's end", async () => ((text) => text?.includes("WATCH-DONE") && text)(await messagesText(id)), { timeout: 30_000 }).catch(() => "")
+  const { events } = readEvents(eventsDir, id)
+  const from = (word) => events.filter((event) => event.type === "message.user" && event.data.text.includes(word)).map((event) => `${event.actor}:${event.data.by ?? ""}`).join()
+  const wrote = ["WATCH-PROBE", "WATCH-PERSON", "WATCH-PROGRAM"].map(from).join(" | ")
+  check(
+    "ghost's record says an automation wrote its message, not the person, and the note stands in no message",
+    wrote === "engine:Automation · Contract watch | person: | remote:a-script" && stored && !stored.includes(NOTE),
+    wrote,
   )
 }
 

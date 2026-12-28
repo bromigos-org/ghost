@@ -16,7 +16,7 @@
 //   redirect    the first loop is redirected (the model is told to change approach); the next one escalates
 //               to a stronger model when one is free, else stops the run.
 //   off         loops are only counted; nothing is done about them.
-//   overtime        a helper only: past the time its brief's stop-when names, in the run the brief started. The time it
+//   overtime        a helper only: past the time its order has (the one its brief names, or what such a job takes), in the run the brief started. The time it
 //                   waited for a person's yes or answer doesn't count
 // An `overtime` helper that got something new in the last `lately` minutes (a call it had not made before that brought
 // something, a file changed, a task closed) goes on, and that is said once ("go_on"), up to `most` minutes in all. One that
@@ -245,7 +245,7 @@ export function createGuard(options = {}) {
           s.switched = true
           break
         case "message.user":
-          s.runByPerson = event.actor === "person" || event.actor === "remote"
+          s.runByPerson = event.actor !== "ghost" // an automation's too: it asked for this run
           if (s.runByPerson) s.idleRuns = 0
           break
         case "run.started":
@@ -365,7 +365,7 @@ export function guardMessage(action) {
     }
     return `ghost: you said ${action.claim}, but the last run failed (\`${action.evidence.command}\`, exit ${action.evidence.exit_code ?? "unknown"}). Fix it, or say plainly that it still fails.`
   }
-  if (action.kind === "overtime") return `ghost: ${action.until ? `the person needs your answer by ${action.until}, in ${action.count} min at most, and you are ended then` : action.on ? `you have worked on this for ${action.count} min, the most such a job gets` : `the time your brief gave you (${action.count} min) is over, and your last calls brought nothing new`}. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
+  if (action.kind === "overtime") return `ghost: ${action.until ? `the person needs your answer by ${action.until}, in ${action.count} min at most, and you are ended then` : action.on ? `you have worked on this for ${action.count} min, the most such a job gets` : `your time for this (${action.count} min) is over, and your last calls brought nothing new`}. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
   if (action.kind === "no_result") {
     const what = `${action.count} of your last ${action.of} calls came back with nothing, most of them the same way: ${action.how}`
     if (action.action === "tell") return `ghost: ${what}. Small changes to the call will not get past that. Write down what you know so far, then take a different way to it. If there is none, end now: answer with what you have, what you could not get and the exact error, so whoever sent you can choose another way.`
