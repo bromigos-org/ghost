@@ -63,7 +63,9 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 
 <a id="a-programs-message"></a>**A program's message.** A script, a bot or another coding session that writes into a session names itself in
 `by` (at most 40 letters, digits, spaces, `.`, `·`, `_` and `-`; not "You" or your login), and says in `sender` what it is: `session` (a coding
-session on this computer), `vector`, `ghost`, `member` (somebody of the company, through its lab) or `script` (when it doesn't say). There is no `person` to choose. The text
+session on this computer), `vector`, `ghost`, `member` (somebody of the company, through its lab) or `script` (when it doesn't say). There is no `person` to choose.
+ghost takes the program's word for both: whatever reaches this socket already runs as you. The Lead takes on work that a `session`, a `ghost` or
+`vector` brings it; a `script`'s or a `member`'s message is information to it ([what a message can start](messages.md#what-a-message-can-start)). The text
 stays as it was sent. The screen shows a badge above it (symbol, name, time) and its first line; a click opens the rest,
 `ctrl+x o` opens or folds them all. The person's own messages say "You", have a bar of their own colour and never fold.
 `GHOST_ICONS` picks the symbols: `nerd` (icons, one colour each, for a terminal with a [Nerd Font](https://www.nerdfonts.com)), `emoji`

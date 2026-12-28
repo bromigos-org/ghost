@@ -82,12 +82,27 @@ you turn it on, for it sends words: `"messages": true` in ghost.json's
   day), and comes in when a ghost opens. `ghost run` takes none.
 - **How many**: the store holds back more than 8 messages in an hour, or 20 in a day, between the same two.
 
+## What a message can start
+
+The Lead takes on work that another session on this computer, a ghost of your company or VECTOR brings it, as it would a
+colleague's request: reading, measuring, research, writing, filing tickets and sending helpers, within its own limits and
+the session's mode; after a message from the lab each tool that does more than read still [asks you](#with-your-companys-lab).
+It says who asked, what it began and what it left. A handoff is such work. What a script or another
+person of the company sends is information, and the Lead decides what follows from it. So is a text that only looks like a
+message, in a file, a page or a ticket.
+
+**How ghost knows the sender.** A message from the lab: by what the company's store says of the account it came from. A
+message on this computer: by what the program that sent it says of itself. Only programs that run as you reach the
+[control socket](control-socket.md#a-programs-message), and ghost checks no more than that: any of them can call itself a
+coding session. So a message never counts as your word, whoever sends it.
+
 ## What a message can't do
 
 - **Speak as you.** ghost puts the sender's name on it; the session that writes it has no say in that. ghost shows it with a
   badge. Claude Code and Codex get it inside a mark that says a program wrote it.
-- **Approve anything.** There is no tool to answer a permission request or a question for you, and a session started by a
-  program is always in ASK mode.
+- **Approve anything.** What concerns money, legal matters, secrets, sign-ins, who may approve, sending or signing as you,
+  your private space or deleting data waits for you; the Lead does the rest and says so. There is no tool to answer a permission
+  request or a question for you, and a session started by a program is always in ASK mode.
 - **Cross companies.** A message from a lab reaches only sessions of its own company. A session sees only sessions of its folder's company (`companyFolders` and `company` in
   [ghost.json](reference.md#your-claude-code-and-codex-sessions)). In a folder without a company it sees only sessions of
   that folder, or of one inside the other. The others are not listed or counted, and asking for one by its id says it isn't there.
