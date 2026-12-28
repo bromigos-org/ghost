@@ -11,8 +11,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { GUARD_MODES } from "../../guard/src/index.js"
 import { getJob, JOB_IDS } from "../../jobs/src/index.js"
-import { EVENT_SCHEMA, STEER_SCHEMA, BY_RULE, isProgram, isSender, SENDER_RULE, senderOf, validateSteer } from "../../session/src/index.js"
+import { EVENT_SCHEMA, STEER_SCHEMA, BY_RULE, isProgram, isSender, named, isPersons, PERSON_RULE, SENDER_RULE, senderOf, UNNAMED, validateSteer } from "../../session/src/index.js"
 import { bundleStore, makeBundle } from "../../transfer/src/bundle.js"
+import { TOOL_NAMES } from "../../transfer/src/discover.js"
 import { handoffKey, handoffStore, keyFingerprint, makeHandoff } from "../../transfer/src/handoff.js"
 import { readGhost } from "../../transfer/src/read.js"
 import { checkPermissionAnswer, checkQuestionAnswer } from "./permission.js"
@@ -131,6 +132,7 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       steer: STEER_SCHEMA,
       by: true, // a message can say which program wrote it
       sender: true, // and what kind of sender that is
+      person: true, // only a message that says it is the person's counts as theirs (`person: "phone"`)
       first: true, // a message can be the first in a session that is open on a screen
       ghost: version,
       pid,
@@ -159,7 +161,9 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       const meta = mirror.get(key)
       if (!meta) throw new ControlError("not_found", `no mirrored session ${key}`)
       if (params.bring === true) {
-        const brought = await mirror.bringIn(key, { steer: (session, text) => engine.steer({ schema: STEER_SCHEMA, id: `st_${crypto.randomUUID()}`, session, kind: "message", text, from: "remote" }) })
+        const brought = await mirror.bringIn(key, {
+          steer: (session, text) => engine.steer({ schema: STEER_SCHEMA, id: `st_${crypto.randomUUID()}`, session, kind: "message", text, by: TOOL_NAMES[meta.tool] ?? UNNAMED, sender: "session", from: "remote" }),
+        })
         if (!brought) throw new ControlError("not_found", `${key} has not been continued in ghost yet`)
         return { session: brought.session, brought: brought.brought }
       }
@@ -170,7 +174,7 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       const opened = await mirror.fork(key, {
         folder,
         again: params.again === true,
-        startSession: ({ folder: where, text, title }) => ((started = { folder: where, title }), engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny" })),
+        startSession: ({ folder: where, text, title }) => ((started = { folder: where, title }), engine.startSession({ folder: where, job: "lead", jobName: getJob("lead").name, mode: "ask", text, title, hardDenies: "deny", from: { kind: "session", name: TOOL_NAMES[meta.tool] ?? UNNAMED } })),
       })
       // The session handed back is one the socket answers for at once: its event stream exists, so
       // sessions.list lists it and events.read, events.follow, steer and diff all find it (an imported one
@@ -219,14 +223,17 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
       need(HARD_DENIES.includes(hardDenies), "params.hard_denies is deny or ask")
       // The loop guard for this session alone (packages/guard GUARD_MODES); the install's own when not given.
       need(params.guard === undefined || Object.hasOwn(GUARD_MODES, params.guard), `params.guard is one of ${Object.keys(GUARD_MODES).join(", ")}`)
+      need(isPersons(params), PERSON_RULE)
       need(params.by === undefined || isProgram(params.by), BY_RULE)
       need(params.sender === undefined || (params.by !== undefined && isSender(params.sender)), SENDER_RULE)
       const jobName = getJob(job).name
-      return engine.startSession({ folder: params.folder, job, from: senderOf(params), jobName, lane: params.lane, model: params.model, mode, text: params.text, title: params.title, hardDenies, guard: params.guard })
+      return engine.startSession({ folder: params.folder, job, from: senderOf(named(params)), jobName, lane: params.lane, model: params.model, mode, text: params.text, title: params.title, hardDenies, guard: params.guard })
     },
 
     steer: async (params) => {
       const session = sessionParam(params)
+      need(isPersons(params) && (params.person === undefined || params.kind === "message"), PERSON_RULE)
+      const from = params.kind === "message" ? named(params) : { by: params.by, sender: params.sender }
       const steer = {
         schema: STEER_SCHEMA,
         id: params.id ?? `st_${crypto.randomUUID()}`,
@@ -234,13 +241,12 @@ export function createControl({ engine, eventsDir, version = "0", pid = process.
         kind: params.kind,
         ...(params.text !== undefined ? { text: params.text } : {}),
         ...(params.model !== undefined ? { model: params.model } : {}),
-        ...(params.by !== undefined ? { by: params.by } : {}),
-        ...(params.sender !== undefined ? { sender: params.sender } : {}),
+        ...from,
         from: "remote",
       }
       const problems = validateSteer(steer)
       need(problems.length === 0, problems.join("; "))
-      return routed(session, "steer", params, async () => {
+      return routed(session, "steer", { ...params, ...from }, async () => {
         await engine.steer(steer)
         return { steer: steer.id }
       })

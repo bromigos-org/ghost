@@ -47,13 +47,13 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 
 | Method | Params | Result |
 |---|---|---|
-| `hello` | | `protocol` (`ghost-shift.control/1`), `schema`, `steer`, `by` and `sender` (true: this ghost knows [who wrote a message](#a-programs-message); an older one, still running after an update, doesn't), `ghost`, `pid`, `engines` (name, version, `answers_questions`), `sessions` (count), `account` (null), `methods` |
+| `hello` | | `protocol` (`ghost-shift.control/1`), `schema`, `steer`, `by`, `sender` and `person` (true: this ghost knows [who wrote a message](#a-programs-message); an older one, still running after an update, doesn't), `ghost`, `pid`, `engines` (name, version, `answers_questions`), `sessions` (count), `account` (null), `methods` |
 | `sessions.list` | | `sessions`: one row per session: `session`, `job`, `lane`, `agent`, `model`, `parent`, `folder`, `title`, `mode`, `engine`, for a job the Lead started `name` (its own name in that session, such as Nora) and `topic` (what it is on), `state`, `last_seq`, `updated`, `pending` (`permissions`, `questions`); a Claude Code or Codex session ghost mirrors also has `mirror` (`from`, `ref`, `company`, `updated`, `turns`, `forks`, `behind`), a ghost session that continues one has `continues`, and one with monitors has `monitors` (`monitor`, `description`, `state`: `running` or `waiting` for the next ghost, `until`) |
 | `sessions.continue` | `session` (a mirrored session's id), `folder` (absolute; default its own), `again`, `bring` | continues it in ghost in ASK mode: `session`, `continued`, `mode`, `bundle`; one continued before answers with that `session` and `behind` (`added`, `note`); `bring: true` hands the source's newer turns to it as context: `brought`. The `session` it answers with is ready at once: `sessions.list` lists it (with `continues`), `events.read` and `events.follow` find it (its stream starts with `session.started`, written by the socket itself when the engine has not started it), and `steer` and `diff` reach it, also when it is the one in OpenCode's list that ghost imported and nothing has run in yet |
 | `events.read` | `session`, `after` (seq, default 0), `limit` (default 500, max 5000) | `events`, `last_seq`, `more` |
 | `events.follow` | `session`, `after` | `{following}`, then `{"id": <request id>, "event": {...}}` lines until the connection closes |
 | `session.start` | `folder` (absolute), `job` (default `lead`), `lane`, `model`, `mode` (`ask` default, or `auto`), `hard_denies` (`deny` default, or `ask`), `guard` (the loop guard for this session: `stop_first`, `redirect` or `off`; the install's own when not given), `text`, `title`, `by` and `sender` (who wrote `text`, when it isn't the person; [below](#a-programs-message)) | `session`, `job`, `model`, `mode`, `hard_denies`, `guard` (the loop guard's mode in effect; `off` when the install has `guard: false`). A job with no live agent here is refused with `unavailable`, even when `model` is given, and the message names the job, the roles its chain needs and the ghost.json fix. In a ghost that loads its own repository's settings after a yes, a `folder` with settings of its own that nobody allowed is refused with `unavailable` too ([reference](reference.md#a-repositorys-own-settings)) |
-| `steer` | `session`, `kind` (`message`, `stop`, `model`), `text`, `model`, `id`, `by` and `sender` (who wrote the message, when it isn't the person: [below](#a-programs-message)) | `steer` (its id) |
+| `steer` | `session`, `kind` (`message`, `stop`, `model`), `text`, `model`, `id`, `by` and `sender`, or `person` (who wrote the message: [below](#a-programs-message)) | `steer` (its id) |
 | `permission.reply` | `session`, `request_id`, `option` (an `options[].id` from the request), `message` | `option`, `reply`, `saved` |
 | `question.reply` | `session`, `request_id`, `answers` (`{<key>: "label"}` or a list where `multiple`), or `cancel: true` | `answered` or `cancelled` |
 | `diff` | `session` | `folder`, `diff` (the working tree's diff, redacted) |
@@ -75,9 +75,11 @@ message's own text is escaped, so no message can name another sender. In the ses
 While the Lead works on it (from the moment the message arrives until the model has the person's next one), nothing it
 does is signed as the person's. It may start a builder by its own judgement: that is its own act, and the record names
 the Lead and whose message it was ([reference](reference.md)). A builder it steers, stops or queues then isn't. `ghost ctl`
-puts `by` in by itself when a script leaves it out: `ghost ctl`, or the coding tool it was run from. A message without `by`, sent straight to the socket,
-is taken for the person's, from their phone. So this helps programs that say who they are; it is no wall against one
-that doesn't.
+puts `by` in by itself when a script leaves it out: `ghost ctl`, or the coding tool it was run from.
+The person's own message from their phone says so with `person: "phone"` (then without `by` and `sender`; BRODEC does it). A message
+that says neither is from an `unnamed program`, never the person's (`hello` says `person: true`; an older ghost took it for the
+person's). A session continued from another tool starts, and is caught up, with that tool as the sender. So a program
+can't pass as the person by leaving something out; it is no wall against a program of yours that lies.
 Such a message can be the first one too: a screen opened with `ghost FOLDER --session ID` takes a `steer` before
 anybody has typed in it (`hello` says `first: true`), makes the session as the screen would, and shows the
 conversation, unless something is half typed there.

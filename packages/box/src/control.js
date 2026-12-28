@@ -24,7 +24,7 @@ const FOLDERS = new Set(["folder", "cwd", "directory", "worktree", "root"])
 const ACTIONS = new Set(["command", "pid", "herdr", "url", "handoff"])
 const SESSION = /^ses_[A-Za-z0-9]{1,100}$/
 // What a session.start may say; anything else a client adds stays outside.
-const START = ["folder", "job", "lane", "model", "mode", "text", "title", "by", "sender", "hardDenies", "guard"]
+const START = ["folder", "job", "lane", "model", "mode", "text", "title", "person", "by", "sender", "hardDenies", "guard"]
 const MAX_CLIENTS = 32
 // The box's serve keeps every follow until it ends, whether its client is still there or not (the protocol has no
 // unfollow), so what counts is how many were ever opened: per session, and in all.
