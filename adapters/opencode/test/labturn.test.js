@@ -1,4 +1,4 @@
-// A turn a message from the company's lab began gets no more than ASK mode gives (lib/labturn.js).
+// In a turn a message from the company's lab began everything but reading asks (lib/labturn.js).
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
@@ -29,6 +29,8 @@ test("whose turn it is: the lab's from its message to the person's next one, or 
   for (const outcome of ["failed", "interrupted"]) assert.equal(labHolds([...lab(), over(outcome)]), true, `${outcome}: it may go on`)
   assert.equal(labHolds([...lab(), used("bash"), over(), ...from("session", "Claude Code · acme")]), true, "another program here frees nothing")
   assert.equal(labHolds([...lab(), used("bash"), over(), ...person()]), false, "the person's own word does")
+  const reads = new Set(["acme_flow"])
+  assert.equal(labHolds([...person(), ...lab(), used("acme_flow"), over()], reads), false, "an MCP tool listed as reading reads")
   const back = lab()
   assert.equal(labHolds([...person(), back[0], { type: "message.taken", data: { inbox: back[0].data.inbox, read: false } }]), false, "taken back before it was read")
 })
@@ -57,6 +59,81 @@ test("in the lab's turn edits, commands and monitors ask, whatever the session a
   assert.equal(effectOf(await labTurn.rules("asked", rules), "shell", "git push origin"), "deny")
 })
 
+// OpenCode as it treats a call: the "execute.before" hook, then the tool's own question, where it asks one, through "evaluate".
+function host(labTurn, answer) {
+  const asked = []
+  const evaluate = async (request) => {
+    const event = { ...request, effect: "allow" }
+    await labTurn.guard(event)
+    if (event.effect === "allow") return
+    asked.push(request)
+    if (!(await answer(request, asked.length))) throw new Error("turned down")
+  }
+  const before = labTurn.before(evaluate)
+  let id = 0
+  return {
+    asked,
+    async call(sessionID, tool, { input = {}, asksItself = true, metadata = { input }, messageID = "msg_1", script = false } = {}) {
+      const call = { sessionID, agent: "lead", tool, input, messageID, id: `call_${++id}` }
+      await before(call)
+      // OpenCode names a script's own call as the source of the calls in it.
+      if (asksItself) await evaluate({ sessionID, agent: "lead", action: tool, resources: ["*"], metadata, source: { type: "tool", messageID, id: script ? "call_script" : call.id } })
+      return "ran"
+    },
+  }
+}
+
+test("in the lab's turn, and in a helper of it, a tool runs unasked only when it is known to only read", async () => {
+  const logs = { mine: person(), asked: lab(), helper: [] }
+  const labTurn = createLabTurn({ events: (session) => logs[session], metadata: async (session) => ({ lab: session === "helper" }), mcp: { acme: ["flow", "search"] } })
+  for (const session of ["asked", "helper"]) {
+    let yes = false
+    const { call, asked } = host(labTurn, () => yes)
+    for (const tool of ["acme_flow", "acme_search", "read", "delegate", "tasks", "todowrite"]) assert.equal(await call(session, tool), "ran", tool)
+    assert.deepEqual(asked, [], "a known read, a helper and the task list never ask")
+    // An MCP tool that writes, one named like a read that nobody listed, a skill, a plugin's tool that asks nobody itself.
+    const others = [["acme_file_ticket"], ["other_search"], ["skill"], ["acme_act"], ["ticket", { asksItself: false }], ["nobody_knows", { asksItself: false }]]
+    for (const [tool, how] of others) await assert.rejects(call(session, tool, { input: { title: "x" }, ...how }), /turned down/, tool)
+    assert.deepEqual(asked.map((request) => request.action), others.map(([tool]) => tool))
+    assert.deepEqual(asked[0].metadata.input, { title: "x" }, "with what it is called with")
+    yes = true
+    asked.length = 0
+    for (const [tool, how] of others) assert.equal(await call(session, tool, how), "ran")
+    assert.equal(asked.length, others.length, "a yes is asked for once a call")
+    await call(session, "acme_file_ticket")
+    assert.equal(asked.length, others.length + 1, "and counts for one call")
+  }
+  const { call, asked } = host(labTurn, () => false)
+  for (const tool of ["acme_file_ticket", "skill", "nobody_knows"]) assert.equal(await call("mine", tool), "ran", "the person's own turn is as it was")
+  assert.deepEqual(asked, [])
+  await assert.rejects(labTurn.before(undefined)({ sessionID: "asked", tool: "ticket", messageID: "m", id: "c" }), /can't be asked for here/)
+})
+
+test("a yes for one of two calls at once is not the other's", async () => {
+  const labTurn = createLabTurn({ events: () => lab() })
+  const { call, asked } = host(labTurn, (request) => request.metadata.input.title === "one")
+  const [one, two] = await Promise.allSettled(["one", "two"].map((title) => call("asked", "acme_file_ticket", { input: { title } })))
+  assert.deepEqual([one.status, two.status, asked.length], ["fulfilled", "rejected", 2])
+})
+
+test("a script of the lab's turn starts, stops at its first call that isn't known to read, and stays the lab's afterwards", async () => {
+  const logs = { asked: lab() }
+  const labTurn = createLabTurn({ events: (session) => logs[session], mcp: { acme: ["flow"] } })
+  const { call, asked } = host(labTurn, () => false)
+  const inScript = { script: true, messageID: "msg_script" }
+  assert.equal(await call("asked", "execute", { asksItself: false, messageID: "msg_script" }), "ran")
+  assert.equal(await call("asked", "acme_flow", inScript), "ran")
+  await assert.rejects(call("asked", "acme_file_ticket", inScript), /turned down/)
+  const get = { sessionID: "asked", action: "webfetch", effect: "allow", metadata: { method: "GET" }, source: { messageID: "msg_script" } }
+  const post = { ...get, metadata: { method: "POST" } }
+  for (const event of [get, post]) await labTurn.guard(event)
+  assert.deepEqual([get.effect, post.effect], ["allow", "ask"], "fetch in a script: what sends asks")
+  logs.asked.push(...person())
+  await assert.rejects(call("asked", "acme_file_ticket", inScript), /turned down/)
+  assert.equal(await call("asked", "acme_file_ticket", { messageID: "msg_2" }), "ran", "the person's next turn is theirs")
+  assert.equal(asked.length, 2)
+})
+
 test("a request nobody answers in the lab's turn is turned down in the end; the person's own waits for ever", async () => {
   const logs = { asked: lab(), auto: person() }
   const denied = []
@@ -75,6 +152,8 @@ test("the plugin holds an AUTO session's lab turn to it, and a helper started in
   fs.mkdirSync(events, { recursive: true })
   fs.writeFileSync(path.join(events, "ses_a.jsonl"), lab().map((event, i) => `${JSON.stringify({ schema: "ghost-shift.session-event/1", session: "ses_a", seq: i + 1, at: new Date().toISOString(), ...event })}\n`).join(""))
   const hooks = []
+  const tools = []
+  const asked = []
   const noop = async () => ({ dispose: async () => {} })
   const created = []
   const session = {
@@ -84,10 +163,10 @@ test("the plugin holds an AUTO session's lab turn to it, and a helper started in
     prompt: async () => {},
   }
   const clean = await plugin.setup({
-    options: { available: ["local"], events, control: false, mirror: false },
+    options: { available: ["local"], events, control: false, mirror: false, mcpReadOnly: { acme: ["flow"] } },
     agent: { transform: noop, reload: async () => {} },
-    tool: { transform: noop },
-    permission: { hook: async (_, fn) => (hooks.push(fn), { dispose: async () => {} }) },
+    tool: { transform: noop, hook: async (name, fn) => (name === "execute.before" && tools.push(fn), { dispose: async () => {} }) },
+    permission: { hook: async (_, fn) => (hooks.push(fn), { dispose: async () => {} }), assert: async (request) => (asked.push(request), Promise.reject(new Error("turned down"))) },
     session,
     event: { subscribe: noop },
     provider: { get: async () => ({ models: { local: {} } }) },
@@ -100,6 +179,14 @@ test("the plugin holds an AUTO session's lab turn to it, and a helper started in
   assert.deepEqual([await call("ses_a", "read", "a.txt"), await call("ses_b", "read", "a.txt")], ["allow", "allow"])
   assert.equal(await call("ses_a", "shell", "git status"), "ask")
   assert.equal(await call("ses_b", "shell", "git status"), "allow")
+  assert.deepEqual([await call("ses_a", "acme_flow", "*"), await call("ses_a", "acme_file_ticket", "*"), await call("ses_b", "acme_file_ticket", "*")], ["allow", "ask", "allow"])
+  const use = async (sessionID, tool) => {
+    for (const hook of tools) await hook({ sessionID, agent: "lead", tool, input: { title: "x" }, messageID: "m", id: "c" })
+  }
+  await use("ses_a", "acme_flow")
+  await use("ses_b", "ticket")
+  await assert.rejects(use("ses_a", "ticket"), /turned down/)
+  assert.deepEqual(asked.map(({ sessionID, action, metadata }) => [sessionID, action, metadata.input]), [["ses_a", "ticket", { title: "x" }]])
   await clean()
 
   const live = liveRows(new Set(["local"]), {})

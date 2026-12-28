@@ -60,8 +60,11 @@ you turn it on, for it sends words: `"messages": true` in ghost.json's
   says in that turn, up to 2,000 characters; a note is not answered. Several that waited come as one message (ghosts'
   and VECTOR's apart), and each question gets an answer of its own. A session at work gets
   it when its turn is over.
-- **It gets no more than ASK mode.** In a turn such a message began, every edit, command and monitor waits for your yes, also
-  in a session in AUTO mode and in the helpers it starts; reading goes on as usual. That holds until you write in the session
+- **It changes nothing without your yes.** In a turn such a message began, every tool waits for you, unless it is known to
+  only read, also in a session in AUTO mode and in the helpers it starts. An edit, a command, a ticket, a skill, any tool of
+  your own plugins: each asks. An MCP tool runs unasked only when ghost.json lists it under the server's `readOnlyTools`
+  ([mcp.md](mcp.md)). Handing work to a helper doesn't ask, since the helper does, and a
+  script the model writes asks at the first call in it that isn't known to only read. That holds until you write in the session
   again, or until the turn ends having only read. A request nobody answers for ten minutes is turned down, so a question at
   night doesn't hold up your own work. Nor can such a turn write to your other sessions, where nothing might ask.
 - **Other people of the company can't write to you**, unless you add `"messagesFromMembers": true`. **Their questions then use

@@ -32,6 +32,8 @@ test("permission requests: categories, options, and DENY says what it also does"
   assert.deepEqual(normal.options.map((o) => [o.id, o.widens]), [["once", false], ["always", true], ["deny", false]])
   assert.match(normal.options.at(-1).label, /also denies the session's other waiting requests/)
   assert.equal(normal.summary, "Wants to edit src/app.js")
+  const ticket = describePermission({ id: "per_4", action: "acme_file_ticket", resources: ["*"], input: '{"title":"The door sticks"}' })
+  assert.deepEqual([ticket.summary, ticket.detail], ['Wants to use acme_file_ticket with {"title":"The door sticks"}', '{"title":"The door sticks"}'])
 
   const reserved = describePermission({ id: "per_2", tool: "shell", action: "shell", resources: ["cat ~/.ssh/id_ed25519"], command: "cat ~/.ssh/id_ed25519" })
   assert.equal(reserved.category, "secret")

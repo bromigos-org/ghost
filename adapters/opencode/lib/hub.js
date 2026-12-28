@@ -138,8 +138,9 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
   const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
 
-  // A turn a message from the company's lab began asks before every edit and command (lib/labturn.js).
+  // A turn a message from the company's lab began asks before everything but reading (lib/labturn.js).
   hub.labTurn = createLabTurn({
+    mcp: options.mcpReadOnly ?? {},
     events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []),
     metadata: async (sessionID) => {
       const info = await hub.ctx()?.session.get({ sessionID })

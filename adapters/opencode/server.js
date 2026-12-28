@@ -327,7 +327,7 @@ export async function setup(ctx) {
     const rulesOf = (job) => permissionRules(policyOf(job, options.jobs ?? {}), { delegateTool: TOOL, mcp: options.mcpReadOnly ?? {} })
     registrations.push(await ctx.permission.hook("evaluate", denyGuard({ rulesOf, asksHardDenies, jobs: options.jobs ?? {} })))
     registrations.push(await ctx.permission.hook("evaluate", readOnlyGuard({ mcp: options.mcpReadOnly ?? {}, mcpTools: async () => (await ctx.tool?.list?.()) ?? [] })))
-    // After the denies: a turn the company's lab began gets no more than ASK mode gives (lib/labturn.js).
+    // After the denies: in a turn the company's lab began, all but reading asks (lib/labturn.js).
     registrations.push(await ctx.permission.hook("evaluate", hub.labTurn.guard))
   }
 
@@ -368,6 +368,8 @@ export async function setup(ctx) {
         }),
       ),
     )
+    // Last, on the call as it will run: a plugin's tool asks nobody by itself (lib/labturn.js).
+    registrations.push(await ctx.tool.hook("execute.before", hub.labTurn.before(ctx.permission?.assert)))
   }
 
   // What a tool gives back carries no key ghost holds, to the model or into the session's history.
