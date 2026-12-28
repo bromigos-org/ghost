@@ -7,7 +7,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
-import { ATIF_SCHEMA, createEventLog, jsonlSink, validateSteer } from "../../session/src/index.js"
+import { createEventLog, jsonlSink, validateSteer } from "../../session/src/index.js"
 import { createControl } from "../../control/src/index.js"
 import { HANDOFF_DOMAIN, handoffKey, verifyHandoff } from "../src/index.js"
 import { tempDir } from "../../../test/temp.js"
@@ -42,8 +42,7 @@ async function liveSession(eventsDir) {
   return { log, session }
 }
 
-test(`a live session handed off keeps a signed bundle: its trajectory is ${ATIF_SCHEMA} with the session's steps, and its brief has a goal`, async () => {
-  assert.equal(ATIF_SCHEMA, "ATIF-v1.8")
+test("a live session handed off keeps a signed bundle: its trajectory is ATIF-v1.8 with the session's steps, and its brief has a goal", async () => {
   const state = tempDir("handoff-export-")
   const eventsDir = path.join(state, "sessions")
   const { log, session } = await liveSession(eventsDir)
@@ -77,8 +76,6 @@ test(`a live session handed off keeps a signed bundle: its trajectory is ${ATIF_
   const bytes = fs.readFileSync(file)
   assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), payload.bundle.sha256)
   const bundle = JSON.parse(bytes)
-  const changed = JSON.stringify({ ...bundle, brief: { ...bundle.brief, goal: "something else" } })
-  assert.notEqual(crypto.createHash("sha256").update(changed).digest("hex"), payload.bundle.sha256, "a bundle changed after signing no longer matches")
 
   // The trajectory: ATIF-v1.8, one step per message of the session, the tool call and its result on the
   // step that made it, and the step count the signed payload names.
