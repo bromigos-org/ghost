@@ -34,6 +34,7 @@ test("whose turn it is: the lab's from its message to the person's next one, or 
   assert.equal(labHolds([...lab(), used("bash"), over(), ...person()]), false, "the person's own word does")
   const reads = new Set(["acme_flow"])
   assert.equal(labHolds([...person(), ...lab(), used("acme_flow"), over()], reads), false, "an MCP tool listed as reading reads")
+  assert.equal(labHolds([...lab(), used("bash"), over(), { type: "message.user", actor: "person", data: { text: "x", inbox: "msg_aut_1" } }, { type: "message.taken", data: { inbox: "msg_aut_1", read: true } }]), true, "nor does an automation's prompt, told by its id")
   const back = lab()
   assert.equal(labHolds([...person(), back[0], { type: "message.taken", data: { inbox: back[0].data.inbox, read: false } }]), false, "taken back before it was read")
 })

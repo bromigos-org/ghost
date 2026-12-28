@@ -104,6 +104,10 @@ export function noteTyped(file, { text, session = null, now = Date.now }) {
 // Whether the Lead passes on what the person said and nothing of its own: the same letters and digits.
 const sameWords = (words, order) => [order.words, order.text, /\blead\W+(.*)$/is.exec(order.text)?.[1]].some((own) => own && letters(own) === letters(words))
 
+// Whether OpenCode made this message itself, for one of its automations: a prompt it sent, or the turn a script of one runs
+// under. It says so in the id. Never the person's: whoever set the automation up, nobody typed this when it came.
+export const byAutomation = (id) => /^msg_aut_/.test(String(id ?? ""))
+
 // The program whose message a session works on, by that program's own word (the control socket's `by`), or null: the
 // person's, typed here or on their phone. Read from the session's log (oldest event first), so a ghost that just started,
 // and a second one on the same session, know it too.
@@ -120,7 +124,7 @@ export function messageAtWork(events) {
   let works = { by: null, place: -1 }
   for (const [place, { type, actor, data }] of events.entries()) {
     if (type === "message.user" && actor !== "ghost") {
-      const message = { by: data?.by ?? null, sender: data?.sender ?? "script", place }
+      const message = { by: data?.by ?? (byAutomation(data?.inbox) ? "Automation" : null), sender: data?.sender ?? "script", place }
       if (data?.inbox) waiting.set(data.inbox, message)
       else works = message
     } else if (type === "message.taken" && waiting.has(data?.inbox)) {

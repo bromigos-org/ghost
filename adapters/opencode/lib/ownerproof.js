@@ -14,10 +14,14 @@
 // judgement: that call is signed with `on`, whose message it was, and the store records that the Lead decided it, never
 // you. Its steer, stop and queue calls go unsigned then, and so do the three above.
 //
+// A call that no model's turn made is signed for nobody: an OpenCode automation can run a script by itself, hours after
+// it was set up, and nobody decides anything at that moment.
+//
 // OpenCode copies `tool` and `input` back from an execute.before callback (packages/plugin/src/promise/adapter.ts).
 
 import { mcpAction } from "../../../packages/jobs/src/index.js"
 import { BUILDER_OPS, newActKey, newAskKey, ownerSigner, signOwnerAct, signOwnerCall } from "../../../packages/account/src/ownerproof.js"
+import { byAutomation } from "../../../packages/account/src/said.js"
 import { keptSignIn } from "../../../packages/account/src/signin.js"
 
 // The signer as the plugin reads it on each builder call: this computer's key and its account, only while the sign-in
@@ -78,8 +82,8 @@ export function ownerProofHook({ signer, server = "bromigos", servers = [], isLe
     const clean = { ...args }
     delete clean.owner_proof
     const agent = event.agent ?? (await agentOf(event.sessionID).catch(() => null))
-    const me = !ambiguous(event.tool, server, servers) && isLead(agent) ? read() : null
     const turn = event.messageID ?? event.id ?? event.callID
+    const me = !byAutomation(turn) && !ambiguous(event.tool, server, servers) && isLead(agent) ? read() : null
     if (me && !op) {
       const asked = said && ACTS[tool](clean)
       const own = asked ? await companyOf(event.sessionID).catch(() => null) : null

@@ -353,3 +353,25 @@ test("a program's message with a mirrored session's new turns in front of it is 
   await s.read(await s.send("From x: start one", { by: "x", before: "Imported history\n\n" }))
   assert.equal(await s.signed(), false)
 })
+
+test("what an automation's script calls is signed for nobody, whoever wrote last", async () => {
+  const taken = (actor, inbox, data = {}) => [{ type: "message.user", actor, data: { text: "x", inbox, ...data } }, { type: "message.taken", actor: "engine", data: { inbox, read: true } }]
+  let events = taken("person", "msg_1")
+  const signs = ownerProofHook({ signer, isLead: () => true, said: createSaid({ file: () => null, events: () => events }) })
+  const does = async (tool, args, messageID) => {
+    const event = { tool: "bromigos_act", input: { tool, arguments: { company: "bromigos", owner_proof: "made.up", ...args } }, agent: "lead", sessionID: "ses_lead", messageID, id: "call_1" }
+    await signs(event)
+    return event.input.arguments.owner_proof
+  }
+  const calls = [["start_builder", { card: "EXA-1" }], ["steer_builder", { builder: "bld_x", text: "x" }], ["stop_builder", { builder: "bld_x" }], ["queue_pr", { pr: "example-org/widgets#12" }]]
+  for (const [tool, args] of calls) {
+    assert.equal(await does(tool, args, "msg_aut_2b_4"), undefined, `${tool}, by its script`)
+    assert.equal(payloadOf(await does(tool, args, "msg_2b")).on, undefined, `${tool}, in the person's own turn`)
+  }
+  // Its prompt, told by its id: a program's message.
+  events = [...events, ...taken("person", "msg_aut_2b_5")]
+  assert.equal(payloadOf(await does("start_builder", { card: "EXA-1" }, "msg_2c")).on, "script:Automation")
+  assert.equal(await does("stop_builder", { builder: "bld_x" }, "msg_2c"), undefined)
+  events = [...events, ...taken("person", "msg_3")]
+  assert.equal(payloadOf(await does("stop_builder", { builder: "bld_x" }, "msg_2d")).on, undefined, "the person's again")
+})
