@@ -846,7 +846,9 @@ you; a Claude Code or Codex session sent this way shows on nobody's board. `ghos
 
 **How it goes.** In compressed parts: a full one is sent once, and after that only what a session grew by.
 While ghost runs, a process of its own at low priority does it every two minutes; `ghost sync` does it now.
-Cut off, it carries on where it was, in both directions. A session of 31,000 turns and 1,950 subagents (7 GB
+Cut off, it carries on where it was, in both directions. A session the store does not take holds back none of
+the others. Where the store has more turns of one than this computer (its files were put back to an earlier
+day), the longer copy stays, ghost's log says so once, and it is sent again when there are more here. A session of 31,000 turns and 1,950 subagents (7 GB
 of files) was 160 MB to send, once, in under two minutes, and 8 seconds to the first prompt on the other
 computer. The store needs to keep histories (the agents repository's docs/sessions.md, "Your own sessions'
 history"); to one that does not, ghost sends the words of its own sessions alone, as with `transcripts`.

@@ -32,6 +32,8 @@ const WINDOW = 64 * 1024 * 1024 // of a source file, read at a time
 const SCHEME = { "claude-code": "claude", codex: "codex" }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const AGAIN = new Set(["older_epoch", "part_settled", "part_missing"])
+// The store's no to one stream: it is held until it changes, and the others go on. Not one that is about all of them.
+const refused = (error) => [400, 404, 409, 413, 422].includes(error.status) && error.code !== "history_full"
 const DAY = 24 * 3600 * 1000
 
 const readJson = (file, fallback) => {
@@ -127,10 +129,14 @@ export function historyClient({ store, company, token, fetchImpl = fetch, tries 
 
 const oneLine = (text) => (text ? redact(String(text), 400).replace(/\s+/g, " ").trim().slice(0, 120) : null)
 
-// One pass over every session that goes up. Answers { sessions, parts, bytes, full: [...], held: [...], error, message }.
+const endOf = (part) => part.firstTurn + part.turns
+const endsOf = (stream) => stream?.parts.map((part) => part.first_turn + part.turns)
+
+// One pass over every session that goes up. Answers { sessions, parts, bytes, full: [...], held: [...], behind: [...], error, message }.
+// `behind` names a stream once: the store has more turns of it than this computer, so it stays until it has more here.
 // onProgress({ session, stream, parts, bytes }) after each part sent.
 export async function syncHistory({ eventsDir, stateDir, store, token, machine, companyOf, discovery = null, mirrorsDir = path.join(stateDir, "mirrors"), fetchImpl = fetch, now = () => Date.now(), onProgress = () => {}, parallel = 4, limits = PART_LIMITS, clientOptions = {} }) {
-  const result = { sessions: 0, parts: 0, bytes: 0, full: [], held: [], error: null }
+  const result = { sessions: 0, parts: 0, bytes: 0, full: [], held: [], behind: [], error: null }
   const clients = new Map()
   const client = async (company) => {
     if (!clients.has(company)) {
@@ -179,8 +185,21 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
       result.bytes += part.body.length
       onProgress({ key, company, stream, parts: result.parts, bytes: result.bytes })
     }
+    // Where the store's parts of a stream end, asked when it refused a shorter one; null when it does not say.
+    const theirs = async (stream) => {
+      const id = state.session ?? there.there.get(anchor)
+      return (id && endsOf((await there.manifest(id)).streams[stream])) || null
+    }
+    // Whether the store has more of a stream than there is here. Then it is not offered again before there is more here.
+    const behind = (stream, at, size, turns, end = at.ends?.at(-1) ?? 0) => {
+      if (at.behind ? turns > end : turns >= end) return false
+      if (!at.behind) result.behind.push({ key, stream, turns, store: end })
+      at.behind = { size, turns: end }
+      return true
+    }
+    const fresh = (stream) => (known?.[stream] ? { ends: endsOf(known[stream]) } : {})
     try {
-      await work({ state, send, save })
+      await work({ state, send, save, theirs, behind, fresh })
       return true
     } catch (error) {
       if (error.code !== "history_full") throw error
@@ -193,21 +212,27 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
     }
   }
 
-  // A stream that follows a file. `at`: { epoch, ino, size, offset, turn, part, open }: where its settled parts end.
-  const follow = async ({ stream, source, tool, sidechain, head, state, send, save }) => {
+  // A stream that follows a file. `at`: { epoch, ino, size, offset, turn, part, open, ends }: where its settled parts end.
+  const follow = async ({ stream, source, tool, sidechain, head, state, send, save, theirs, behind, fresh }) => {
     let at = state.streams[stream]
     if (at && (at.ino !== source.ino || source.size < at.offset)) at = state.streams[stream] = { epoch: at.epoch + 1 }
-    if (!at) at = state.streams[stream] = {}
-    if (at.size === source.size || at.held === source.size) return
-    for (let attempt = 0; ; attempt++) {
+    if (!at) at = state.streams[stream] = fresh(stream)
+    if (at.size === source.size || at.held === source.size || at.behind?.size === source.size) return
+    at.ino = source.ino // also of one that is held or behind: without it the next pass would take it for a rewritten file
+    const sent = async (part) => {
+      await send(stream, part, at)
+      ;(at.ends ??= [])[part.part - 1] = endOf(part)
+    }
+    for (let attempt = 0, asked = false; ; attempt++) {
+      let cutter
       try {
-        const cutter = createCutter({ tool, sidechain, limits, from: at.offset != null ? { offset: at.offset, turn: at.turn, part: at.part } : null, head, caps: sidechain ? { tool: PART_LIMITS.subagentTool } : {} })
+        cutter = createCutter({ tool, sidechain, limits, ends: [...(at.ends ?? [])], from: at.offset != null ? { offset: at.offset, turn: at.turn, part: at.part } : null, head, caps: sidechain ? { tool: PART_LIMITS.subagentTool } : {} })
         let offset = at.offset ?? 0
         for (let span = WINDOW; offset < source.size; ) {
           const end = Math.min(source.size, offset + span)
           const read = readRecords(source.file, (record, start) => cutter.push(record, start), { start: offset, end })
           for (const part of cutter.settled.splice(0)) {
-            await send(stream, part, at)
+            await sent(part)
             Object.assign(at, part.next, { ino: source.ino })
             save()
           }
@@ -215,8 +240,10 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
           span = read === offset ? span * 2 : WINDOW
           offset = read
         }
+        if (behind(stream, at, source.size, cutter.turns)) return
         const open = cutter.open()
-        if (open && open.sha256 !== at.open) await send(stream, open, at)
+        if (open && open.sha256 !== at.open) await sent(open)
+        delete at.behind
         Object.assign(at, { ino: source.ino, size: source.size, open: open?.sha256 ?? null })
         save()
         return
@@ -226,8 +253,18 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
           at = state.streams[stream] = { epoch: Math.max(error.epoch ?? 0, at.epoch ?? 0) + 1 }
           continue
         }
-        if (error.code === "part_behind") return // another ghost on this computer is ahead with it
-        if (!["holds_a_private_key", "part_too_large", "not_a_part"].includes(error.code)) throw error
+        if (error.code === "part_behind") {
+          // Cut shorter than it was sent, by a ghost that did not keep `ends`, or less here than there: `ends` tells.
+          const ends = asked ? null : await theirs(stream)
+          asked = true
+          if (ends) {
+            at.ends = ends
+            continue
+          }
+          behind(stream, at, source.size, cutter.turns, cutter.turns + 1)
+          return
+        }
+        if (!refused(error)) throw error
         at.held = source.size
         result.held.push({ key: `${source.file}`, message: error.message })
         return
@@ -259,14 +296,14 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
       const company = companyOf(row.folder)
       if (!company || company === PERSONAL) continue
       const anchor = `${SCHEME[source.tool]}:${machine}/${source.id}`
-      await session({ company, key: `${source.tool}-${source.id}`, anchor }, async ({ state, send, save }) => {
+      await session({ company, key: `${source.tool}-${source.id}`, anchor }, async ({ state, ...to }) => {
         const head = (from) => ({ history: 1, tool: source.tool, id: source.id, cwd: from.cwd ?? row.folder, model: from.model, started: from.started, label: oneLine(row.first) })
-        await follow({ stream: "main", source, tool: source.tool, sidechain: false, head, state, send, save })
+        await follow({ stream: "main", source, tool: source.tool, sidechain: false, head, state, ...to })
         const kids = [...(children.get(ref) ?? [])]
         let failed = null
         await Promise.all(
           Array.from({ length: parallel }, async () => {
-            for (let kid; !failed && (kid = kids.shift()); ) await follow({ stream: streamOf(kid.id), source: kid, tool: source.tool, sidechain: true, state, send, save }).catch((error) => (failed ??= error))
+            for (let kid; !failed && (kid = kids.shift()); ) await follow({ stream: streamOf(kid.id), source: kid, tool: source.tool, sidechain: true, state, ...to }).catch((error) => (failed ??= error))
           }),
         )
         if (failed) throw failed
@@ -282,29 +319,54 @@ export async function syncHistory({ eventsDir, stateDir, store, token, machine, 
       const company = started && !started.data?.mirror ? companyOf(started.data?.folder ?? null) : null
       if (!company || company === PERSONAL) continue
       const id = started.session
-      await session({ company, key: `ghost-${id}`, anchor: anchorOf(id, machine) }, async ({ state, send }) => {
+      await session({ company, key: `ghost-${id}`, anchor: anchorOf(id, machine) }, async ({ state, send, theirs, behind, fresh }) => {
         const fork = forks.get(id)
         const source = fork ? readJson(path.join(stateDir, "history-sync", company, `${fork.tool}-${fork.id}.json`), {}).session : null
         const continues = links[id] ? { session: links[id].session, turns: links[id].turns } : source ? { session: source, turns: fork.turns } : null
-        let at = (state.streams.main ??= {})
+        let at = (state.streams.main ??= fresh("main"))
+        if (at.held === size || at.behind?.size === size) return
         if (at.size === size && at.ino === ino && JSON.stringify(at.continues ?? null) === JSON.stringify(continues)) return
         const { source: from, turns } = readGhost(eventsDir, id)
-        const parts = partsOfTurns(turns, { limits, head: { history: 1, tool: "ghost", id, cwd: from.cwd, model: from.model, started: from.started, label: oneLine(started.data?.title), ...(continues ? { continues } : {}) } })
-        for (let attempt = 0; ; attempt++) {
+        const cut = (ends = []) => partsOfTurns(turns, { limits, ends, head: { history: 1, tool: "ghost", id, cwd: from.cwd, model: from.model, started: from.started, label: oneLine(started.data?.title), ...(continues ? { continues } : {}) } })
+        for (let attempt = 0, asked = false; ; attempt++) {
+          if (behind("main", at, size, turns.length)) return
+          let parts = cut(at.ends)
           const before = at.parts ?? []
           const same = parts.findIndex((part, i) => part.sha256 !== before[i])
           const first = same === -1 ? parts.length : same
-          if (first < before.length - 1) at = state.streams.main = { epoch: at.epoch + 1 } // a settled part is not what it was
+          if (first < before.length - 1) {
+            at = state.streams.main = { epoch: at.epoch + 1 } // a settled part is not what it was
+            parts = cut()
+          }
           try {
             for (const part of at.parts ? parts.slice(first) : parts) {
               await send("main", part, at)
               at.parts = [...(at.parts ?? []).slice(0, part.part - 1), part.sha256]
+              if (!at.ends || part.part > at.ends.length) at.ends = parts.slice(0, part.part).map(endOf)
+              else at.ends[part.part - 1] = endOf(part)
             }
+            delete at.behind
             Object.assign(at, { size, ino, continues })
             return
           } catch (error) {
-            if (!AGAIN.has(error.code) || attempt >= 2) throw error
-            at = state.streams.main = { epoch: Math.max(error.epoch ?? 0, at.epoch ?? 0) + 1 }
+            if (error.code === "part_behind") {
+              const ends = asked ? null : await theirs("main")
+              asked = true
+              if (ends) {
+                at.ends = ends
+                continue
+              }
+              behind("main", at, size, turns.length, turns.length + 1)
+              return
+            }
+            if (AGAIN.has(error.code) && attempt < 2) {
+              at = state.streams.main = { epoch: Math.max(error.epoch ?? 0, at.epoch ?? 0) + 1 }
+              continue
+            }
+            if (!refused(error)) throw error
+            at.held = size
+            result.held.push({ key: `ghost-${id}`, message: error.message })
+            return
           }
         }
       })
@@ -338,13 +400,22 @@ function firstStarted(file) {
 
 // While ghost runs: `ghost sync --history` as a process of its own, at low priority, every `everyMs`. It stops
 // with ghost and carries on where it was the next time.
+// What it has to say of a session (cli.js syncWhole: said once each) goes to onError, for ghost's own log.
 export function watchHistory({ everyMs = 120_000, active = () => true, env = process.env, spawnImpl = spawn, onError = () => {} } = {}) {
   let child = null
   let stopped = false
   const run = () => {
     if (stopped || child || !active()) return
     const program = fileURLToPath(new URL("../../../bin/ghost.mjs", import.meta.url))
-    child = spawnImpl(env.GHOST_NODE || "node", [program, "sync", "--history", "--quiet"], { stdio: "ignore", env })
+    child = spawnImpl(env.GHOST_NODE || "node", [program, "sync", "--history", "--quiet"], { stdio: ["ignore", "ignore", "pipe"], env })
+    let rest = ""
+    child.stderr?.setEncoding?.("utf8")
+    child.stderr?.on("data", (text) => {
+      const lines = (rest + text).split("\n")
+      rest = lines.pop().slice(0, 4096)
+      for (const line of lines) if (line.startsWith("ghost sync: ")) onError(new Error(line.slice(12)))
+    })
+    child.stderr?.unref?.()
     child.on("error", (error) => ((child = null), onError(error)))
     child.on("exit", () => (child = null))
     try {

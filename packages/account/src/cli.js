@@ -29,7 +29,7 @@ export async function syncCommand(args, { config, configFile, stateHome, env = p
   // `--history`: the whole histories alone (what a running ghost starts by itself, history.js); `--quiet`: no words.
   const only = args.includes("--history")
   const say = args.includes("--quiet") ? () => {} : log
-  if (only) return syncWhole(sync, { account, json, say, error: args.includes("--quiet") ? () => {} : error })
+  if (only) return syncWhole(sync, { account, json, say, error: args.includes("--quiet") ? () => {} : error, note: error })
   const result = await sync.pass()
   if (json) log(JSON.stringify(result))
   else if (result.error === "signed_out" && !result.message) error("ghost sync: not signed in to your Bromigos account: run ghost login")
@@ -44,7 +44,8 @@ export async function syncCommand(args, { config, configFile, stateHome, env = p
   return syncWhole(sync, { account, json, say, error })
 }
 
-async function syncWhole(sync, { account, json, say, error }) {
+// `note` is heard with --quiet too: the ghost that started this writes it in its log (history.js watchHistory).
+async function syncWhole(sync, { account, json, say, error, note = error }) {
   if (!sync.history) {
     error('ghost sync: whole histories stay on this computer: "account": { "history": true } in ghost.json sends them')
     return 2
@@ -72,6 +73,7 @@ async function syncWhole(sync, { account, json, say, error }) {
   else if (!result.kept) say("This store keeps no whole histories; it has your ghost sessions' words.")
   else say(`Histories: ${result.parts} new part${result.parts === 1 ? "" : "s"} of ${result.sessions} session${result.sessions === 1 ? "" : "s"}, ${(result.bytes / 1e6).toFixed(1)} MB compressed.`)
   if (!json) for (const full of result.full) say(`${full.key}: ${full.message}`)
+  if (!json) for (const { key, stream, turns, store } of result.behind) note(`ghost sync: ${key}${stream === "main" ? "" : ` (${stream})`} is not sent: your store has ${store} turns of it and this computer ${turns}. It is sent again when there are more here.`)
   if (!json) for (const held of result.held) say(`Not sent (${held.message}): ${held.key}`)
   return result.error ? (result.error === "unreachable" ? 4 : 3) : 0
 }

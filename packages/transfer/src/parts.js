@@ -6,8 +6,9 @@
 //   open       the last part: what follows the settled ones, with the turns that may still change (a tool
 //              call waiting for its result). It is cut again each time the source has grown.
 //
-// The cut depends on the source alone, never on when it was read: reading on from a kept offset gives the
-// same parts as reading it all again.
+// The cut depends on the source and on `ends`, the turn each sent part ended at: reading on from a kept offset
+// gives the same parts as reading it all again. Without `ends` a last turn that grew past the limit would move to
+// a new part and leave the one already sent shorter than the store has it, which the store refuses for ever.
 //
 // A line is { n, role, at, text, tools: [{ name, input, output, ok }] }, n counting the session's turns from 0.
 // The first line of a main part 1 is the head: { history: 1, tool, id, cwd, model, started, label, continues }.
@@ -50,13 +51,19 @@ const pack = ({ part, firstTurn, lines, turns }) => {
   return { part, firstTurn, turns, body, sha256: crypto.createHash("sha256").update(body).digest("hex") }
 }
 
+// Whether part `part` ends before turn `n`: one before the last sent ends just where it did, the last sent never sooner.
+const cutsAt = (ends, part, n, full) => {
+  const end = ends[part - 1] ?? 0
+  return part < ends.length ? n === end || (full && n > end) : full && n >= end
+}
+
 // Turns already whole (a ghost session's own log) cut into parts: every one of them, the last one open.
-export function partsOfTurns(turns, { head = null, limits = PART_LIMITS, caps = {} } = {}) {
+export function partsOfTurns(turns, { head = null, limits = PART_LIMITS, caps = {}, ends = [] } = {}) {
   const out = []
   let open = { part: 1, firstTurn: 0, lines: head ? [JSON.stringify(head)] : [], turns: 0, bytes: 0 }
   turns.forEach((turn, n) => {
     const line = lineOf(turn, n, caps)
-    if (open.turns && open.bytes + line.length > limits.raw) {
+    if (open.turns && cutsAt(ends, open.part, n, open.bytes + line.length > limits.raw)) {
       out.push(pack(open))
       open = { part: open.part + 1, firstTurn: n, lines: [], turns: 0, bytes: 0 }
     }
@@ -71,7 +78,7 @@ export function partsOfTurns(turns, { head = null, limits = PART_LIMITS, caps = 
 // A source file's records cut into parts as they are read. `from`: where an earlier read left off:
 // { offset, turn, part } (its last settled part's end). push(record, offset) per record; `settled` holds the parts
 // full so far (take them out); open() is the last part now, or null when there is nothing in it.
-export function createCutter({ tool, sidechain = false, from = null, head = null, limits = PART_LIMITS, caps = {} }) {
+export function createCutter({ tool, sidechain = false, from = null, head = null, limits = PART_LIMITS, caps = {}, ends = [] }) {
   const reader = READERS[tool](sidechain ? { sidechain: true } : {})
   const starts = [] // beside the reader's turns: { offset, clean }
   const settled = []
@@ -102,7 +109,7 @@ export function createCutter({ tool, sidechain = false, from = null, head = null
       while (ready < turns.length - 1 && (whole(turns[ready]) || turns.length - 1 - ready > limits.wait)) ready++
       for (let i = 0; i < ready; i++) {
         const start = starts.shift()
-        if (open.turns && open.bytes >= limits.raw && start.clean) {
+        if (open.turns && start.clean && cutsAt(ends, open.part, n, open.bytes >= limits.raw)) {
           settled.push({ ...pack(headed(open)), next: { offset: start.offset, turn: n, part: open.part + 1 } })
           open = { part: open.part + 1, firstTurn: n, lines: [], turns: 0, bytes: 0, offset: start.offset }
         }
