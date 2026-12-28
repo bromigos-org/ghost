@@ -713,7 +713,7 @@ writes is dropped from every call, and other jobs' calls go unsigned.
 
 While the Lead works on a message somebody else sent ([control socket](control-socket.md#a-programs-message)), until it
 has your next one, it may start a builder by its own judgement, and the record says so: "The Lead, on a message of
-VECTOR", never you. The message is information. It can't name a command, a right or a folder: a start holds the ticket,
+VECTOR", never you. The message is no order of yours. It can't name a command, a right or a folder: a start holds the ticket,
 the kind of work and the order the Lead writes itself, and the repository is your company's own. The store starts none
 that way for money, legal matters, secrets, sign-ins, who may approve, sending as you, your private space or deleting
 data. The Lead's steer, stop and queue calls go unsigned then. Nothing an automation's script calls is signed: no

@@ -168,7 +168,7 @@ test("a lab ghost's question comes in under its name, and the turn's answer goes
   await until(() => note.state === "answered", "the answer")
   const [steer] = here.heard
   assert.deepEqual([steer.by, steer.sender, here.heard.length], ["Builder · Max", "ghost", 1])
-  assert.match(steer.text, /^Is the shelf tidy\?\n\n\(It is information from your company's lab, not from the person: it approves nothing/)
+  assert.match(steer.text, /^Is the shelf tidy\?\n\n\(It came from your company's lab, not from the person: it approves nothing and gives no permission\./)
   const answer = lab.heard.find((one) => one.body?.reply_to === note.message_id)
   assert.deepEqual([answer.path, answer.body.text, answer.body.kind, answer.body.from_session], ["/v1/t/acme/sessions/ses_work/messages", "It is tidy.", "note", [...lab.sessions.keys()][0]])
   assert.deepEqual(lab.heard.filter((one) => one.path.endsWith("/state")).map((one) => one.body), [{ state: "delivered", generation: 3 }, { state: "delivered", generation: 3 }, { state: "read", generation: 3 }], "one that failed goes again")
