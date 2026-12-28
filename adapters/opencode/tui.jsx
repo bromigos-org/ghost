@@ -31,13 +31,14 @@ import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 import { goesThere, openedFor } from "./lib/opened.js"
 import { finished, markOfStop, pathOf, standing, stopsOf, stopsOfAll, trailsOf } from "./lib/trail.js"
 import { activityRows, answerEnd, compactionRows, endRows, markdowns, messageRows } from "./lib/rows.js"
-import { claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
+import { active, claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
 import { activityRuns, callsOf, didOf, stepLines } from "./lib/doing.js"
 import { workLines } from "./lib/started.js"
 import { AWAY_MS, changesOf, fresh, LINES, lookOf, needsOf, remember, span } from "./lib/back.js"
 import { createTitles, refOf, refsIn, ticketTitles, titled, titledSpans } from "./lib/refs.js"
 import { dossierPath, readDossier } from "../../packages/account/src/dossiers.js"
-import { namedIn, OLD_LABEL, sentBy, withoutIds, wroteIt } from "./lib/senders.js"
+import { ghostsNote, namedIn, OLD_LABEL, sentBy, withoutIds, wroteIt } from "./lib/senders.js"
+import { aboutHelper, deliver, keepDraft, recipient, send, visitOf, wroteTo } from "./lib/visit.js"
 import { badgeOf, roleOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
 import { nothingIn, NOTES, progressOf } from "../../packages/guard/src/index.js"
@@ -349,6 +350,144 @@ function Working(props) {
   )
 }
 
+// A helper, looked at without leaving the Lead: what it was asked, what it said last, what it waits for. Looking changes
+// nothing: the Lead's draft and place stay. `t` opens a text of its own, whose first line says who gets it.
+function Visit(props) {
+  const { context, id } = props
+  const c = () => colours(context)
+  const data = context.data.session
+  const root = data.root(id)
+  const who = whoOf(data.get(id))
+  const them = who.character ?? who.short
+  for (const kind of [data.message, data.permission, data.form]) void kind.sync(id).catch(() => {})
+  const messages = () => data.message.list(id) ?? []
+  const visit = createMemo(() => visitOf({ messages: messages(), permissions: data.permission.list(id) ?? [], forms: data.form.list(id) ?? [] }))
+  const helper = createMemo(() => helpersOf(context, id, { now: Date.now(), claims: new Map() }).find((one) => one.id === id))
+  const working = () => data.status(id) === "running"
+  const [talks, setTalks] = createSignal(props.talk ?? false)
+  const [to, setTo] = createSignal(recipient(working()))
+  const [note, setNote] = createSignal("")
+  const [area, setArea] = createSignal()
+  let busy = false
+  const keep = () => props.keep(id, area()?.plainText ?? "")
+  const talk = () => {
+    setTo(recipient(working()))
+    setNote("")
+    setTalks(true)
+  }
+  const look = () => {
+    context.ui.dialog.clear()
+    context.ui.router.navigate({ type: "session", sessionID: id })
+  }
+  async function submit() {
+    const text = area()?.plainText.trim()
+    if (!text || busy) return
+    const next = send(to(), working())
+    if (next.ask) {
+      setTo(next.ask)
+      return setNote(`${them} ended before this was sent. Enter sends it to VECTOR instead, esc keeps it.`)
+    }
+    busy = true
+    try {
+      let toast = { title: "Sent to VECTOR", message: `About ${who.short}'s work` }
+      if (next.send === "helper") {
+        // So the Lead knows why the helper's result differs from its brief; read with its next turn, it starts none.
+        const said = `You wrote to ${them}: ${text}`
+        const { told } = await deliver({
+          prompt: () => context.client.session.prompt({ sessionID: id, text, delivery: "steer" }),
+          note: () => context.client.session.synthetic(ghostsNote(root, `ghost: the person wrote to ${who.short} (session ${id}) themselves while it worked: ${JSON.stringify(text)}. Its result may go beyond its brief for that reason.`, { name: who.short, job: who.job, session: id, said, quiet: true })),
+        })
+        toast = { title: `Sent to ${them}`, message: told ? "Read at its next step" : "Read at its next step. VECTOR couldn't be told about it", ...(told ? {} : { variant: "warning" }) }
+      } else await context.client.session.prompt({ sessionID: root, text: aboutHelper(who, text), delivery: "steer" })
+      props.keep(id, "")
+      context.ui.dialog.clear()
+      context.ui.toast.show({ variant: "success", duration: 4000, ...toast })
+    } catch (error) {
+      setNote(`Not sent, and kept here: ${firstLine(error?.message ?? error)}`)
+    } finally {
+      busy = false
+    }
+  }
+  context.keymap.layer(() => ({ mode: "modal", priority: 2, enabled: () => !talks(), commands: [
+    { bind: "t", title: "Write to them", group: "ghost", run: talk },
+    { bind: "return", title: "Open their session", group: "ghost", run: look },
+  ] }))
+  context.keymap.layer(() => ({ mode: "modal", priority: 2, enabled: talks, commands: [
+    { bind: "return", title: "Send", group: "ghost", run: submit },
+    { bind: "alt+return", title: "Keep it, send nothing", group: "ghost", run: () => { keep(); context.ui.dialog.clear() } },
+    { bind: "escape", title: "Back, keep the text", group: "ghost", run: () => { keep(); setTalks(false) } },
+  ] }))
+  onCleanup(() => talks() && area() && !area().isDestroyed && !busy && keep())
+  const draft = () => props.draft(id)
+  const Line = (line) => (
+    <box flexDirection="row">
+      <text fg={line.tone ?? c().ink3} width={11} flexShrink={0} wrapMode="none">{line.name}</text>
+      <text fg={c().ink} wrapMode="word" flexGrow={1} flexBasis={0}>{line.children}</text>
+    </box>
+  )
+  return (
+    <box paddingLeft={2} paddingRight={2} paddingBottom={1} gap={1}>
+      <box>
+        <box flexDirection="row" justifyContent="space-between">
+          <text wrapMode="none" fg={c().ink}><Mark context={context} mark={who.mark} /><b>{` ${who.short}`}</b><span style={{ fg: working() ? c().info : c().ink3 }}>{` ${helper()?.state ?? ""}${helper()?.minutes ? ` · ${helper().minutes} min` : ""}`}</span></text>
+          <text wrapMode="none" fg={c().ink3} onMouseUp={() => context.ui.dialog.clear()}>esc</text>
+        </box>
+        <text fg={c().ink2} wrapMode="none">{fit(who.topic ?? "", 80)}</text>
+      </box>
+      <Show when={!talks()}>
+        <box>
+          <Show when={visit().goal}><Line name="Asked to">{fit(visit().goal, 240)}</Line></Show>
+          <Line name="Last said">{visit().last ? `${visit().last.at ? `${when(visit().last.at)}  ` : ""}${fit(visit().last.text, 400)}` : "Nothing yet"}</Line>
+          <Show when={visit().asks}><Line name="Waits for" tone={c().amberText}>{`${visit().asks} · Enter opens it`}</Line></Show>
+          <Show when={wroteTo(messages())}>{(n) => <Line name="From you">{`${n()} ${n() === 1 ? "message" : "messages"}`}</Line>}</Show>
+        </box>
+        <Show when={draft()}><text fg={c().amberText} wrapMode="none">{fit(`Not sent: ${draft()}`, 80)}</text></Show>
+        <text fg={c().ink3} wrapMode="none">
+          <span style={{ fg: c().info }}>t</span>{working() ? ` write to ${them}` : ` ${them} has ended: write to VECTOR about it`}{"   "}<span style={{ fg: c().info }}>Enter</span>{" open the session   "}<span style={{ fg: c().info }}>Esc</span>{" back"}
+        </text>
+      </Show>
+      <Show when={talks()}>
+        <box backgroundColor={c().s2} paddingLeft={1} paddingRight={1}>
+          <text wrapMode="none" fg={to() === "helper" ? c().info : c().accentText}><b>{to() === "helper" ? `To ${them}` : "To VECTOR"}</b><span style={{ fg: c().ink3 }}>{to() === "helper" ? " · read at its next step" : ` · about ${who.short}'s work`}</span></text>
+          <textarea
+            ref={(box) => { setArea(box); setTimeout(() => { if (box.isDestroyed) return; box.focus(); box.gotoBufferEnd?.() }, 1) }}
+            initialValue={draft() ?? ""} placeholder={to() === "helper" ? `What should ${them} know?` : "What should VECTOR do about it?"}
+            minHeight={2} maxHeight={8} wrapMode="word" textColor={c().ink} focusedTextColor={c().ink} placeholderColor={c().ink3} cursorColor={c().ink}
+          />
+        </box>
+        <Show when={note()}><text fg={c().amberText} wrapMode="word">{note()}</text></Show>
+        <text fg={c().ink3} wrapMode="none"><span style={{ fg: c().info }}>Enter</span>{" send   "}<span style={{ fg: c().info }}>Shift+Enter</span>{" new line   "}<span style={{ fg: c().info }}>Esc</span>{" keep it and go back"}</text>
+      </Show>
+    </box>
+  )
+}
+
+// Visits to helpers: { open(id), draft(id) }. Drafts are kept on this computer, by helper.
+function helperVisits(context) {
+  const [store, update] = context.storage.store("ghost.visits", { initial: { drafts: {} } })
+  const draft = (id) => store.drafts?.[id] ?? null
+  const keep = (id, text) => void ((draft(id) ?? "") !== text && update((all) => { all.drafts = keepDraft(JSON.parse(JSON.stringify(all.drafts ?? {})), id, text) }))
+  const open = (id) => {
+    context.ui.dialog.show(() => <Visit context={context} id={id} draft={draft} keep={keep} />)
+    context.ui.dialog.set({ size: "large" })
+  }
+  async function choose() {
+    const route = context.ui.router.current()
+    const id = route.type === "session" ? route.sessionID : null
+    if (id && context.data.session.get(id)?.parentID) return open(id)
+    const helpers = helpersOf(context, id, { now: Date.now(), claims: new Map() }).filter((helper) => context.data.session.get(helper.id))
+    if (!helpers.length) return context.ui.toast.show({ title: "Crew", message: "No helper has worked for this session yet", variant: "info", duration: 4000 })
+    const order = [...helpers].sort((a, b) => active(b) - active(a) || (b.ended ?? 0) - (a.ended ?? 0))
+    if (order.filter(active).length === 1) return open(order[0].id)
+    const chosen = await context.ui.dialog.select({ title: "Visit a helper", options: order.map((helper) => ({ title: helper.short, value: helper.id, description: helper.topic ?? helper.task?.title ?? "", footer: helper.state, category: active(helper) ? "Working" : "Ended" })) })
+    if (chosen) open(chosen)
+  }
+  context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: "ghost.crew.visit", bind: "<leader>d", title: "Crew: visit a helper, or write to it", group: "ghost", palette: true, run: () => void choose() },
+  ] }))
+  return { open, draft }
+}
+
 // The heading of a section of the side bar: a click folds it or opens it, and it says so under the pointer, with its key.
 function Heading(props) {
   const [over, hover] = createSignal(false)
@@ -380,6 +519,9 @@ const cutTo = (value, width) => (Bun.stringWidth(value) <= width ? value : `${va
 function Helper(props) {
   const c = () => props.c
   const { short, topic, state, mark, minutes, stuck } = props.helper
+  const [over, hover] = createSignal(false)
+  // One that still waits in line has no session to look into yet.
+  const there = () => Boolean(props.context.data.session.get(props.helper.id))
   const at = state === "working" || state === "waiting"
   const below = topic && (at || Bun.stringWidth(`${short} · ${topic} ${state}`) > RAIL - 2)
   const tone = { working: c().info, waiting: c().amberText, failed: c().red, "out of time": c().amberText, "got nowhere": c().amberText, stopped: c().ink3, done: c().done }[state]
@@ -392,16 +534,17 @@ function Helper(props) {
       </text>
     )
   return (
-    <>
+    <box onMouseUp={() => there() && props.visits.open(props.helper.id)} onMouseOver={() => hover(there())} onMouseOut={() => hover(false)} backgroundColor={over() ? c().s2 : undefined}>
       <text fg={c().ink3} wrapMode="none">
         <Mark context={props.context} mark={mark} />
         <span style={{ fg: at ? c().ink : c().ink2 }}>{` ${short}${topic && !below ? ` · ${topic}` : ""}`}</span>
         <span style={{ fg: tone }}>{` ${state}`}</span>
         {minutes ? ` ${minutes} min` : ""}
+        <Show when={props.visits.draft(props.helper.id)}><span style={{ fg: c().amberText }}> · draft</span></Show>
       </text>
       <Show when={below}><text fg={at ? c().ink2 : c().ink3} wrapMode="none">{`  ${topic}`}</text></Show>
       <Show when={stuck}><text fg={c().amberText} wrapMode="none">{`  no progress for ${stuck} min`}</text></Show>
-    </>
+    </box>
   )
 }
 
@@ -438,7 +581,7 @@ function Crew(props) {
         </text>
         <For each={lines()}>
           {(line) => {
-            if (line.kind === "helper") return <Helper context={props.context} c={c()} {...line} />
+            if (line.kind === "helper") return <Helper context={props.context} c={c()} visits={props.visits} {...line} />
             if (line.kind === "task" && !line.words) return <text fg={c().accentText} wrapMode="none">{cutTo(line.title, RAIL)}</text>
             if (line.kind === "more") return <FoldLine c={c()} toggle={() => turn(line.key)}>{`  ${fold(line)}`}</FoldLine>
             if (line.kind === "over") return <FoldLine c={c()} toggle={() => turn(line.key)}>{fold(line)}</FoldLine>
@@ -3064,6 +3207,7 @@ export default {
     const feeds = new Map()
     const feedFor = (folder) => feeds.get(folder) ?? feeds.set(folder, createCompanyFeed({ folder })).get(folder)
     const lines = new Map() // session: whether "Catch up" shows an item's change now
+    const visits = helperVisits(context)
     const useWork = workTracker(context, (session, item) => lines.get(session)?.(item) ?? false)
     const [crewPanel, updateCrew] = context.storage.store("ghost.crew", { initial: { collapsed: false, by: "task" } })
     const toggleCrew = () => updateCrew((draft) => { draft.collapsed = !draft.collapsed })
@@ -3103,6 +3247,9 @@ export default {
         <box flexShrink={0}>
           <Back context={context} sessionID={input.sessionID} useWork={useWork} feedFor={feedFor} looks={looks} update={updateLooks} lines={lines} />
           <Working context={context} sessionID={input.sessionID} useWork={useWork} titles={titles} />
+          <Show when={context.data.session.get(input.sessionID)?.parentID}>
+            <text paddingLeft={2} fg={colours(context).ink3} wrapMode="none" onMouseUp={() => visits.open(input.sessionID)}><span style={{ fg: colours(context).info }}>ctrl+x d</span>{` write to ${whoOf(context.data.session.get(input.sessionID)).character}, or to VECTOR once it has ended`}</text>
+          </Show>
           <Show when={strip.visible}><FleetStrip context={context} sessionID={input.sessionID} feedFor={feedFor} useWork={useWork} /></Show>
         </box>
       ) }),
@@ -3113,7 +3260,7 @@ export default {
         const room = () => size().height - others() - 8 // the title above, the folder below, the heading and the Lead
         return (
           <box flexShrink={0}>
-            <Crew context={context} sessionID={input.sessionID} collapsed={crewPanel.collapsed} toggle={toggleCrew} by={crewPanel.by} room={room} />
+            <Crew context={context} sessionID={input.sessionID} collapsed={crewPanel.collapsed} toggle={toggleCrew} by={crewPanel.by} room={room} visits={visits} />
             <box flexShrink={0} ref={(box) => { box.onSizeChange = () => setOthers(box.height) }}>
               <WorkStarted context={context} sessionID={input.sessionID} useWork={useWork} collapsed={workPanel.collapsed} toggle={toggleWork} />
               <Company context={context} sessionID={input.sessionID} feedFor={feedFor} collapsed={panel.collapsed} toggle={toggle} />
