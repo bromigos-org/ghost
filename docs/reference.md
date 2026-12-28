@@ -343,6 +343,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
 - **What the Lead did.** Where OpenCode counts calls ("1 command, 73 tools"), ghost says them: "Filed 5 tickets, read 12 run records".
   The line opens the calls as before. When OpenCode shortens a long conversation, one line says so ("Tidied up its memory,
   7:11 PM"); a click or `ctrl+x o` shows what it kept.
+- **A visit to a helper.** A click on a helper in the crew, or `ctrl+x d`, shows what it was asked, what it said last and
+  what it waits for, over the Lead's conversation; the prompt's draft and the place stay. Looking sends nothing. `t` writes
+  to it: the text's first line says who gets it ("To Mae"), and it is read at the helper's next step. The Lead gets a note
+  of what you wrote, with its next turn. Once the helper has ended the text goes to VECTOR, about that helper's work; if it
+  ends while you write, nothing goes out until you press Enter again. `esc` keeps the text, by helper, on this computer
+  ("draft" beside it in the crew). `Enter` opens the helper's session.
 - **A session's title.** One that began with a hello is named after the first request that says something, once; the
   session `ses_lead` is "Lead".
 - **In Herdr.** In a Herdr pane, the session is in Herdr's list of agents with its title and what it does
