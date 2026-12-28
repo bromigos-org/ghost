@@ -31,6 +31,8 @@ async function store(t, { generation = 1, answers = true } = {}) {
   const keys = new Map()
   const refuses = new Set()
   const fails = new Set() // the next write to such a path fails once
+  const lost = new Set() // the next write to such a path is done, and its answer never comes
+  const is = { down: false } // every write fails
   let writes = 0
   const server = http.createServer((req, res) => {
     let raw = ""
@@ -46,6 +48,7 @@ async function store(t, { generation = 1, answers = true } = {}) {
         if (writes++) return writes--, reply(500, { error: { code: "internal" } })
         await new Promise((resolve) => setTimeout(resolve, 5))
         writes--
+        if (is.down) return reply(500, { error: { code: "internal" } })
         if (fails.size && fails.delete(url.pathname.split("/").at(-1))) return reply(500, { error: { code: "internal" } })
       }
       if (url.pathname === "/v1/me/stream") {
@@ -65,7 +68,7 @@ async function store(t, { generation = 1, answers = true } = {}) {
         return reply(200, { schema: 1, receipts: [known ? { status: "duplicate", session_id: ses } : { status: "appended", session_id: ses, generation }] })
       }
       const box = /^sessions\/([^/]+)\/mailbox$/.exec(rest)
-      if (box && req.method === "PUT") return Object.assign(sessions.get(box[1]), { accept: body.accept, from: body.from }), reply(200, {})
+      if (box && req.method === "PUT") return Object.assign(sessions.get(box[1]), { accept: body.accept, from: body.from }), lost.delete("mailbox") || reply(200, {})
       if (box) {
         if (Number(url.searchParams.get("generation")) !== generation) return reply(409, { error: { code: "stale_pane" }, generation })
         const one = sessions.get(box[1])
@@ -107,7 +110,7 @@ async function store(t, { generation = 1, answers = true } = {}) {
     if (ring) for (const res of streams) res.write(`id: acme:1\nevent: message.sent\ndata: ${JSON.stringify({ tenant: "acme", session_id: ses, type: "message.sent", payload: { message_id: note.message_id } })}\n\n`)
     return note
   }
-  return { url: `http://127.0.0.1:${server.address().port}`, heard, sessions, write, streams, refuses, fails }
+  return { url: `http://127.0.0.1:${server.address().port}`, heard, sessions, write, streams, refuses, fails, lost, is }
 }
 
 // A ghost with one session of the company "acme" and one private one, its answers `say(text, n)`.
@@ -294,6 +297,34 @@ test("turned off again, the mailbox is closed in the store and nothing comes in"
   lab.write("Hello?", { kind: "person", vector: true })
   await new Promise((resolve) => setTimeout(resolve, 100))
   assert.deepEqual([off.heard.length, lab.heard.length], [0, asked])
+})
+
+test("a ghost that ends before the store's answer to \"on\" came: the next one, turned off, still closes that mailbox", async (t) => {
+  const lab = await store(t)
+  lab.lost.add("mailbox")
+  const first = await ghost(t, lab)
+  await until(() => [...lab.sessions.values()][0]?.accept === "on", "on in the store")
+  await first.close()
+  const off = await ghost(t, lab, { root: first.root, messages: false })
+  await until(() => [...lab.sessions.values()][0].accept === "off", "off")
+  assert.deepEqual(off.heard, [])
+})
+
+test("turned off while the store doesn't answer: the mailbox is closed once it does", async (t) => {
+  const lab = await store(t)
+  const first = await ghost(t, lab)
+  await until(() => lab.heard.some((one) => one.method === "GET" && one.path.endsWith("/mailbox")), "on, and written down here")
+  await first.close()
+  lab.is.down = true
+  const before = lab.heard.length
+  const off = await ghost(t, lab, { root: first.root, messages: false })
+  await until(() => lab.heard.length >= before + 2, "it tried, and once more")
+  lab.is.down = false
+  await until(() => [...lab.sessions.values()][0].accept === "off", "off")
+  const asked = lab.heard.length
+  lab.write("Hello?", { kind: "person", vector: true })
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.deepEqual([off.heard, lab.heard.length], [[], asked], "and it asks for nothing more")
 })
 
 test("those of another kind come apart, so every badge is true; many come in several messages, none cut", async (t) => {
