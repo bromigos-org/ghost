@@ -69,6 +69,8 @@
 //   ghost mcp add|remove|list|auth|logout   the MCP servers your jobs can use (see docs/mcp.md), e.g.
 //                                       `ghost mcp add docs --url https://mcp.example.com/mcp`,
 //                                       `ghost mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .`
+//   ghost mcp serve [--add | --remove]  ghost as an MCP server for Claude Code and Codex: their sessions and ghost's list,
+//                                       ask and answer each other (docs/messages.md); --add puts it into both
 //
 // Gateway: `ghost setup` keeps its URL (and a private CA) in ghost.json and its key in the login keyring, or
 // in a 0600 file where there is none. GHOST_GATEWAY_URL and GHOST_GATEWAY_KEY in the environment override
@@ -152,6 +154,7 @@ import { readKey as readTicketsKey, ticketsConfig } from "../packages/tickets/sr
 import { ticketCommand, ticketsCommand } from "../packages/tickets/src/cli.js"
 import { opencodeMcp, readOnlyToolsOf, validateMcp } from "../packages/mcp/src/index.js"
 import { mcpCommand } from "../packages/mcp/src/cli.js"
+import { offerCommand, serveMcp } from "../packages/talk/src/index.js"
 import { keyEnv, NAME as SERVER_NAME, openCodeProvider, pluginServers, providerId, resolveServers, serverNames, validateServers } from "../packages/servers/src/index.js"
 import { scanCommand } from "../packages/servers/src/cli.js"
 import { accountFolder, claudeBehindLead, claudeConfig, claudeStatus, plannedFolder, sandboxFolderWhy, trustedClaude, validateClaude, withLead } from "../packages/claude/src/index.js"
@@ -705,6 +708,9 @@ function writeOnce(file, text, { replace = false } = {}) {
   fs.renameSync(temp, file)
 }
 
+// How another program starts this ghost: by name where that finds it, else by its file.
+const ownCommand = () => ((process.env.PATH ?? "").split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, "ghost"))) ? "ghost" : fileURLToPath(import.meta.url))
+
 async function main(argv) {
   const [command, ...rest] = argv
   if (command === "doctor") {
@@ -826,6 +832,12 @@ async function main(argv) {
       log: (line) => console.log(line),
       error: (line) => console.error(line),
     })
+  }
+  // ghost as an MCP server for Claude Code, Codex and other tools here (docs/messages.md); stdout is the protocol's.
+  if (command === "mcp" && rest[0] === "serve") {
+    const stateDir = path.join(stateHome, "ghost-shift")
+    if (rest.length > 1) return offerCommand(rest.slice(1), { stateDir, ghost: ownCommand() })
+    return serveMcp({ stateDir, config: userConfig(), version: JSON.parse(fs.readFileSync(path.join(HARNESS, "package.json"), "utf8")).version, log: (line) => console.error(line) })
   }
   if (command === "mcp") {
     return mcpCommand(rest, {

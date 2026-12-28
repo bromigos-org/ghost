@@ -47,6 +47,7 @@ import { serverMap } from "./lib/servers.js"
 import { denyGuard, permissionRules, readOnlyGuard } from "./lib/permissions.js"
 import { TASKS_DESCRIPTION, TASKS_INPUT, TASKS_TOOL } from "./lib/tasks.js"
 import { TICKET_DESCRIPTION, TICKET_INPUT, TICKET_TOOL, ticket } from "./lib/ticket.js"
+import { TALK_DESCRIPTION, TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { leaveOut, needsYes } from "./lib/yes.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
@@ -282,6 +283,8 @@ export async function setup(ctx) {
           return { content: await hub.monitors.execute(input, { sessionID: context.sessionID, agent: context.agent, folder }) }
         },
       })
+      // Messages to the other sessions on this computer (lib/talk.js).
+      if (hub.talk) editor.add({ name: TALK_TOOL, description: TALK_DESCRIPTION, input: TALK_INPUT, options: { codemode: false }, execute: async (input, context) => ({ content: await hub.talk.execute(input, context) }) })
       // Tickets are an optional connector: only with ghost.json's "tickets" (lib/ticket.js).
       if (options.tickets)
         editor.add({

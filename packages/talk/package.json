@@ -1,0 +1,16 @@
+{
+  "name": "@ghost-shift/harness-talk",
+  "version": "0.1.0",
+  "description": "Messages between the coding sessions on this computer: ghost's, Claude Code's and Codex's. Local, same user, no account and no network.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

@@ -421,6 +421,8 @@ only narrowed):
 
 ## Your Claude Code and Codex sessions
 
+They can write to ghost's sessions and to each other, and ghost's to them: [messages.md](messages.md).
+
 ghost finds your Claude Code and Codex sessions by itself and keeps them current. There is no import step:
 while ghost runs (the TUI, or `ghost serve`), the ghost process that holds the control socket watches the
 folders those tools keep their sessions in, and every session there is in ghost's session list as soon as

@@ -17,6 +17,7 @@ import { createTasks } from "./tasks.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
 import { createCutOff } from "./cutoff.js"
+import { createTalkTool } from "./talk.js"
 import { permissionRules } from "./permissions.js"
 import { fromAgentId, policyOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
@@ -183,6 +184,9 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
       })
       .catch((error) => console.error(`ghost: sessions cut off could not be marked: ${error.message}`))
 
+  // Messages between this computer's sessions (lib/talk.js); what waited while no ghost ran goes to ghost's sessions now.
+  hub.talk = createTalkTool({ options, ctx: hub.ctx })
+
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
   hub.reviews = createReviews({ log, options: options.review ?? {} })
   const offReviews = log.subscribe((event) => hub.reviews.seen(event))
@@ -287,6 +291,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         monitorResume.unref?.()
         resumeMonitors()
         sayCutOff()
+        if (primary()) void hub.talk?.deliverKept().catch((error) => console.error(`ghost: messages kept for your sessions were not delivered: ${error.message}`))
       }
       // Watched once the control socket is settled: only the process holding it keeps the mirror.
       if (hub.mirror && !mirrorWatch) {
