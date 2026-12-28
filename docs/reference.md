@@ -186,7 +186,8 @@ several tools counts by what came back from them, not by its own good end. This 
 One session can have its own mode: `session.start`'s `guard`
 on the control socket. When the model says the tests, the build or the lint pass, ghost checks that against
 the session's own check runs since its last edit; if none ran, or the last one failed, the model is told
-to run it and report the real result. Each act is a `run.guarded` or `claim.checked` event. The rules are
+to run it and report the real result. Each act is a `run.guarded` or `claim.checked` event. The side bar shows how
+many minutes each helper has been at it, and "no progress for N min" once it gets nowhere for five. The rules are
 in [`packages/guard`](../packages/guard/src/index.js); the plugin's `guard` option sets the mode and the
 counts, turns off escalation (`escalate: false`) or claim checks (`claims: false`), and `guard: false`
 turns it all off.

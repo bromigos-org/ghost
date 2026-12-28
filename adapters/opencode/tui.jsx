@@ -32,6 +32,7 @@ import { messageRows } from "./lib/rows.js"
 import { namedIn, OLD_LABEL, sentBy, wroteIt } from "./lib/senders.js"
 import { badgeOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
+import { nothingIn, NOTES, progressOf } from "../../packages/guard/src/index.js"
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick"). A helper has a name of
 // its own and what it is on, kept with its session (server.js delegate): `short` is it without the topic.
@@ -148,6 +149,24 @@ function stepsOf(context, sessionID, limit) {
   return steps.slice(-limit)
 }
 
+// How long a helper has been at it, and how long without getting anywhere (packages/guard progressOf).
+const EDITS = new Set(["edit", "write", "patch"])
+function progressIn(context, session, now) {
+  const calls = []
+  for (const message of context.data.session.message.list(session.id) ?? []) {
+    if (message?.type !== "assistant") continue
+    for (const part of message.content ?? []) {
+      if (part?.type !== "tool") continue
+      const { status, error, content } = part.state ?? {}
+      const ok = status === "completed"
+      const running = !ok && status !== "error"
+      const how = running ? null : nothingIn({ tool: part.name, ok, error: error?.message ?? error, summary: (content ?? []).map((item) => item?.text ?? "").join("\n").slice(0, 1000) })
+      calls.push({ at: part.time?.completed ?? part.time?.created ?? message.time?.created ?? now, how, running, wrote: ok && !how && (EDITS.has(part.name) || NOTES.has(part.name)) })
+    }
+  }
+  return progressOf({ started: session.time?.created, calls, now })
+}
+
 // What a tool call works on, in a few words: its command, file, pattern, address or description.
 function toolTarget(part) {
   const input = part.state?.input
@@ -212,6 +231,9 @@ function Crew(props) {
   const rows = createMemo(() => crewOf(props.context, props.sessionID))
   const tone = (row) => ({ working: c().info, failed: c().red, stopped: c().ink3, done: c().done })[stateWords(row)]
   const lead = whoOf(null)
+  const [now, tick] = createSignal(Date.now())
+  const timer = setInterval(() => tick(Date.now()), 30_000)
+  onCleanup(() => clearInterval(timer))
   return (
     <box flexShrink={0}>
       <text fg={c().ink}>
@@ -226,14 +248,17 @@ function Crew(props) {
         {(row) => {
           // One at work has what it is on under its name; once it is done, beside it where the side bar's 36 columns hold both.
           const below = () => row.who.topic && (stateWords(row) === "working" || Bun.stringWidth(`${row.who.name} ${stateWords(row)}`) > 34)
+          const progress = createMemo(() => (stateWords(row) === "working" ? progressIn(props.context, row.session, now()) : null))
           return (
             <>
               <text fg={c().ink3} wrapMode="none">
                 <Mark context={props.context} mark={row.who.mark} />
                 <span style={{ fg: c().ink }}>{` ${below() ? row.who.short : row.who.name}`}</span>
                 <span style={{ fg: tone(row) }}>{` ${stateWords(row)}`}</span>
+                {progress()?.minutes ? ` ${progress().minutes} min` : ""}
               </text>
               <Show when={below()}><text fg={c().ink2} wrapMode="none">{`  ${row.who.topic}`}</text></Show>
+              <Show when={progress()?.stuck}><text fg={c().amberText} wrapMode="none">{`  no progress for ${progress().stuck} min`}</text></Show>
             </>
           )
         }}
