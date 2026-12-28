@@ -20,6 +20,7 @@
 // the person's own work until morning.
 
 import { actionOf, mcpAction } from "../../../packages/jobs/src/index.js"
+import { byAutomation } from "../../../packages/account/src/said.js"
 import { askRules } from "./permissions.js"
 
 export const UNANSWERED_MS = 10 * 60_000
@@ -47,7 +48,7 @@ export function labHolds(events, reads = new Set()) {
   for (const { type, actor, data } of events) {
     if (type === "message.user" && actor !== "ghost") {
       const lab = Boolean(data?.by) && LAB.has(data.sender)
-      if (data?.by && !lab) continue // another program here frees nothing
+      if ((data?.by || byAutomation(data?.inbox)) && !lab) continue // another program here frees nothing
       if (data?.inbox) waiting.set(data.inbox, lab)
       else take(lab)
     } else if (type === "message.taken" && waiting.has(data?.inbox)) {

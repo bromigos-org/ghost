@@ -124,7 +124,7 @@ export function messageAtWork(events) {
   let works = { by: null, place: -1 }
   for (const [place, { type, actor, data }] of events.entries()) {
     if (type === "message.user" && actor !== "ghost") {
-      const message = { by: data?.by ?? null, sender: data?.sender ?? "script", place }
+      const message = { by: data?.by ?? (byAutomation(data?.inbox) ? "Automation" : null), sender: data?.sender ?? "script", place }
       if (data?.inbox) waiting.set(data.inbox, message)
       else works = message
     } else if (type === "message.taken" && waiting.has(data?.inbox)) {

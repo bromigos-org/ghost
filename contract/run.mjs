@@ -326,6 +326,8 @@ export async function runContract(channel = "pin", { keep = false, log = console
     // 2d. A read-only job and MCP tools (packages/jobs tools.js, lib/permissions.js).
     await mcpChecks({ check, api, messagesText, eventsDir, scoutRules: byId.get("scout")?.permissions ?? [] })
     await searchChecks({ check, api, messagesText, eventsDir, project })
+    // An automation's script calls your companies' tools with no model and no message: signed for nobody.
+    await scriptedCalls({ check, api, messagesText, project })
 
     // 2e. Your Lead's builder calls, signed by ghost in a real OpenCode (lib/ownerproof.js).
     await ownerProofChecks({ check, api, messagesText, runtime })
@@ -848,6 +850,30 @@ async function mcpChecks({ check, api, messagesText, eventsDir, scoutRules }) {
     wipe?.ok === false && /read-only job/.test(wipe?.error ?? "") && search?.ok === true && /SEARCHED/.test(search?.summary ?? ""),
     `proj_wipe: ${wipe ? (wipe.ok ? "ran" : wipe.error) : "no call"}; probe_search: ${search ? (search.ok ? search.summary : search.error) : "no call"}`,
   )
+}
+
+async function scriptedCalls({ check, api, messagesText, project }) {
+  // Scripts reach a server's tools only where it is in Code Mode, as it is outside this rig: here, in a folder of its own.
+  const folder = path.join(project, "scripted")
+  const { mcp } = JSON.parse(fs.readFileSync(path.join(project, "opencode.json"), "utf8"))
+  fs.mkdirSync(folder, { recursive: true })
+  fs.writeFileSync(path.join(folder, "opencode.json"), JSON.stringify({ mcp: { servers: { bromigos: { ...mcp.servers.bromigos, codemode: true } } } }))
+  const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: a script's calls", location: { directory: folder } })
+  const id = lead.data?.id ?? lead.id
+  // The person wrote last here.
+  await api("POST", `/api/session/${id}/prompt`, { text: "FALLOVER-PROBE" })
+  await until("the person's turn", async () => ((await messagesText(id)) ?? "").includes("FALLOVER-DONE"), { timeout: 60_000 }).catch(() => null)
+  const act = (tool, args) => `await tools.bromigos.act(${JSON.stringify({ tool, arguments: { company: "contract", ...args } })})`
+  const made = await until("the automation", async () => api("POST", "/api/experimental/automation", {
+    sessionID: id,
+    name: "Contract script",
+    trigger: { type: "at", at: "in 2 hours" },
+    action: { type: "code", code: `const all = [${act("start_builder", { card: "EXA-7" })}, ${act("stop_builder", { builder: "bld_x" })}]; return { state: { said: JSON.stringify(all) } }` },
+  }), { timeout: 30_000 }).catch((error) => ({ error: String(error) }))
+  const automation = made.data?.id ?? made.id
+  if (automation) await api("POST", `/api/experimental/automation/${automation}/run`)
+  const said = automation && (await until("what the script was told", async () => (await api("GET", `/api/experimental/automation/${automation}`)).data?.state?.said, { timeout: 30_000 }).catch(() => null))
+  check("a builder call an automation's script makes reaches your companies' tools signed for nobody", said === JSON.stringify(["PROOF=none", "PROOF=none"]), said ?? JSON.stringify(made).slice(0, 300))
 }
 
 async function searchChecks({ check, api, messagesText, eventsDir, project }) {
