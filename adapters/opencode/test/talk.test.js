@@ -79,4 +79,15 @@ test("a session that asked another tool's session waits for its answer, for a wh
   assert.equal(talk.wakes("ses_a"), true)
   messageStore(messagesDir(path.join(root, "state"))).add({ from: { address: codexOne, name: "Codex", tool: "Codex" }, to: "ses_a", text: "Yes.", state: "handed" })
   assert.equal(talk.wakes("ses_a"), false, "answered")
+  // A question to the lab, sent as packages/talk lab.js keeps it, until its answer is here or the while is over.
+  const store = messageStore(messagesDir(path.join(root, "state")))
+  const at = (offset) => new Date(now + offset).toISOString()
+  store.add({ from: { address: "ses_c", name: "Lead", tool: "ghost" }, to: "lab:GS-12", text: "Which branch?", state: "handed", sent: { id: "msg_1", until: at(86_400_000) } })
+  now = Date.now()
+  assert.deepEqual([talk.wakes("ses_c"), talk.wakes("ses_b")], [true, false])
+  now += ANSWER_MS + 1000
+  assert.equal(talk.wakes("ses_c"), false)
+  now = Date.now()
+  store.add({ from: { address: null, name: "Builder · Max", tool: "lab", kind: "ghost" }, to: "ses_c", text: "main", lab: { notes: [{ id: "msg_2", reply_to: "msg_1" }] } })
+  assert.equal(talk.wakes("ses_c"), false, "answered")
 })

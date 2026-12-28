@@ -43,12 +43,14 @@ export function createTalkTool({ options, ctx, controlEnv = options.controlEnv ?
   return {
     lab: mail,
     description: `${TALK_DESCRIPTION}${lab ? LAB_DESCRIPTION : ""}`,
-    // Whether an answer to a message of this session is still to come. Only another tool's session writes back by
-    // itself; one that isn't open has not even read it.
+    // Whether an answer to a message of this session is still to come: from a ghost of the lab it asked, or from another
+    // tool's session, which alone here writes back by itself. One that isn't open has not even read it.
     wakes(sessionID) {
+      const all = talk.store.list()
+      const answered = new Set(all.flatMap((message) => message.lab?.notes.map((note) => note.reply_to) ?? []))
+      if (all.some((message) => message.sent && !message.sent.over && message.from.address === sessionID && now() - Date.parse(message.at) < ANSWER_MS && !answered.has(message.sent.id))) return true
       const open = (asked.get(sessionID) ?? []).filter(({ at }) => now() - at < ANSWER_MS)
-      const back = open.length ? talk.store.list().filter((message) => message.to === sessionID) : []
-      const left = open.filter(({ id, to, at }) => talk.store.read(id)?.state === "handed" && !back.some((message) => message.from.address === to && Date.parse(message.at) >= at))
+      const left = open.filter(({ id, to, at }) => talk.store.read(id)?.state === "handed" && !all.some((message) => message.to === sessionID && message.from.address === to && Date.parse(message.at) >= at))
       if (left.length) asked.set(sessionID, left)
       else asked.delete(sessionID)
       return left.length > 0
