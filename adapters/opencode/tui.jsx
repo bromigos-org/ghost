@@ -12,8 +12,9 @@
 // the model catalogue, whose display names say who pays (bin/ghost.mjs, packages/jobs payers.js).
 // Levels (DRIFTGLASS): EMBER at rest, GLOW for blockers. VECTOR is the one FLARE.
 import { createEffect, createMemo, createRoot, createSignal, For, getOwner, onCleanup, Show, untrack } from "solid-js"
-import { addressOf, createCompanyFeed, createWorkFeed, faceLines, fleetView, movesOf, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
+import { addressOf, createCompanyFeed, createWorkFeed, faceLines, fleetView, opener, sessionWork, STEPS, STOPS, wholeSentences } from "../../packages/company/src/index.js"
 import { boardFor, get, nextTurn, placeOf, readBoard, readToken, userConfigFile } from "../../packages/company/src/index.js"
+import { mazeScreen, movedSince, nextHit, nextPart, parkedOf, pilesOf, placesOf, tellOf, todaysFleet, wayOf } from "../../packages/company/src/index.js"
 import { LINE_STAGES, readStageLines, stageSampleOf } from "../../packages/company/src/index.js"
 import { evaluationRows, evaluationTimes, readEvaluation, readHolds, readThroughput, SPANS, throughputOf, wrapLines } from "../../packages/company/src/index.js"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -1127,6 +1128,24 @@ function Tickets(props) {
   })
   const index = () => selected()?.index ?? 0
   const detail = () => (over() ?? selected())?.card
+  // Opened for one group (a pile of /fleet): its first card, once the cards are there.
+  let wanted = props.focus
+  let placing
+  onCleanup(() => clearTimeout(placing))
+  createEffect(() => {
+    if (!wanted || !state().tickets) return
+    const { rows } = model()
+    const at = rows.findIndex((row) => row.group && [row.group.mover, row.group.key].includes(wanted))
+    const first = rows.slice(at + 1).find((row) => row.card)
+    wanted = null
+    if (at < 0 || !first) return
+    select({ index: first.index, key: first.key })
+    // Once the list is laid out: the group's first card near the top, with what follows it below.
+    placing = setTimeout(() => {
+      const last = Math.min(model().cards.length - 1, first.index + page() - 3)
+      for (const index of [last, first.index]) list?.scrollChildIntoView(`ticket-${index}`, { inset: 2 })
+    }, 60)
+  })
   let list
   let clicked
   createEffect(() => {
@@ -1248,50 +1267,13 @@ function registerTickets(context, feedFor, useWork) {
   ] }))
   return router.register({ name, render: ({ data }) => {
     // Back where it was opened from, by a route made new: the route object kept from then doesn't navigate.
-    const close = () => router.navigate(data.previous?.type === "session" ? { type: "session", sessionID: data.previous.sessionID } : { type: "home" })
-    return <Tickets context={context} feed={feedFor(data.folder)} useWork={useWork} sessionID={data.previous?.sessionID} isOpen={isOpen} close={close} off={() => { close(); off() }} />
+    const close = () => router.navigate(data.back ? { ...data.back } : data.previous?.type === "session" ? { type: "session", sessionID: data.previous.sessionID } : { type: "home" })
+    return <Tickets context={context} feed={feedFor(data.folder)} useWork={useWork} sessionID={data.sessionID ?? data.previous?.sessionID} focus={data.focus} isOpen={isOpen} close={close} off={() => { close(); off() }} />
   } })
 }
 
-// Each station owns a slice of the rail. Its centre is also the destination of the ghost's face.
-function stations(width) {
-  const edge = (i) => Math.floor(i * width / STOPS.length)
-  return STOPS.map((stop, i) => {
-    const size = edge(i + 1) - edge(i)
-    return { ...stop, size, x: edge(i) + Math.floor(size / 2) }
-  })
-}
-
-function centred(value, size, fill = " ") {
-  const spare = Math.max(0, size - Bun.stringWidth(value))
-  return fill.repeat(Math.ceil(spare / 2)) + value + fill.repeat(Math.floor(spare / 2))
-}
-
-function fleetPose(old, ghost, move, target, tick, still) {
-  const x = still || !old ? target : old.x + (tick ? Math.sign(target - old.x) : 0)
-  const live = ghost.stop === "live"
-  let fade = 0
-  if (live && still) fade = 6
-  else if (live && x === target && move !== "live") {
-    fade = Math.min(6, (old?.fade ?? 0) + Number(tick && old?.x === target))
-  }
-  const flash = !ghost.blocked || still ? 6 : move === "blocked" || !old ? 0 : Math.min(6, old.flash + Number(tick))
-  return { x, fade, flash }
-}
-
-function fleetTone(c, ghost, pose) {
-  if (ghost.blocked && pose.flash % 2 === 0) return c.red
-  const tone = c[markOf(ghost.job).tone] ?? c.ink2
-  if (!tone || !pose.fade) return tone
-  let channel = 1
-  return tone.replace(/\w\w/g, (hex) => {
-    const end = parseInt(c.ink3.slice(channel, channel + 2), 16)
-    channel += 2
-    return Math.round(parseInt(hex, 16) * (1 - pose.fade / 5) + end * pose.fade / 5).toString(16).padStart(2, "0")
-  })
-}
-
-function useFleet(props, width, strip = false) {
+// What the maze and the strip read: the folder's company and this session's own work.
+function useFleetData(props) {
   const { context } = props
   const c = () => process.env.NO_COLOR != null ? {} : colours(context)
   const still = () => process.env.GHOST_REDUCED_MOTION === "1" || process.env.REDUCE_MOTION != null ||
@@ -1304,60 +1286,26 @@ function useFleet(props, width, strip = false) {
     onCleanup(untrack(() => props.feedFor(where).subscribe(setState)))
   })
   const work = props.useWork(() => props.sessionID)
-  const fleet = createMemo(() => fleetView({ view: state().view, tickets: state().tickets, work: work().items, most: Infinity }))
-  const rail = createMemo(() => stations(width()))
-  const peak = createMemo(() => Math.max(1, ...fleet().stops.map((s) => s.count ?? 0)))
-  const [rows, setRows] = createSignal([])
-  const [beat, setBeat] = createSignal(0)
-  let previous, lastRail
-  // Reconcile only on feed changes or resize. Keep finished poses until the store drops them so a
-  // refresh doesn't replay the sparkle. A strip has no travelling lanes; only a new live mark fades.
-  createEffect(() => {
-    const next = fleet(), track = rail(), reduced = still()
-    const moves = movesOf(previous, next)
-    const prior = untrack(() => new Map(rows().map((row) => [row.ghost.key, row.pose()])))
-    const entries = next.ghosts.map((ghost) => {
-      const target = track.find((s) => s.key === ghost.stop).x
-      const old = prior.get(ghost.key)
-      const start = old && (strip || track !== lastRail) ? { ...old, x: target } : old
-      const initial = fleetPose(start, ghost, moves[ghost.key], target, false, reduced)
-      if (strip) initial.flash = 6
-      const [pose, update] = createSignal(initial)
-      return { ghost, pose, update, target }
-    })
-    previous = next
-    lastRail = track
-    setRows(entries)
-  })
-  const active = createMemo(() => rows().filter((row) => row.pose().fade < 6), [], {
-    equals: (a, b) => a.length === b.length && a.every((row, i) => row === b[i]),
-  })
-  // The timer runs for what is on screen only: lanes scrolled away never keep it going.
-  const [visible, setVisible] = createSignal(null)
-  createEffect(() => {
-    const keys = visible()
-    const list = keys ? active().filter((row) => keys.has(row.ghost.key)) : active()
-    if (still() || !list.length) return
-    const bobbing = !strip && list.some(({ ghost }) => !ghost.waiting && !ghost.blocked && ghost.stop !== "live")
-    const changing = ({ ghost, pose, target }) => ghost.stop === "live" || pose().x !== target || pose().flash < 6
-    if (!bobbing && !untrack(() => list.some(changing))) return
-    let ticks = 0
-    const timer = setInterval(() => {
-      if (bobbing && ++ticks % 4 === 0) setBeat((n) => 1 - n)
-      for (const row of list) {
-        if (changing(row)) row.update(fleetPose(row.pose(), row.ghost, null, row.target, true, false))
-      }
-      if (!bobbing && !list.some(changing)) clearInterval(timer)
-    }, 250)
-    onCleanup(() => clearInterval(timer))
-  })
-  return { c, state, work, active, rail, still, beat, setVisible, stop: (i) => fleet().stops[i],
-    stationTone: (i) => fleet().stops[i].count === peak() ? c().amberText : c().ink2 }
+  const fleet = createMemo(() => todaysFleet(fleetView({ view: state().view, tickets: state().tickets, work: work().items, most: Infinity })))
+  return { c, still, state, work, fleet }
 }
 
+function centred(value, size, fill = " ") {
+  const spare = Math.max(0, size - Bun.stringWidth(value))
+  return fill.repeat(Math.ceil(spare / 2)) + value + fill.repeat(Math.floor(spare / 2))
+}
+
+// The fleet in two lines above the prompt: a stop for each step, its count, and a mark for each ghost there. It stands still.
 function FleetStrip(props) {
   const [width, resize] = createSignal(70)
-  const { c, active, rail, stop, stationTone } = useFleet(props, width, true)
+  const { c, fleet } = useFleetData(props)
+  const peak = createMemo(() => Math.max(1, ...fleet().stops.map((s) => s.count ?? 0)))
+  const stop = (i) => fleet().stops[i]
+  const stationTone = (i) => stop(i).count === peak() ? c().amberText : c().ink2
+  const rail = createMemo(() => {
+    const edge = (i) => Math.floor(i * width() / STOPS.length)
+    return STOPS.map((one, i) => ({ ...one, size: edge(i + 1) - edge(i) }))
+  })
   // The sidebar can change the composer's width independently of terminal resize.
   function measure(box) {
     box.onSizeChange = () => resize(box.width)
@@ -1365,7 +1313,7 @@ function FleetStrip(props) {
   return (
     <box ref={measure} width="100%" height={2} flexShrink={0} flexDirection="row" overflow="hidden">
       <For each={rail()}>{(s, i) => {
-        const members = createMemo(() => active().filter((row) => row.ghost.stop === s.key))
+        const members = createMemo(() => fleet().ghosts.filter((ghost) => ghost.stop === s.key))
         const shown = () => members().slice(0, members().length > s.size ? Math.max(0, s.size - 1) : s.size)
         const more = () => members().length > s.size
         const spare = () => Math.max(0, s.size - Math.max(1, shown().length + Number(more())))
@@ -1380,8 +1328,8 @@ function FleetStrip(props) {
           <box width={s.size} flexShrink={0}>
             <text fg={c().ink3} wrapMode="none">
               {"━".repeat(Math.ceil(spare() / 2))}
-              <For each={shown()} fallback={<span style={{ fg: stationTone(i()) }}>●</span>}>{({ ghost, pose }) => (
-                <span style={{ fg: fleetTone(c(), ghost, pose()), bold: ghost.mine }}>{ghost.blocked ? "!" : ghost.stop === "live" ? "✦" : ghost.waiting ? "…" : "▟"}</span>
+              <For each={shown()} fallback={<span style={{ fg: stationTone(i()) }}>●</span>}>{(ghost) => (
+                <span style={{ fg: ghost.blocked ? c().red : c()[markOf(ghost.job).tone] ?? c().ink2, bold: ghost.mine }}>{ghost.blocked ? "!" : ghost.stop === "live" ? "✦" : ghost.waiting ? "…" : "▟"}</span>
               )}</For>
               {more() ? "+" : ""}{"━".repeat(Math.floor(spare() / 2))}
             </text>
@@ -1393,99 +1341,158 @@ function FleetStrip(props) {
   )
 }
 
-function FleetLane(props) {
-  const { ghost, pose } = props.row
-  const { c, beat, still } = props.model
-  const tone = () => fleetTone(c(), ghost, pose())
-  const left = () => pose().x - 2
-  const before = () => pose().x > props.width / 2
-  const status = () => ghost.blocked ? `!${fit(ghost.blocked, 20)}` : ghost.stop === "live" && pose().x === props.row.target ? "·✦·" : ghost.waiting ? "…" : ""
-  const caption = () => {
-    const title = props.focus ? ghost.title || displayName(ghost.job) || "Ghost" : ""
-    const words = (before() ? [title, status()] : [status(), title]).filter(Boolean)
-    const room = (before() ? left() : props.width - left() - 4) - 4
-    return words.map((word) => word === title ? fit(word, Math.max(1, room - status().length)) : word).join("  ")
-  }
-  const bob = () => still() || ghost.blocked || ghost.waiting || ghost.stop === "live" ? 0 : (beat() + props.index) % 2
-  return (
-    <box height={still() ? 3 : 4} backgroundColor={props.focus ? c().s2 : undefined}
-      onMouseOver={props.enter} onMouseOut={props.leave} onMouseUp={props.pick}>
-      <box marginTop={bob()}>
-        <text fg={tone()}>{" ".repeat(left()) + "▄██▄"}</text>
-        <text fg={tone()} wrapMode="none">
-          <span style={{ fg: c().info }}>{props.selected ? "▸" : " "}</span>
-          {" ".repeat(Math.max(0, left() - 1 - (before() ? Bun.stringWidth(caption()) + 1 : 0)))}
-          <span style={{ fg: ghost.blocked ? c().amberText : c().ink2 }}>{before() ? caption() + " " : ""}</span>
-          <span style={{ bold: ghost.mine }}>{TINY.body}</span><span style={{ fg: c().canvas, bg: tone() }}>{TINY.face}</span><span style={{ bold: ghost.mine }}>{TINY.body}</span>
-          <span style={{ fg: ghost.blocked ? c().amberText : c().ink2 }}>{before() ? "" : " " + caption()}</span>
-        </text>
-        <text fg={tone()}>{" ".repeat(left()) + "▀█▀█"}</text>
-      </box>
-    </box>
-  )
+// One ghost by its job: "Builder · Max", or only the name where there is little room.
+const whoIs = (ghost, short = false) => !ghost.job || !getJob(ghost.job) ? "Ghost" : short ? getJob(ghost.job).character ?? displayName(ghost.job) : displayName(ghost.job)
+const lookedAt = (at) => {
+  const day = new Date(at)
+  return day.toDateString() === new Date().toDateString() ? clock(at) : `${day.toLocaleDateString([], { weekday: "short" }).toUpperCase()} ${clock(at)}`
 }
+const WALK_MS = 180 // one room of a ghost's one way
+const samePart = (a, b) => a.text === b.text && a.tone === b.tone && a.bg === b.bg && a.bold === b.bold
 
+// The /fleet page: the fleet as a maze (packages/company maze.js draws it), with what waits piled up on the left; in words
+// under 120 columns or 36 lines, and for whoever switches the picture off. It moves only when something moved: a ghost goes its one way
+// from the room of the last look to the one it stands in now, and stands still there.
 function Fleet(props) {
+  const { context } = props
   const dims = useTerminalDimensions()
-  const width = () => Math.max(48, dims().width - 2)
-  const model = useFleet(props, width)
-  const { c, state, work, rail, active, still, stop, stationTone } = model
-  const [key, select] = createSignal()
-  const [over, hover] = createSignal()
-  const index = createMemo(() => Math.max(0, active().findIndex((row) => row.ghost.key === key())))
-  const selected = () => active()[index()]?.ghost
-  createEffect(() => select(selected()?.key))
-  const capacity = () => Math.max(1, Math.floor((dims().height - 7) / (still() ? 3 : 4)))
-  const lanes = createMemo(() => {
-    const start = Math.max(0, index() - capacity() + 1)
-    return active().slice(start, start + capacity())
+  const { c, still, state, work, fleet } = useFleetData(props)
+  const [picked, select] = createSignal(null)
+  const [over, hover] = createSignal(null)
+  const [here, setHere] = createSignal(true) // the terminal has the focus, or doesn't say
+  const [look, setLook] = createSignal(null) // the last look: { at, places }
+  const piles = createMemo(() => pilesOf(state()))
+  const parked = () => parkedOf(state().tickets)
+  const moves = createMemo(() => movedSince(look()?.places, fleet()))
+
+  // The last look is the one kept when this one began; what is seen now is kept for the next.
+  const kept = () => JSON.parse(JSON.stringify(props.look.companies?.[state().company] ?? null))
+  let begun = null
+  let left = null
+  const read = () => state().state === "ok" && !["loading", "unavailable"].includes(work().state)
+  createEffect(() => {
+    if (!read() || !here()) return
+    const company = state().company
+    if (begun !== company) {
+      begun = company
+      setLook(untrack(kept))
+    }
+    const places = placesOf(fleet())
+    untrack(() => props.update((draft) => { draft.companies = { ...draft.companies, [company]: { at: Date.now(), places } } }))
   })
-  createEffect(() => model.setVisible(new Set(lanes().map((row) => row.ghost.key))))
-  const detail = () => lanes().find((row) => row.ghost.key === over())?.ghost ?? selected()
-  const move = (by) => {
-    hover(undefined)
-    select(active()[index() + by]?.ghost.key ?? selected()?.key)
+  const blur = () => {
+    left = Date.now()
+    setHere(false)
   }
-  const visit = ticketVisitor(props.context)
-  function open() {
-    const ghost = selected()
-    if (!ghost) return
-    const card = ghost.mine ? work().items.find((item) => item.key === ghost.key)?.open :
-      state().tickets?.groups.find((group) => group.key === "now")?.cards.find((one) => (one.route ?? one.url ?? one.title) === ghost.key)
-    visit(card ?? {})
+  const focus = () => {
+    // Back after a while: that was another look.
+    if (left && Date.now() - left >= AWAY) {
+      begun = null
+      gone.clear()
+    }
+    left = null
+    setHere(true)
   }
-  const keys = { up: () => move(-1), down: () => move(1), return: open, escape: props.close, s: props.strip }
-  props.context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
+  context.renderer.on("focus", focus)
+  context.renderer.on("blur", blur)
+  onCleanup(() => {
+    context.renderer.off("focus", focus)
+    context.renderer.off("blur", blur)
+  })
+
+  // The one way of each move, once; the timer ends with the last of them.
+  const [at, setAt] = createSignal({})
+  const gone = new Set()
+  let ways = []
+  let walking = null
+  const stop = () => {
+    clearInterval(walking)
+    walking = null
+    ways = []
+    setAt({})
+  }
+  const step = () => {
+    ways = ways.map((one) => ({ ...one, way: one.way.slice(1) })).filter((one) => one.way.length > 1)
+    if (ways.length) setAt(Object.fromEntries(ways.map((one) => [one.key, one.way[0]])))
+    else stop()
+  }
+  createEffect(() => {
+    const fresh = moves().filter((one) => !gone.has(`${one.ghost.key} ${one.to}`))
+    for (const one of fresh) gone.add(`${one.ghost.key} ${one.to}`)
+    if (still() || !here() || !props.look.pictures) return untrack(stop)
+    if (!fresh.length) return
+    const keys = new Set(fresh.map((one) => one.ghost.key))
+    ways = [...ways.filter((one) => !keys.has(one.key)), ...fresh.map((one) => ({ key: one.ghost.key, way: wayOf(one.from, one.to) }))]
+    setAt(Object.fromEntries(ways.map((one) => [one.key, one.way[0]])))
+    walking ??= setInterval(step, WALK_MS)
+  })
+  onCleanup(() => clearInterval(walking))
+
+  const known = (key) => key && (piles().some((one) => one.key === key) || (key === "parked" && parked()) || /^room:/.test(key) || fleet().ghosts.some((one) => `ghost:${one.key}` === key))
+  // Until something is picked: a blocked ghost, else the largest pile, else the first room.
+  const selected = createMemo(() => {
+    if (known(picked())) return picked()
+    const blocked = fleet().ghosts.find((one) => one.blocked)
+    return blocked ? `ghost:${blocked.key}` : piles()[0]?.key ?? "room:ticket"
+  })
+  const away = () => [state(), work()].find((one) => one.state === "unavailable")
+  const empty = () => state().state === "loading" ? "Reading company…" : !state().state || state().state === "off" ? "No company in this folder" : !state().tickets ? "The store did not answer" : "Nothing waits for anybody"
+  const told = () => {
+    if (!over() && !picked() && away()) return { tone: "amberText", title: `Company view unavailable${away().at ? ` · this is as of ${clock(away().at)}` : ""}`, text: away().why ?? "" }
+    return tellOf(known(over()) ? over() : selected(), { fleet: fleet(), piles: piles(), parked: parked(), moves: moves(), who: whoIs })
+  }
+  const drawn = createMemo(() => mazeScreen({
+    width: Math.max(48, dims().width), height: Math.max(16, dims().height), pictures: props.look.pictures,
+    fleet: fleet(), piles: piles(), parked: parked(), moves: moves(), at: at(), look: look() && lookedAt(look().at), selected: selected(), told: told(),
+    who: whoIs, name: state().view?.name ?? state().company ?? "", updated: state().at ? clock(state().at) : "", stale: Boolean(away()), empty: empty(),
+  }))
+  // A line that says the same stays the same line: a pointer passing over redraws only what it changes.
+  const rows = createMemo((before) => drawn().rows.map((row, i) => (before?.[i]?.length === row.length && row.every((part, n) => samePart(part, before[i][n])) ? before[i] : row)))
+
+  const visit = ticketVisitor(context)
+  function open(key) {
+    const ghost = fleet().ghosts.find((one) => `ghost:${one.key}` === key)
+    if (ghost) {
+      const card = ghost.mine ? work().items.find((item) => item.key === ghost.key)?.open :
+        state().tickets?.groups.find((group) => group.key === "now")?.cards.find((one) => (one.route ?? one.url) === ghost.key)
+      return visit(card ?? {})
+    }
+    if (key === "parked") return props.go("tickets", "not_yet")
+    if (/^pile:/.test(key)) return props.go("tickets", key.slice(5))
+    if (/^room:(ticket|writing)$/.test(key)) return props.go("tickets", "now")
+    props.go(key === "room:live" ? "throughput" : "holds")
+  }
+  const pick = (key) => {
+    hover(null)
+    select(key)
+  }
+  const go = (way) => pick(nextHit(drawn().hits, selected(), way))
+  const keys = {
+    up: () => go("up"), down: () => go("down"), left: () => go("left"), right: () => go("right"),
+    tab: () => pick(nextPart(drawn().hits, selected())), "shift+tab": () => pick(nextPart(drawn().hits, selected(), -1)),
+    return: () => open(selected()), p: () => props.update((draft) => { draft.pictures = !draft.pictures }), s: props.strip, escape: props.close,
+  }
+  context.keymap.layer(() => ({ mode: "global", priority: 100, enabled: props.isOpen,
     commands: Object.entries(keys).map(([bind, run]) => ({ bind, run })),
   }))
-  const unavailable = () => state().state === "unavailable" || work().state === "unavailable"
+  let page
+  const under = (event) => drawn().hits.find((one) => event.x - page.x >= one.x && event.x - page.x < one.x + one.w && event.y - page.y >= one.y && event.y - page.y < one.y + one.h)?.key ?? null
+  function click(event) {
+    const key = under(event)
+    if (!key) return
+    // A pile opens its list at once; a ghost or a room is picked first, and opens on the second click.
+    const again = key === selected() || /^pile:|^parked$/.test(key)
+    pick(key)
+    if (again) open(key)
+  }
   return (
-    <box width="100%" height="100%" paddingX={1} backgroundColor={c().s1}>
-      <text fg={c().ink} wrapMode="none">
-        <span style={{ fg: c().info }}>{"▐>_▌"}</span><b> Fleet</b>
-        {` · ${fit(state().view?.name ?? state().company ?? "Company", width() - 44)} · ${active().filter((row) => row.ghost.stop !== "live").length} at work`}
-        <span style={{ fg: c().amberText }}>{unavailable() ? " · unavailable" : ""}</span>
-      </text>
-      <box flexGrow={1} flexBasis={0} justifyContent="flex-end" overflow="hidden">
-        <For each={lanes()} fallback={<text fg={c().ink3}>{state().state === "loading" ? "Reading company…" : state().state === "off" ? "No company in this folder" : "No ghosts at work"}</text>}>{(row, i) => (
-          <FleetLane row={row} model={model} width={width()} index={i()} selected={selected() === row.ghost} focus={detail() === row.ghost}
-            enter={() => hover(row.ghost.key)} leave={() => hover(undefined)} pick={() => select(row.ghost.key)} />
-        )}</For>
-      </box>
-      <text height={1} fg={c().ink3}>{active().length > lanes().length ? `+${active().length - lanes().length} more` : " "}</text>
-      <box height={3} flexDirection="row">
-        <For each={rail()}>{(s, i) => (
-          <box width={s.size}>
-            <text fg={c().ink3}><span style={{ fg: stationTone(i()) }}>{centred("●", s.size, "━")}</span></text>
-            <text fg={stationTone(i())}>{centred(s.label, s.size)}</text>
-            <text fg={stationTone(i())}><b>{centred(number(stop(i()).count), s.size)}</b></text>
-          </box>
-        )}</For>
-      </box>
-      <text height={1} fg={detail()?.blocked ? c().amberText : c().ink2} wrapMode="none">
-        {detail() ? fit([detail().mine && "Yours", displayName(detail().job) || "Ghost", detail().reason].filter(Boolean).join(" · "), width()) : " "}
-      </text>
-      <text fg={c().info} wrapMode="none">↑↓ select   Enter open   s strip   Esc close</text>
+    <box ref={page} width="100%" height="100%" overflow="hidden" backgroundColor={c().canvas}
+      onMouseMove={(event) => hover(under(event))} onMouseOut={() => hover(null)} onMouseUp={click}>
+      <For each={rows()}>{(row) => (
+        <text height={1} flexShrink={0} wrapMode="none">
+          <For each={row}>{(part) => <span style={{ fg: c()[part.tone], bg: part.bg ? c()[part.bg] : undefined, bold: part.bold }}>{part.text}</span>}</For>
+        </text>
+      )}</For>
     </box>
   )
 }
@@ -1493,6 +1500,8 @@ function Fleet(props) {
 function registerFleet(context, feedFor, useWork, update) {
   const { router } = context.ui
   const name = "ghost.fleet"
+  // Whether the picture is wanted, and for each company what the last look saw.
+  const [look, updateLook] = context.storage.store("ghost.fleet.look", { initial: { pictures: true, companies: {} } })
   const isOpen = () => router.current().type === "plugin" && router.current().name === name
   function show() {
     if (isOpen()) return
@@ -1510,7 +1519,10 @@ function registerFleet(context, feedFor, useWork, update) {
   return router.register({ name, render: ({ data }) => {
     const close = () => router.navigate(data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
     const strip = () => { update((draft) => { draft.visible = true }); close() }
-    return <Fleet context={context} folder={data.folder} sessionID={data.sessionID} feedFor={feedFor} useWork={useWork} isOpen={isOpen} close={close} strip={strip} />
+    // Another page of ghost's, which comes back here: `focus` is the group of its list to start at.
+    const go = (page, focus) => router.navigate({ type: "plugin", name: `ghost.${page}`, data: { folder: data.folder, sessionID: data.sessionID, focus, back: { type: "plugin", name, data: { ...data } } } })
+    return <Fleet context={context} folder={data.folder} sessionID={data.sessionID} feedFor={feedFor} useWork={useWork} isOpen={isOpen} close={close} strip={strip} go={go}
+      look={look} update={updateLook} />
   } })
 }
 
@@ -2328,7 +2340,7 @@ function registerTimeline(context, feedFor, useWork, Page, command, title) {
     { id: name, title, group: "ghost", palette: true, slash: { name: command }, run: show },
   ] }))
   return router.register({ name, render: ({ data }) => {
-    const close = () => router.navigate(data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
+    const close = () => router.navigate(data.back ? { ...data.back } : data.sessionID ? { type: "session", sessionID: data.sessionID } : { type: "home" })
     return <Page context={context} folder={data.folder} sessionID={data.sessionID} feedFor={feedFor} useWork={useWork} isOpen={isOpen} close={close} />
   } })
 }
