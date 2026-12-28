@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ownWords } from "../lib/senders.js"
-import { aboutHelper, keepDraft, recipient, send, visitOf, wroteTo } from "../lib/visit.js"
+import { aboutHelper, deliver, keepDraft, recipient, send, visitOf, wroteTo } from "../lib/visit.js"
 
 const brief = { type: "user", text: "Goal: Find why the proof files are missing\nin the last three runs\nDeliverable: a list\nCheck: read session ses_1234567890", metadata: ownWords("Lead") }
 const says = (text, completed) => ({ type: "assistant", time: { created: 1, completed }, content: [{ type: "text", text }] })
@@ -31,4 +31,17 @@ test("drafts are kept by helper, an emptied one is gone; the person's own messag
   for (let i = 0; i < 40; i++) drafts = keepDraft(drafts, `s${i}`, "x")
   assert.equal(Object.keys(drafts).length, 30)
   assert.equal(wroteTo([brief, { type: "user", text: "look at b too" }, { type: "user", text: "x", metadata: ownWords() }]), 1)
+})
+
+test("a message counts as sent once the helper has it, whatever becomes of the Lead's note", async () => {
+  const run = async (prompt, note) => {
+    const did = []
+    const end = await deliver({ prompt: () => (did.push("prompt"), prompt()), note: () => (did.push("note"), note()) }).catch((error) => error.message)
+    return [did, end]
+  }
+  const ok = async () => {}, no = async () => { throw new Error("refused") }, thrown = () => { throw new Error("broken") }
+  assert.deepEqual(await run(ok, ok), [["prompt", "note"], { told: true }])
+  assert.deepEqual(await run(ok, no), [["prompt", "note"], { told: false }], "sent, and VECTOR couldn't be told")
+  assert.deepEqual(await run(ok, thrown), [["prompt", "note"], { told: false }], "the same when the note breaks before it goes out")
+  assert.deepEqual(await run(no, ok), [["prompt"], "refused"], "not sent: the Lead hears of nothing")
 })

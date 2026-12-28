@@ -38,7 +38,7 @@ import { AWAY_MS, changesOf, fresh, LINES, lookOf, needsOf, remember, span } fro
 import { createTitles, refOf, refsIn, ticketTitles, titled, titledSpans } from "./lib/refs.js"
 import { dossierPath, readDossier } from "../../packages/account/src/dossiers.js"
 import { ghostsNote, namedIn, OLD_LABEL, sentBy, withoutIds, wroteIt } from "./lib/senders.js"
-import { aboutHelper, keepDraft, recipient, send, visitOf, wroteTo } from "./lib/visit.js"
+import { aboutHelper, deliver, keepDraft, recipient, send, visitOf, wroteTo } from "./lib/visit.js"
 import { badgeOf, roleOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
 import { nothingIn, NOTES, progressOf } from "../../packages/guard/src/index.js"
@@ -311,15 +311,19 @@ function Visit(props) {
     }
     busy = true
     try {
+      let toast = { title: "Sent to VECTOR", message: `About ${who.short}'s work` }
       if (next.send === "helper") {
-        await context.client.session.prompt({ sessionID: id, text, delivery: "steer" })
         // So the Lead knows why the helper's result differs from its brief; read with its next turn, it starts none.
         const said = `You wrote to ${them}: ${text}`
-        await context.client.session.synthetic(ghostsNote(root, `ghost: the person wrote to ${who.short} (session ${id}) themselves while it worked: ${JSON.stringify(text)}. Its result may go beyond its brief for that reason.`, { name: who.short, job: who.job, session: id, said, quiet: true })).catch(() => {})
+        const { told } = await deliver({
+          prompt: () => context.client.session.prompt({ sessionID: id, text, delivery: "steer" }),
+          note: () => context.client.session.synthetic(ghostsNote(root, `ghost: the person wrote to ${who.short} (session ${id}) themselves while it worked: ${JSON.stringify(text)}. Its result may go beyond its brief for that reason.`, { name: who.short, job: who.job, session: id, said, quiet: true })),
+        })
+        toast = { title: `Sent to ${them}`, message: told ? "Read at its next step" : "Read at its next step. VECTOR couldn't be told about it", ...(told ? {} : { variant: "warning" }) }
       } else await context.client.session.prompt({ sessionID: root, text: aboutHelper(who, text), delivery: "steer" })
       props.keep(id, "")
       context.ui.dialog.clear()
-      context.ui.toast.show({ title: next.send === "helper" ? `Sent to ${them}` : "Sent to VECTOR", message: next.send === "helper" ? "Read at its next step" : `About ${who.short}'s work`, variant: "success", duration: 4000 })
+      context.ui.toast.show({ variant: "success", duration: 4000, ...toast })
     } catch (error) {
       setNote(`Not sent, and kept here: ${firstLine(error?.message ?? error)}`)
     } finally {

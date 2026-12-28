@@ -24,6 +24,18 @@ export const wroteTo = (messages = []) => messages.slice(1).filter((message) => 
 export const recipient = (working) => (working ? "helper" : "lead")
 export const send = (to, working) => (to === "helper" && !working ? { ask: "lead" } : { send: to })
 
+// Sends to the helper, then tells the Lead. Sent once the helper has it: what goes wrong with the note after that never says
+// "not sent", or the person would send it a second time. Throws only when the helper did not get it. { told: does the Lead know }.
+export async function deliver({ prompt, note }) {
+  await prompt()
+  try {
+    await note()
+    return { told: true }
+  } catch {
+    return { told: false }
+  }
+}
+
 // The person's words for the Lead, which name the helper they are about.
 export const aboutHelper = ({ short, topic }, text) => `About ${short}${topic ? ` (${topic})` : ""}: ${text}`
 
