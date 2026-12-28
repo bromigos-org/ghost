@@ -15,6 +15,7 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
 | `edit` (OpenCode's write, edit, patch, multiedit, apply_patch) | no | yes | no |
 | `shell` (any command) | no | yes | no |
 | `shell` running a plain search (`rg`, `grep`, `git log`, `git diff`, `ls`, `cat`, ... with no pipe, redirect or chain) | yes | no | yes |
+| `shell` reading GitHub's records with `gh` (`gh run`, `workflow`, `pr`, `issue` or `release` with `list` or `view`; `gh pr checks`, `gh pr diff`) | yes | no | yes |
 | `delegate` (hands work to another job) | no | no | yes |
 | `subagent` (the host's own; every job is denied it) | no | no | yes |
 | `tasks` (the goal's shared task list: claims live with the session, and every change takes the list's lock) | yes | no | yes |
@@ -25,7 +26,8 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
 - **Registration.** `validateRegistry` refuses a tool without all three labels, a label that isn't `true` or
   `false`, and a tool that is both read-only and destructive. `npm test` holds the list to that.
 - **Read-only jobs.** Each tool policy says whether it is read-only (`readOnly` in `POLICIES`). Today that is
-  `readOnly` and `readOnlyWeb`. A read-only policy may reach only read-only tools, and `validateRegistry`
+  `readOnly`, `readOnlyWeb` and `readOnlyRecords` (the Analyst's: it may also read GitHub's runs, pull requests
+  and issues with `gh`). A read-only policy may reach only read-only tools, and `validateRegistry`
   checks that. The OpenCode adapter denies every other tool to such a job, whatever its other rules allow.
   `readOnlyRun` writes no file but runs commands such as tests, so it is not a read-only job.
 - **Destructive calls are logged.** A `tool.started` event whose call is destructive carries

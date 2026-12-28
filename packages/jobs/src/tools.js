@@ -45,6 +45,9 @@ export const TOOLS = {
 
 // Shell commands that only read: what a job with `shell: "search"` may run.
 export const SHELL_SEARCH = ["rg *", "grep *", "git grep *", "git log*", "git show *", "git diff*", "git status*", "ls*", "find *", "cat *", "head *", "tail *", "wc *"]
+// And what a job that reads our own records may run too (`records: true`): GitHub's runs, pull requests, issues and
+// releases, read with the person's own gh. Each only reads.
+export const SHELL_RECORDS = ["gh run list*", "gh run view*", "gh workflow list*", "gh workflow view*", "gh pr list*", "gh pr view*", "gh pr checks*", "gh pr diff*", "gh issue list*", "gh issue view*", "gh release list*", "gh release view*"]
 const SEARCH_TRAITS = { readOnly: true, destructive: false, parallelSafe: true }
 
 // A host's tool name on the action its rules use (OpenCode's write, patch, ... are all `edit`; bash is `shell`).
@@ -62,7 +65,7 @@ export function traitsOf(tool, command) {
   if (action === "shell" && command !== undefined) {
     const line = String(command).trim().replace(/\s+/g, " ")
     // A command with a pipe, a redirect, a chain or a substitution is not a plain search.
-    if (!/[|;&<>`$]/.test(line) && SHELL_SEARCH.some((glob) => matches(glob, line))) return SEARCH_TRAITS
+    if (!/[|;&<>`$]/.test(line) && [...SHELL_SEARCH, ...SHELL_RECORDS].some((glob) => matches(glob, line))) return SEARCH_TRAITS
   }
   return TOOLS[action] ?? null
 }

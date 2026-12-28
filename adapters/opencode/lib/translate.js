@@ -147,6 +147,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     await emit(session, "session.started", {
       job: job?.job ?? null,
       lane: job?.lane ?? null,
+      ...(meta.name ? { name: meta.name, topic: meta.topic ?? null } : {}),
       agent,
       model: info.model?.id ?? null,
       parent: info.parentID ?? null,

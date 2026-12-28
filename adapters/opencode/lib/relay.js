@@ -7,7 +7,7 @@
 import { ownWords } from "./senders.js"
 
 export function createRelay({ ctx, translator, log }) {
-  const watched = new Map() // job session -> { caller, name, tree }
+  const watched = new Map() // job session -> { caller, name, from, tree }
   const noted = new Map() // child job session in a worktree -> { caller, tree }
   return {
     watch(session, info) {
@@ -36,7 +36,7 @@ export function createRelay({ ctx, translator, log }) {
       ].join("\n")
       translator?.expectMessage(info.caller, text, "ghost")
       await log?.emit(info.caller, "job.returned", { child: session, outcome, worktree: info.tree.directory, branch: info.tree.branch }).catch(() => {})
-      await ctx().session.prompt({ sessionID: info.caller, text, metadata: ownWords() })
+      await ctx().session.prompt({ sessionID: info.caller, text, metadata: ownWords(info.from) })
       return true
     },
   }

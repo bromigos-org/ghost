@@ -1,7 +1,7 @@
 // The delegate rules, host-neutral: a brief has a goal, a deliverable, a scope, an exact check and a
 // stop-when; one goal per child; children cannot delegate again (depth 1).
 
-import { getJob, POLICIES } from "../../jobs/src/index.js"
+import { getJob, JOBS, POLICIES } from "../../jobs/src/index.js"
 
 export const BRIEF_FIELDS = ["goal", "deliverable", "scope", "check", "stopWhen"]
 export const MAX_DEPTH = 1
@@ -10,12 +10,17 @@ export const REVIEW_JOBS = ["reviewer", "risk-reviewer"]
 
 const LABELS = { goal: "Goal", deliverable: "Deliverable", scope: "Scope", check: "Check", stopWhen: "Stop when" }
 
+// The jobs work can go to, with what each is for: a host shows its model only the tools, so this list is all the Lead
+// knows of its crew.
+const CREW = JOBS.filter((entry) => !entry.primary)
+
 // JSON Schema for the tool's input, shared by every adapter.
 export const DELEGATE_INPUT = {
   type: "object",
   properties: {
-    job: { type: "string", description: "The job to hand the work to, e.g. scout, builder, tester." },
+    job: { type: "string", enum: CREW.map((entry) => entry.id), description: `The job to hand the work to:\n${CREW.map((entry) => `- ${entry.id}: ${entry.purpose}`).join("\n")}` },
     lane: { type: "string", enum: ["quick", "standard", "deep"], description: "Builder only: the lane. Default standard." },
+    topic: { type: "string", description: "What it is on, in two or three words, such as `review logs`: shown beside the job's name on the person's screen." },
     goal: { type: "string", description: "One goal, in one sentence: what must be true when the job is done." },
     deliverable: { type: "string", description: "What the job hands back: a list of paths, a diff in its worktree, a verdict, a report." },
     scope: { type: "string", description: "Where it may look and change things, and what is out of bounds." },
@@ -48,13 +53,28 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
     problems.push("`branch` is for a review only: a branch name such as ghost/builder-1a2b3c")
   if (brief.repo !== undefined && (typeof brief.repo !== "string" || !brief.repo.trim() || brief.repo.startsWith("/") || brief.repo.split(/[\\/]/).includes("..")))
     problems.push("`repo` is a path under this folder, such as ghost or apps/web")
+  if (brief.topic !== undefined && typeof brief.topic !== "string") problems.push("`topic` is two or three words, such as `review logs`")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
     problems.push("one goal per delegate call: split this into separate calls")
   return problems
 }
 
-export function renderBrief(brief) {
+// What a helper is on, for the screen: the brief's topic, else its goal's first words. Whole words, at most
+// 24 characters, without ":" and "·": in a title a ":" ends it, and "·" sets it apart from the name.
+const TOPIC = 24
+export function topicOf({ topic, goal } = {}) {
+  const words = String(topic?.trim() || goal || "").replace(/[:·\p{C}\s]+/gu, " ").trim().split(" ")
+  let text = ""
+  for (const word of words) {
+    if (text && text.length + word.length + 1 > TOPIC) break
+    text += (text && " ") + word.slice(0, TOPIC)
+  }
+  return text.replace(/[\s.,;!?-]+$/, "")
+}
+
+// `name`: the helper's own name in this session, when it isn't the one its job is known by.
+export function renderBrief(brief, { name = null } = {}) {
   const entry = getJob(brief.job)
-  const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}`
+  const head = `Brief for the ${entry.name}${brief.lane ? ` (${brief.lane} lane)` : ""}${name && name !== entry.character ? `. You are called ${name} in this session` : ""}`
   return [head, "", ...BRIEF_FIELDS.map((field) => `${LABELS[field]}: ${brief[field].trim()}`), ...(brief.repo ? [`Repository: ${brief.repo.trim()}`] : []), "", "Answer with the deliverable and the check's actual result. If you stop early, say why."].join("\n")
 }

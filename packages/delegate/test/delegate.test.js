@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { renderBrief, validateBrief } from "../src/index.js"
+import { getJob, JOB_IDS } from "../../jobs/src/index.js"
+import { DELEGATE_INPUT, renderBrief, topicOf, validateBrief } from "../src/index.js"
 
 const brief = {
   job: "scout",
@@ -41,4 +42,25 @@ test("unknown jobs, the Lead itself and bad lanes are refused", () => {
 test("the brief text names every field", () => {
   const text = renderBrief({ ...brief, job: "builder", lane: "quick" })
   for (const label of ["Brief for the Builder (quick lane)", "Goal:", "Deliverable:", "Scope:", "Check:", "Stop when:"]) assert.ok(text.includes(label), label)
+})
+
+test("what a helper is on: the brief's topic, else its goal's first words, never more than a side bar holds", () => {
+  assert.equal(topicOf({ ...brief, topic: "review logs" }), "review logs")
+  assert.equal(topicOf(brief), "Find where the gateway")
+  assert.equal(topicOf({ topic: "  ", goal: "Count: the runs · since\nMonday, by day" }), "Count the runs since")
+  assert.equal(topicOf({ topic: "x".repeat(60) }).length, 24)
+  assert.equal(topicOf({}), "")
+  assert.match(validateBrief({ ...brief, topic: 7 }).join(), /topic/)
+  assert.deepEqual(validateBrief({ ...brief, topic: "gateway key" }), [])
+})
+
+test("a helper with a name of its own reads it in its brief; the job's known one needs no word", () => {
+  assert.match(renderBrief(brief, { name: "Finn" }), /^Brief for the Scout\. You are called Finn in this session\n/)
+  assert.match(renderBrief(brief, { name: "Skye" }), /^Brief for the Scout\n/)
+})
+
+test("the Lead is told every job it can hand work to and what each is for: it sees nothing else of its crew", () => {
+  const { enum: ids, description } = DELEGATE_INPUT.properties.job
+  assert.deepEqual(ids, JOB_IDS.filter((id) => id !== "lead"))
+  for (const id of ids) assert.ok(description.includes(`- ${id}: ${getJob(id).purpose}`), id)
 })

@@ -29,7 +29,7 @@ test("a tool without a label, with an unknown one, or read-only and destructive 
 test("a read-only job reaches only read-only tools, and the policies say which jobs are read-only", () => {
   assert.deepEqual(validatePolicies(), [])
   const readOnly = Object.entries(POLICIES).filter(([, policy]) => policy.readOnly).map(([name]) => name)
-  assert.deepEqual(readOnly.sort(), ["readOnly", "readOnlyWeb"])
+  assert.deepEqual(readOnly.sort(), ["readOnly", "readOnlyRecords", "readOnlyWeb"])
   for (const name of readOnly) {
     for (const action of toolsFor(name)) assert.equal(TOOLS[action].readOnly, true, `${name} reaches ${action}`)
     assert.ok(!toolsFor(name).some((action) => TOOLS[action].destructive), `${name} reaches a destructive tool`)
@@ -53,6 +53,9 @@ test("a call's labels: host names fold onto actions, and only a plain search com
   assert.equal(traitsOf("shell", "rg TODO src").readOnly, true)
   assert.equal(traitsOf("bash", "git status").readOnly, true)
   assert.equal(traitsOf("shell", "npm test").destructive, true)
+  assert.equal(traitsOf("shell", "gh run view 12 --log-failed").readOnly, true)
+  for (const command of ["gh run rerun 12", "gh run cancel 12", "gh pr merge 3", "gh pr edit 3", "gh api -X POST x", "gh issue close 4"])
+    assert.equal(traitsOf("shell", command).destructive, true, command)
   assert.equal(traitsOf("shell", "cat a.txt > b.txt").destructive, true, "a redirect is not a search")
   assert.equal(traitsOf("shell", "rg x | xargs rm").destructive, true, "a pipe is not a search")
   assert.equal(traitsOf("shell", "ls; rm -rf .").destructive, true, "a chain is not a search")

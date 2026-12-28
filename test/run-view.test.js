@@ -25,7 +25,7 @@ test("ghost run shows who works and hands off by crew name, and leaves every oth
   const lines = out.split("\n")
   assert.match(lines[0], /^◆ Lead · VECTOR · /)
   assert.ok(!lines.slice(1).some((text) => /Lead · VECTOR/.test(text)), "said once")
-  assert.equal(lines[1], "  → ▣ Builder · Max · quick: Add a test script.")
+  assert.equal(lines[1], "  → ▣ Builder · quick: Add a test script.")
   assert.match(lines[2], /^▣ Builder · Max · quick · /)
   assert.deepEqual(lines.slice(3), ["⚙ read src/a.js", "> someone · x", "⚙ delegate {not json}", "The answer."])
 })

@@ -62,6 +62,8 @@ export const ROLES = [
 export const POLICIES = {
   lead: { files: "none", shell: "search", web: true, delegate: true, tickets: true, readOnly: false },
   readOnly: { files: "none", shell: "search", web: false, delegate: false, tickets: false, readOnly: true },
+  // Also reads what ran elsewhere: GitHub's runs, pull requests and issues, with gh's own read commands.
+  readOnlyRecords: { files: "none", shell: "search", records: true, web: false, delegate: false, tickets: false, readOnly: true },
   readOnlyWeb: { files: "none", shell: "search", web: true, delegate: false, tickets: false, readOnly: true },
   // Writes no file, but runs commands (tests, builds): its shell is labelled destructive, so it is not a
   // read-only job, and its commands are marked as such in the session's record.
@@ -83,7 +85,9 @@ export const FILE_SCOPES = {
   changelog: ["CHANGELOG*", "**/CHANGELOG*", "**/package.json", "**/Cargo.toml", "**/pyproject.toml", "VERSION"],
 }
 
-const job = (id, name, fields) => ({ id, name, character: null, strict: false, firstPass: null, ...fields })
+// `others`: the names of the next helpers of a job in one session, after its character (helperName). No name is in the
+// registry twice.
+const job = (id, name, fields) => ({ id, name, character: null, others: [], strict: false, firstPass: null, ...fields })
 
 // The largest model ghost runs on anyone's own Claude Code: Opus, up to this version. Sonnet and Haiku are smaller.
 const OPUS_MAX = [5, 5]
@@ -106,11 +110,23 @@ export const BUILDER_LANES = {
 }
 
 // How a job is shown: its job, then its character ("Builder · Max"), then a lane other than the standard
-// one ("Builder · Max · quick"). People call it by its job (@builder).
-export function displayName(jobId, lane = null) {
+// one ("Builder · Max · quick"). People call it by its job (@builder). One helper at work also has a name of its
+// own and what it is on: "Researcher · Nora · review logs".
+export function displayName(jobId, lane = null, { name = null, topic = null } = {}) {
   const entry = JOBS.find((job) => job.id === jobId)
   if (!entry) return jobId
-  return [entry.name, entry.character, lane && lane !== "standard" ? lane : null].filter(Boolean).join(" · ")
+  return [entry.name, name ?? entry.character, lane && lane !== "standard" ? lane : null, topic].filter(Boolean).join(" · ")
+}
+
+// The name of a job's next helper in a session: the first of its names not in `used`; once all are, the same names with a
+// number ("Skye 2").
+export function helperName(jobId, used = new Set()) {
+  const entry = JOBS.find((job) => job.id === jobId)
+  const names = [entry?.character ?? entry?.name ?? jobId, ...(entry?.others ?? [])]
+  for (let round = 1; ; round++) {
+    const free = names.map((name) => (round > 1 ? `${name} ${round}` : name)).find((name) => !used.has(name))
+    if (free) return free
+  }
 }
 
 export const JOBS = [
@@ -126,6 +142,7 @@ export const JOBS = [
   }),
   job("planner", "Planner", {
     character: "Owen",
+    others: ["Nell", "Arlo"],
     purpose: "Turns heavy work into a contract: who is affected, what is true now, what must become true, and an exact check for each row.",
     chain: ["CC:opus-5.5", "copilot-claude-deep"],
     strict: true,
@@ -134,6 +151,7 @@ export const JOBS = [
   }),
   job("plan-reviewer", "Plan Reviewer", {
     character: "Lena",
+    others: ["Enid", "Joel"],
     purpose: "Blocks a plan only on verified gaps: a missing reference, a row with no starting point or no exact check.",
     chain: ["chatgpt-deep", "copilot-gpt-deep", "gemini-deep"],
     firstPass: { model: LAB_SHORT, may: "reject" },
@@ -144,6 +162,7 @@ export const JOBS = [
   }),
   job("architect", "Architect", {
     character: "Hugo",
+    others: ["Inga", "Saul"],
     purpose: "Settles hard design and debugging decisions and answers an ESCALATE.",
     chain: ["chatgpt-deep", "CC:opus-5.5", "copilot-claude-alt", "gemini-deep"],
     strict: true,
@@ -152,6 +171,7 @@ export const JOBS = [
   }),
   job("scout", "Scout", {
     character: "Skye",
+    others: ["Finn", "Mae", "Theo", "Cleo", "Reid", "Wren", "Jude"],
     purpose: "Fast search inside our own code: where things are and what calls what. Short answers with paths.",
     chain: [LAB_SHORT, "chatgpt-small", "copilot-gpt-small", "copilot-claude-small", "gemini-small"],
     policy: "readOnly",
@@ -159,6 +179,7 @@ export const JOBS = [
   }),
   job("researcher", "Researcher", {
     character: "Ian",
+    others: ["Nora", "Felix", "Ivy", "Miles", "Elsa", "Hank", "Lucy"],
     purpose: "Outside knowledge: library docs, other projects' code and the web, with pinned links.",
     chain: [LAB_SHORT, "chatgpt-small", "chatgpt-main", "gemini-long"],
     policy: "readOnlyWeb",
@@ -166,6 +187,7 @@ export const JOBS = [
   }),
   job("builder", "Builder", {
     character: "Max",
+    others: ["Rosa", "Gus", "Lars", "Kira", "Abel", "Sven", "Lou"],
     purpose: "Writes the code for one goal in its own worktree. Never pushes or merges.",
     chain: BUILDER_LANES.standard,
     lanes: BUILDER_LANES,
@@ -174,6 +196,7 @@ export const JOBS = [
   }),
   job("designer", "Designer", {
     character: "Diego",
+    others: ["Luz", "Remy"],
     purpose: "Screens, icons and motion to the approved design, with before and after renders.",
     chain: ["CC:opus-5.5", "chatgpt-main", "copilot-gemini"],
     policy: "worktree",
@@ -181,6 +204,7 @@ export const JOBS = [
   }),
   job("writer", "Writer", {
     character: "Paige",
+    others: ["Anna", "Simon"],
     purpose: "Docs, manual and site pages kept current with every feature.",
     chain: [LAB_CODING, "CC:opus-5.5", "chatgpt-main", "copilot-claude-main"],
     frontierFor: "public pages, canon and lore",
@@ -189,6 +213,7 @@ export const JOBS = [
   }),
   job("tester", "Tester", {
     character: "Tess",
+    others: ["Milo", "Greta", "Sam", "Faye"],
     purpose: "Runs the contract's checks for real and returns evidence for every pass. Writes tests and reports, never product code.",
     chain: [LAB_SHORT, "chatgpt-main", "copilot-gpt-main"],
     policy: "tester",
@@ -196,6 +221,7 @@ export const JOBS = [
   }),
   job("reviewer", "Reviewer", {
     character: "Ruth",
+    others: ["Paul", "Edith", "Amos"],
     purpose: "Gate review: approves unless a contract line fails, citing evidence; rejects faked or overfit tests (rule test_faked). A light review reads the change and its tests; a heavy one also runs the checks.",
     chain: ["chatgpt-main", "copilot-gpt-main", "gemini-main"],
     byWriterFamily: {
@@ -210,6 +236,7 @@ export const JOBS = [
   }),
   job("risk-reviewer", "Risk Reviewer", {
     character: "Zoe",
+    others: ["Rhea", "Karl"],
     purpose: "Second review on payments, sign-in, data deletion and other wide-impact paths.",
     chain: ["CC:opus-5.5", "chatgpt-deep", "gemini-deep"],
     strict: true,
@@ -218,6 +245,7 @@ export const JOBS = [
   }),
   job("verifier", "Verifier", {
     character: "Vera",
+    others: ["Olga", "Dean"],
     purpose: "Claim receipts: matches 'tests pass' or 'done' against the commands that actually ran.",
     chain: [LAB_SHORT, "chatgpt-small", "gemini-small"],
     policy: "readOnly",
@@ -225,6 +253,7 @@ export const JOBS = [
   }),
   job("judge", "Design Judge", {
     character: "June",
+    others: ["Mona", "Kurt"],
     purpose: "Scores renders against the approved design, never with the model that made them.",
     chain: ["chatgpt-deep", "copilot-gemini", "gemini-main", "copilot-claude-deep"],
     strict: true,
@@ -233,6 +262,7 @@ export const JOBS = [
   }),
   job("ci-doctor", "CI Doctor", {
     character: "Cole",
+    others: ["Beth", "Ray"],
     purpose: "Red builds, flaky tests and broken dependencies, one fix at a time.",
     chain: [LAB_SHORT, "chatgpt-main", "CC:opus-5.5"],
     policy: "worktree",
@@ -240,6 +270,7 @@ export const JOBS = [
   }),
   job("security", "Security", {
     character: "Kai",
+    others: ["Tara", "Ned"],
     purpose: "Leaked secrets, odd outbound traffic, risky dependencies and per-job access.",
     chain: ["chatgpt-main", "CC:opus-5.5"],
     firstPass: { model: LAB_SHORT, may: "presort" },
@@ -249,6 +280,7 @@ export const JOBS = [
   }),
   job("archivist", "Archivist", {
     character: "Ada",
+    others: ["Alma", "Hal"],
     purpose: "Handoff briefs, decision records, session export briefs and notes kept current.",
     chain: [LAB_SHORT, "chatgpt-small", "gemini-small"],
     policy: "notes",
@@ -256,6 +288,7 @@ export const JOBS = [
   }),
   job("triage", "Triage", {
     character: "Tom",
+    others: ["Jill", "Abe"],
     purpose: "Sorts new tickets: priority, duplicates, vague ones sent back.",
     chain: [LAB_SHORT, LAB_CODING, "chatgpt-main"],
     policy: "triage",
@@ -263,6 +296,7 @@ export const JOBS = [
   }),
   job("ops", "Ops", {
     character: "Otto",
+    others: ["Erik", "Pam"],
     purpose: "Lab changes through the infrastructure repository, applied only from merged config.",
     chain: [LAB_SHORT, "CC:opus-5.5", "chatgpt-main"],
     frontierFor: "any change to the lab's config",
@@ -271,6 +305,7 @@ export const JOBS = [
   }),
   job("release", "Release", {
     character: "Leo",
+    others: ["Jess", "Carl"],
     purpose: "Changelogs, release notes and version rules.",
     chain: [LAB_SHORT, "chatgpt-main"],
     policy: "changelog",
@@ -278,10 +313,11 @@ export const JOBS = [
   }),
   job("analyst", "Analyst", {
     character: "Nate",
-    purpose: "Plan headroom, cost, routing doctor, keep-or-revert calls after a change.",
+    others: ["Clara", "Oscar", "Priya", "Emil", "Gwen", "Walt"],
+    purpose: "Our own numbers: reads logs, runs, session records, counts, cost and plan headroom, and compares before and after a change (keep or revert). Says how each number was made: its source, the command or count, the time it covers and what is missing.",
     chain: [LAB_SHORT, "chatgpt-main"],
-    policy: "readOnly",
-    when: "On a schedule, and on doctor.",
+    policy: "readOnlyRecords",
+    when: "Any question our own logs and records answer: how many, how often, how long, what it cost, what failed and why.",
   }),
 ]
 
@@ -366,6 +402,7 @@ export function validatePolicies(policies = POLICIES, tools = TOOLS) {
 export function validateRegistry(jobs = JOBS) {
   const problems = [...validateTools(), ...validatePolicies()]
   const seen = new Set()
+  const named = new Map() // name -> job
   for (const entry of jobs) {
     if (seen.has(entry.id)) problems.push(`${entry.id}: listed twice`)
     seen.add(entry.id)
@@ -373,6 +410,10 @@ export function validateRegistry(jobs = JOBS) {
     if (!POLICIES[entry.policy]) problems.push(`${entry.id}: unknown policy ${entry.policy}`)
     if (!Array.isArray(entry.chain) || entry.chain.length === 0) problems.push(`${entry.id}: empty chain`)
     if (entry.character !== null && typeof entry.character !== "string") problems.push(`${entry.id}: character is a name or null`)
+    for (const name of [entry.character, ...(entry.others ?? [])].filter(Boolean)) {
+      if (named.has(name)) problems.push(`${entry.id}: ${name} is already a name of the ${named.get(name)}`)
+      named.set(name, entry.id)
+    }
     const chains = [entry.chain, ...Object.values(entry.lanes ?? {}), ...Object.values(entry.byWriterFamily ?? {})]
     for (const chain of chains) {
       for (const rung of chain ?? []) {

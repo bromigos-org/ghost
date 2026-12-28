@@ -11,6 +11,7 @@ import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
 import { createChildren, maxChildren } from "./children.js"
+import { createNames } from "./names.js"
 import { createRelay } from "./relay.js"
 import { createPerson } from "./yes.js"
 import { createTasks } from "./tasks.js"
@@ -123,6 +124,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   // Delegated jobs running at once per caller, at most delegation.maxChildren (lib/children.js).
   hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
+  hub.names = createNames({ eventsOf: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
   hub.children = createChildren({ max: maxChildren(options.delegation), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.

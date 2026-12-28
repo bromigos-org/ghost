@@ -1,9 +1,8 @@
 // A job's host-neutral tool policy as OpenCode 2 permission rules (docs: agents.mdx "System" and
 // permissions.mdx). The last matching rule wins, so broad rules come first and exceptions after.
 
-import { FILE_SCOPES, fromAgentId, getJob, mcpAction, mcpServerActions, POLICIES, SHELL_SEARCH, TOOLS } from "../../../packages/jobs/src/index.js"
+import { FILE_SCOPES, fromAgentId, getJob, mcpAction, mcpServerActions, POLICIES, SHELL_RECORDS, SHELL_SEARCH, TOOLS } from "../../../packages/jobs/src/index.js"
 
-const SEARCH_COMMANDS = SHELL_SEARCH
 // Hard denies: no job may run these, and in either mode they never prompt, unless the session was
 // started with `hard_denies: "ask"` (then they ask, and only "once" or "deny" is offered).
 export const HARD_DENIES = ["git push*", "gh pr merge*", "git commit --amend*", "git reset --hard*"]
@@ -31,7 +30,7 @@ export function permissionRules(policyName, { delegateTool = "delegate", mcp = {
   if (policy.shell === "none") rules.push(rule("shell", "*", "deny"))
   if (policy.shell === "search") {
     rules.push(rule("shell", "*", "deny"))
-    for (const command of SEARCH_COMMANDS) rules.push(rule("shell", command, "allow"))
+    for (const command of policy.records ? [...SHELL_SEARCH, ...SHELL_RECORDS] : SHELL_SEARCH) rules.push(rule("shell", command, "allow"))
   }
   for (const command of NEVER) rules.push(rule("shell", command, "deny"))
   // A monitor runs a shell command of its own: only for a job whose shell runs commands.

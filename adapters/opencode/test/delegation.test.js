@@ -8,6 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { delegate } from "../server.js"
 import { createChildren, maxChildren } from "../lib/children.js"
+import { createNames } from "../lib/names.js"
 import { createRunWait } from "../lib/runwait.js"
 import { makeWorktree } from "../lib/worktree.js"
 import { createPerson, needsYes } from "../lib/yes.js"
@@ -117,8 +118,8 @@ test("three delegate calls in one reply start together; past the cap the next is
   const children = createChildren({ max: 2 })
   const context = { sessionID: "ses_lead", agent: "lead" }
   const results = await Promise.all(["scout", "researcher", "reviewer"].map((job) => delegate(ctx, live, "lab", brief(job), context, null, null, null, { children })))
-  assert.match(results[0].content, /^Started the Scout on /)
-  assert.match(results[1].content, /^Started the Researcher on /)
+  assert.match(results[0].content, /^Started the Scout Skye on /)
+  assert.match(results[1].content, /^Started the Researcher Ian on /)
   assert.match(results[2].content, /^Queued the Reviewer: 2 jobs are already running for this session \(at most 2 at once; delegation\.maxChildren in ghost\.json\)/)
   assert.deepEqual(ctx.created.map((c) => c.agent), ["scout", "researcher"])
   children.finished("child_1")
@@ -168,7 +169,7 @@ test("a job that writes code gets its own git worktree on a new branch; read-onl
   }
   assert.deepEqual(noted.map((n) => n.session).sort(), [idOf("builder"), idOf("builder-quick")].sort(), "job.returned is recorded for the jobs in worktrees")
   assert.ok(ctx.prompts.findIndex((p) => p.sessionID === idOf("builder-quick")) >= 0)
-  assert.match(quick.content, /Started the Builder \(quick lane\) on \S+ in its own worktree .* \(branch ghost\/builder-quick-[0-9a-f]{6}\)/)
+  assert.match(quick.content, /Started the Builder Max \(quick lane\) on \S+ in its own worktree .* \(branch ghost\/builder-quick-[0-9a-f]{6}\)/)
   assert.match(quick.content, /even after your turn ends/)
   assert.match(quick.content, /Do not check on it \(your folder does not show its changes/)
   assert.match(standard.content, /in its own worktree/)
@@ -450,4 +451,28 @@ test("ghost run holds the Lead until every job's answer has arrived, and no long
   wait.ended("lead")
   assert.ok(!(await held(idle(), 300)), "an answer that never comes does not hold the run for ever")
   wait.close()
+})
+
+test("three Researchers at once: each has a name of its own and what it is on, and keeps them after a restart", async () => {
+  const ctx = fakeCtx()
+  const record = []
+  const log = { emit: async (session, type, data) => record.push({ session, type, data }) }
+  const eventsOf = (session) => record.filter((event) => event.session === session)
+  const context = { sessionID: "ses_lead", agent: "lead" }
+  const send = (names, extra = {}, to = context) => delegate(ctx, live, "lab", brief("researcher", extra), to, log, null, null, { children: createChildren(), names })
+  const names = createNames({ eventsOf })
+  const answers = await Promise.all([send(names, { topic: "review logs" }), send(names, { topic: "merge line" }), send(names)])
+  assert.deepEqual(ctx.created.map(({ metadata }) => [metadata.ghostShift.name, metadata.ghostShift.topic]), [["Ian", "review logs"], ["Nora", "merge line"], ["Felix", "Do the researcher part"]])
+  assert.equal(ctx.created[1].title, "Researcher · Nora · merge line: Do the researcher part.")
+  assert.ok(ctx.created.every(({ agent }) => agent === "researcher"), "the job, its model and its rights are the same")
+  assert.match(answers[1].content, /^Started the Researcher Nora on /)
+  assert.match(ctx.prompts[1].text, /You are called Nora in this session/)
+  assert.deepEqual(record.filter(({ type }) => type === "job.delegated").map(({ data }) => data.name), ["Ian", "Nora", "Felix"])
+  // Another ghost process: the names are in the session's record. Another session starts with the known one.
+  const after = createNames({ eventsOf })
+  await send(after)
+  await send(after, {}, { sessionID: "ses_other", agent: "lead" })
+  assert.deepEqual(ctx.created.slice(3).map(({ metadata }) => metadata.ghostShift.name), ["Ivy", "Ian"])
+  // A record from before helpers had names: its helpers are on the screen by their job's.
+  assert.equal(createNames({ eventsOf: () => [{ type: "job.delegated", data: { job: "scout" } }, { type: "job.delegated", data: { job: "scout" } }] }).next("s", "scout"), "Finn")
 })

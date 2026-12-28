@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import { test } from "node:test"
 import {
-  agentId, chainFor, displayName, doctorModels, familyOf, formatDoctor, fromAgentId, JOB_IDS, JOBS, parseMentions,
+  agentId, chainFor, displayName, doctorModels, familyOf, formatDoctor, fromAgentId, helperName, JOB_IDS, JOBS, parseMentions,
   parseRung, resolve, resolveAll, ROLES, served, systemPrompt, validateRegistry,
 } from "../src/index.js"
 
@@ -19,6 +19,7 @@ test("the registry is sound and has the 21 jobs of the roster", () => {
   assert.equal(displayName("builder", "quick"), "Builder · Max · quick")
   assert.equal(displayName("builder", "standard"), "Builder · Max")
   assert.equal(displayName("lead"), "Lead · VECTOR")
+  assert.equal(displayName("researcher", null, { name: "Nora", topic: "review logs" }), "Researcher · Nora · review logs")
 })
 
 test("registry rules catch a strict chain ending on the lab model and a delegating child", () => {
@@ -182,4 +183,28 @@ test("the doctor lists each Claude sign-in in the order the CC: rungs take them,
   assert.doesNotMatch(formatDoctor(doctorModels({ claude: { ready: true, version: "2.1.350", why: null } })), /sign-ins/)
   assert.match(formatDoctor(doctorModels({})), /^child engines: none on this host/m, "with no Claude Code connected, as before")
   assert.doesNotMatch(text, /^child engines/m)
+})
+
+test("a job's helpers in one session: the known name first, then others, then the same with a number", () => {
+  // The fleet's cast (27 ghosts, one per job there): a helper's own name is none of them.
+  const CAST = ["VECTOR", "Max", "Ruth", "Grant", "Tess", "Skye", "Ian", "Paige", "Nate", "Tom", "Owen", "Lena", "Hugo", "Zoe", "Vera", "June", "Diego", "Iris", "Cole", "Nina", "Kai", "Ada", "Otto", "Leo", "Mia", "Ben", "Ellie"]
+  for (const job of JOBS.filter((entry) => !entry.primary)) {
+    assert.ok(job.others.length >= 2, job.id)
+    for (const name of job.others) {
+      assert.match(name, /^[A-Z][a-z]{2,5}$/, `${job.id}: a short, ordinary name`)
+      assert.ok(!CAST.includes(name), `${name} is a ghost of the fleet's`)
+    }
+    const used = new Set()
+    for (let i = 0; i < 20; i++) used.add(helperName(job.id, used))
+    assert.equal(used.size, 20, `${job.id}: no name twice`)
+    assert.equal([...used][0], job.character)
+  }
+  assert.equal(helperName("reviewer", new Set(["Ruth", "Paul", "Edith", "Amos"])), "Ruth 2")
+  assert.deepEqual(validateRegistry([{ ...JOBS[4], others: ["Finn", "Max"] }, JOBS[6]]), ["builder: Max is already a name of the scout"])
+})
+
+test("each question goes to the job that has the answer: our code, our numbers, the outside", () => {
+  const lead = systemPrompt("lead", "gpt")
+  assert.match(lead, /the Scout for our own code, the Analyst for our own logs, runs, records and numbers,\nthe Researcher only for the outside/)
+  assert.match(systemPrompt("analyst", "open"), /how each number was made/)
 })

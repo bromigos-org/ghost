@@ -26,6 +26,16 @@ test("a read-only job cannot call a destructive tool, or any tool that is not re
   }
 })
 
+test("the Analyst reads GitHub's runs and pull requests too, and changes none; no other read-only job does", () => {
+  const rules = permissionRules("readOnlyRecords")
+  for (const command of ["gh run list --limit 20", "gh run view 12 --log-failed", "gh pr view 3 --json files", "gh issue list"]) {
+    assert.equal(effect(rules, "shell", command), "allow", command)
+    assert.equal(effect(permissionRules("readOnlyWeb"), "shell", command), "deny", `the Researcher: ${command}`)
+  }
+  for (const command of ["gh run rerun 12", "gh run cancel 12", "gh run delete 12", "gh pr merge 3", "gh pr close 3", "gh api repos/a/b", "gh auth token", "gh issue comment 3"]) assert.equal(effect(rules, "shell", command), "deny", command)
+  assert.equal(effect(rules, "webfetch", "*"), "deny")
+})
+
 test("a job that is not read-only keeps its tools: the labels deny nothing more", () => {
   assert.equal(effect(permissionRules("worktree"), "edit", "src/a.js"), "allow")
   assert.equal(effect(permissionRules("worktree"), "shell", "npm test"), "allow")

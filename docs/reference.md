@@ -22,7 +22,17 @@ frontier models for planning, hard building and the final review.
 | ◎ Reviewer · Ruth, ∆ Risk Reviewer · Zoe, ⊢ Verifier · Vera, § Design Judge · June | `@reviewer`, `@risk-reviewer`, `@verifier`, `@judge` | nothing |
 | ⊕ CI Doctor · Cole, ⊠ Security · Kai, ▤ Archivist · Ada, ∴ Triage · Tom, ∞ Ops · Otto, ↗ Release · Leo, ∫ Analyst · Nate | `@ci-doctor`, `@security`, `@archivist`, `@triage`, `@ops`, `@release`, `@analyst` | as their job needs |
 
-The names show in OpenCode's agent list, in each job's session title ("Builder · Max: <the goal>") and in the
+**Several of one job.** Each helper is a session of its own, with its own context, and they work at the same time.
+In one session each gets a name of its own: the first Researcher is Ian, the next ones Nora and Felix (`others` in the
+registry). A helper keeps its name for good, also after a restart, and no two in one session share one. Its job, model
+and rights are the same as any other's. Beside the name stands what it is on, in two or three words: "Researcher · Nora ·
+library docs". The Lead gives those with the brief (`topic`); without them they are the first words of the goal.
+
+**Who finds things out.** The Scout looks in your code, the Analyst in your own logs, runs, records and numbers (and says
+how it made each number), and the Researcher outside: library docs, other projects and the web. The Lead sees every job
+and what it is for in the `delegate` tool.
+
+The names show in OpenCode's agent list, in each job's session title ("Builder · Max · <what it is on>: <the goal>") and in the
 job's own instructions ("You are the Builder, called Max, on a Ghost Shift crew."). OpenCode 2.4 labels a session
 by its agent's id ("Builder-Quick"), so the title carries the name.
 

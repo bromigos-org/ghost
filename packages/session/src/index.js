@@ -32,10 +32,10 @@ export const STEER_SCHEMA = "ghost-shift.steer/0"
 export const ACTORS = ["person", "remote", "agent", "ghost", "engine"]
 
 export const EVENT_TYPES = [
-  "session.started", // { job, lane, agent, model, parent, folder, title, mode, engine: { name, version, pid, socket } }
+  "session.started", // { job, lane, name?, topic?, agent, model, parent, folder, title, mode, engine: { name, version, pid, socket } }
   "run.started", // {}
   "run.ended", // { outcome: succeeded | failed | interrupted, error?, reason? }; reason "cut_off": the ghost that ran it ended
-  "job.delegated", // { child, job, lane, model, skipped, brief, worktree?, branch? }
+  "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, worktree?, branch? }
   "job.queued", // { job, lane, model, place, running, max }: past the cap, it starts when a running job ends
   "job.returned", // { child, outcome, worktree, branch }: a job in its own worktree ended; its answer went to the caller
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }

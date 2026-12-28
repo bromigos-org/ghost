@@ -21,7 +21,7 @@ export function foldSession(events) {
     row.updated = event.at
     const data = event.data ?? {}
     if (event.type === "session.started") {
-      for (const key of ["job", "lane", "agent", "model", "parent", "folder", "title", "mode", "engine", "mirror"]) if (data[key] !== undefined) row[key] = data[key]
+      for (const key of ["job", "lane", "name", "topic", "agent", "model", "parent", "folder", "title", "mode", "engine", "mirror"]) if (data[key] !== undefined) row[key] = data[key]
       if (row.mirror) row.mirror = { ...row.mirror, forks: [] }
     } else if (event.type === "state.changed") row.state = data.state
     else if (event.type === "run.ended" && data.reason === "cut_off") {
