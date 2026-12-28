@@ -36,7 +36,7 @@ export const EVENT_TYPES = [
   "run.started", // {}
   "run.ended", // { outcome: succeeded | failed | interrupted, error?, reason? }; reason "cut_off": the ghost that ran it ended
   "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, worktree?, branch? }
-  "job.queued", // { job, lane, model, place, running, max }: past the cap, it starts when a running job ends
+  "job.queued", // { job, lane, model, place, running, max }: past the cap for its model, it starts when a job on that model ends
   "job.returned", // { child, outcome, worktree, branch }: a job in its own worktree ended; its answer went to the caller
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }
   "model.switched", // { job, lane, from, to, reason: plan_limit | plan_reset | server_down | server_up | stuck | next_account, plan, provider, status, resets_at, skipped, account? }

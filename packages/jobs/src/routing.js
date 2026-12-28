@@ -67,6 +67,10 @@ export const isLab = (rung, models = {}) => {
   return role === LAB_SHORT || role === LAB_CODING
 }
 
+// What a model shares its places with when jobs run at once: your own models on one server are one machine's work; any
+// other model has places of its own.
+export const seatOf = (id, models = {}, servers = []) => (id && isLab(id, models) ? `own:${splitServer(id, servers).server}` : id)
+
 // Pick the first rung this host can run now.
 //   available: Set of gateway route names that answer, or null when unknown (then every gateway rung counts);
 //              a model on a named server is in it as "server/model"

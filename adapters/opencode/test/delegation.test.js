@@ -6,15 +6,17 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { delegate } from "../server.js"
+import { delegate, namedRow } from "../server.js"
 import { createChildren, maxChildren } from "../lib/children.js"
+import { rankOf } from "../lib/asked.js"
 import { createNames } from "../lib/names.js"
 import { createRunWait } from "../lib/runwait.js"
 import { makeWorktree } from "../lib/worktree.js"
 import { createPerson, needsYes } from "../lib/yes.js"
 import { answersFile, inspect, save } from "../../../packages/trust/src/index.js"
 import { createRelay } from "../lib/relay.js"
-import { resolveAll, agentId } from "../../../packages/jobs/src/index.js"
+import { serverMap } from "../lib/servers.js"
+import { resolveAll, agentId, seatOf } from "../../../packages/jobs/src/index.js"
 
 // Every synchronous child gets a time limit: a blocked spawnSync stops the test runner's own timeout too.
 const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
@@ -107,6 +109,69 @@ test("the cap counts a job that is still starting, and a start that fails frees 
   assert.equal(failing.running("lead"), 0)
 })
 
+test("the cap counts per model: a job on a plan starts while the jobs on your own model wait for each other", async () => {
+  const children = createChildren({ max: 2, seat: (model) => seatOf(model, { local: "small:8b", "local-coder": "coder:30b" }) })
+  const started = []
+  const admit = (id, model, rank) => children.admit("lead", async () => (started.push(id), id), { model, rank })
+  for (const id of ["a", "b"]) await admit(id, "small:8b").started
+  assert.equal(admit("c", "coder:30b").queued, 1, "your own models share their places")
+  await admit("astra", "chatgpt-main").started
+  await admit("opus", "CC:opus-5.5").started
+  assert.deepEqual(started, ["a", "b", "astra", "opus"])
+  children.finished("astra")
+  await tick()
+  assert.equal(children.queued("lead"), 1, "a plan's free place is not theirs")
+  // A job whose plan ran out goes on with your own model: it takes a place there, and leaves its own.
+  children.moved("opus", "small:8b")
+  children.finished("a")
+  await tick()
+  assert.equal(children.queued("lead"), 1)
+  children.finished("opus")
+  await tick()
+  assert.deepEqual(started, ["a", "b", "astra", "opus", "c"])
+})
+
+test("what the person asked for goes first in line, in the order they asked", async () => {
+  const children = createChildren({ max: 1 })
+  const started = []
+  const admit = (id, model, rank) => children.admit("lead", async () => (started.push(id), id), { model, rank })
+  await admit("running", "m", 0).started
+  assert.deepEqual([admit("program", "m", 0), admit("check", "m", 1), admit("ask 1", "m", 2), admit("ask 2", "m", 2)].map(({ queued }) => queued), [1, 1, 1, 2])
+  for (const id of ["running", "ask 1", "ask 2", "check"]) {
+    children.finished(id)
+    await tick()
+  }
+  assert.deepEqual(started, ["running", "ask 1", "ask 2", "check", "program"])
+})
+
+test("whose ask a job is, from the session's log", () => {
+  const said = (inbox, by) => ({ type: "message.user", actor: by ? "remote" : "person", data: { inbox, ...(by ? { by } : {}) } })
+  const taken = (inbox) => ({ type: "message.taken", actor: "ghost", data: { inbox, read: true } })
+  const own = { type: "message.user", actor: "ghost", data: { inbox: "g" } }
+  const ended = { type: "run.ended", actor: "ghost", data: { outcome: "succeeded" } }
+  assert.equal(rankOf([]), 2)
+  assert.equal(rankOf([said("1"), taken("1")]), 2)
+  assert.equal(rankOf([said("1"), taken("1"), ended, own, taken("g")]), 1, "a job came back: the next step is not a new ask")
+  assert.equal(rankOf([said("1"), taken("1"), ended, own, taken("g"), said("2"), taken("2")]), 2, "a new message in that turn")
+  assert.equal(rankOf([said("1", "Script"), taken("1")]), 0)
+  assert.equal(rankOf([said("1", "Script"), taken("1"), said("2")]), 0, "the person's, not read yet")
+  assert.equal(rankOf([said("1", "Script"), taken("1"), said("2"), taken("2")]), 2)
+})
+
+test("a job whose model the person named runs on that one, or not at all", async () => {
+  const servers = serverMap({})
+  const ctx = { ...fakeCtx(), model: { list: async () => ({ data: [{ id: "chatgpt-main", providerID: "lab", name: "GPT-6.3 Astra · ChatGPT plan" }, { id: "local-coder", providerID: "lab", name: "local-coder" }] }) } }
+  const named = (job, lane, name) => namedRow(ctx, { available: new Set(["chatgpt-main", "local-coder"]), servers }, job, lane, name)
+  const send = (extra, fallover = null) => delegate(ctx, live, "lab", brief("writer", extra), { sessionID: "ses_lead", agent: "lead" }, null, null, fallover, { children: createChildren(), named, worktrees: false })
+  await send({})
+  await send({ model: "Astra" })
+  assert.deepEqual(ctx.created.map(({ model }) => model.id), ["local-coder", "chatgpt-main"])
+  assert.match((await send({ model: "Gemini" })).content, /^Not delegated: the Writer does not run on Gemini; it can run on local-coder, GPT-6\.3 Astra · ChatGPT plan\./)
+  assert.match((await send({ model: "Astra" }, { current: (job, lane, row) => (row.model === "chatgpt-main" ? null : row) })).content, /^Not delegated: the Writer can't run on chatgpt-main now: its plan ran out or its server is down\./)
+  assert.match((await send({ model: " " })).content, /`model` is the model the person named/)
+  assert.equal(ctx.created.length, 2)
+})
+
 test("maxChildren comes from ghost.json's delegation, 3 by default", () => {
   assert.equal(maxChildren(undefined), 3)
   assert.equal(maxChildren({ maxChildren: 5 }), 5)
@@ -117,15 +182,15 @@ test("three delegate calls in one reply start together; past the cap the next is
   const ctx = fakeCtx()
   const children = createChildren({ max: 2 })
   const context = { sessionID: "ses_lead", agent: "lead" }
-  const results = await Promise.all(["scout", "researcher", "reviewer"].map((job) => delegate(ctx, live, "lab", brief(job), context, null, null, null, { children })))
+  const results = await Promise.all(["scout", "researcher", "verifier"].map((job) => delegate(ctx, live, "lab", brief(job), context, null, null, null, { children })))
   assert.match(results[0].content, /^Started the Scout Skye on /)
   assert.match(results[1].content, /^Started the Researcher Ian on /)
-  assert.match(results[2].content, /^Queued the Reviewer: 2 jobs are already running for this session \(at most 2 at once; delegation\.maxChildren in ghost\.json\)/)
+  assert.match(results[2].content, /^Queued the Verifier: 2 jobs of this session are already running on local \(at most 2 at once on one model; delegation\.maxChildren in ghost\.json\)/)
   assert.deepEqual(ctx.created.map((c) => c.agent), ["scout", "researcher"])
   children.finished("child_1")
   await tick()
   await tick()
-  assert.deepEqual(ctx.created.map((c) => c.agent), ["scout", "researcher", "reviewer"])
+  assert.deepEqual(ctx.created.map((c) => c.agent), ["scout", "researcher", "verifier"])
   assert.equal(ctx.prompts.length, 3)
 })
 

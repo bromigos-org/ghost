@@ -312,7 +312,7 @@ export function userConfig(file = userConfigPath()) {
   const delegation = config.delegation ?? {}
   if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 3, "worktrees": true }`)
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
-    throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once, a whole number of 1 or more`)
+    throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once on one model, a whole number of 1 or more`)
   if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
   const tasks = config.tasks ?? {}
   if (typeof tasks !== "object" || Array.isArray(tasks) || ("claimMs" in tasks && !(Number.isInteger(tasks.claimMs) && tasks.claimMs >= 1000)))

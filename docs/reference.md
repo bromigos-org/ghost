@@ -198,8 +198,12 @@ in your message tells the Lead to hand that part to the Builder: ghost adds that
 sent, not to your message, so the session shows your message as you typed it.
 
 Several `delegate` calls in one reply start together and run at the same time, each on its job's model.
-At most `delegation.maxChildren` jobs (3 by default) run at once for one session; a call past that is
-queued (`job.queued`), told so, and starts in order when one of them finishes. A job that writes code
+At most `delegation.maxChildren` jobs (3 by default) run at once on one model for one session; a call past
+that is queued (`job.queued`), told so, and starts when one of them finishes. Jobs on a plan (ChatGPT, Claude)
+take no place from the jobs on your own model; your own models on one server count as one. In the line, what
+you asked for in your own message goes first, then what follows from it (a check, the next step once a job is
+back), then what a program's message asked for. When you name a model for a job ("let Astra write it"), the
+job runs on that one; when it can't, the Lead is told instead of another model taking it. A job that writes code
 (every job whose files policy is `worktree` or `tester`: the Builder in every lane, the Designer, the
 Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the commit the Lead's folder is
 on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
