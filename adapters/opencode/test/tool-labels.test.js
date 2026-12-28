@@ -36,6 +36,26 @@ test("the Analyst reads GitHub's runs and pull requests too, and changes none; n
   assert.equal(effect(rules, "webfetch", "*"), "deny")
 })
 
+test("the Analyst's gh commands go through the same check: its rules, the refusal and the label agree", async () => {
+  const { searchGuard } = await import("../lib/permissions.js")
+  const { isSearch, searchList, traitsOf } = await import("../../../packages/jobs/src/index.js")
+  const rules = permissionRules("readOnlyRecords")
+  const run = (command) => searchGuard()({ tool: "shell", agent: "analyst", input: { command } })
+  for (const command of ["gh run list -w ci.yml --limit 20", "gh run view 12 --log-failed", "gh pr diff 3", "gh issue list --json number", "gh release view v1 2>/dev/null"]) {
+    assert.equal(effect(rules, "shell", command), "allow", command)
+    await run(command)
+    assert.equal(isSearch(command, searchList(POLICIES.readOnlyRecords)), true, command)
+    assert.equal(isSearch(command, searchList(POLICIES.readOnly)), false, `not the Scout's: ${command}`)
+    assert.equal(traitsOf("shell", command).readOnly, true, command)
+  }
+  await run("gh run view 12 --log-failed | rg error | head -5")
+  for (const command of ["gh pr view 3 --web", "gh run view 12 -w", "gh issue list > a.txt", "gh pr diff 3 | rg --pre cat x", "GH_BROWSER=./a; gh pr view 3", "for f in -w; do gh pr view 3 $f; done"]) {
+    await assert.rejects(run(command), /the Analyst's shell only searches/, command)
+    assert.equal(isSearch(command, searchList(POLICIES.readOnlyRecords)), false, command)
+    assert.equal(traitsOf("shell", command).destructive, true, command)
+  }
+})
+
 test("a job that is not read-only keeps its tools: the labels deny nothing more", () => {
   assert.equal(effect(permissionRules("worktree"), "edit", "src/a.js"), "allow")
   assert.equal(effect(permissionRules("worktree"), "shell", "npm test"), "allow")
@@ -118,4 +138,39 @@ test("a project's own settings cannot allow what a job is denied", async () => {
   assert.equal((await call("builder", "shell", ["git push origin main"], "ses_asks")).effect, "ask")
   assert.equal((await call("scout", "shell", ["git push origin main"], "ses_asks")).effect, "deny")
   assert.equal((await call("scout", "shell", ["rm -rf build"], "ses_asks")).effect, "deny")
+})
+
+test("a search job's command that writes or starts something is refused in one sentence, before it runs", async () => {
+  const { denyGuard, permissionRules: rulesFor, searchGuard } = await import("../lib/permissions.js")
+  const { policyOf } = await import("../../../packages/jobs/src/index.js")
+  const guard = searchGuard({ agentOf: async (session) => (session === "ses_scout" ? "scout" : null) })
+  const run = (command, agent = "scout", tool = "shell") => guard({ tool, agent, sessionID: "ses_scout", input: { command } })
+  await assert.rejects(run("cat a.txt > b.txt"), { message: "`> b.txt` writes a file, and the Scout's shell only searches: leave it out, since the output comes back to you anyway." })
+  await assert.rejects(run("find . -name x -delete", "risk-reviewer", "Bash"), /^Error: `find -delete` deletes what it finds, and the Risk Reviewer's shell only searches: run the same find without it and name what it lists\.$/)
+  await assert.rejects(run("export GIT_EXTERNAL_DIFF=./a; git diff"), /sets a variable/)
+  await assert.rejects(run("rg --pre ./a x", null), /starts a program/, "the session's own agent, when the call names none")
+  await run("rg x . 2>/dev/null | head -3")
+  await run("cat a.txt > b.txt", "builder")
+  await run("cat a.txt > b.txt", "some-agent")
+  await guard({ tool: "read", agent: "scout", input: { path: "a > b" } })
+  await guard({ tool: "shell", agent: "scout" })
+  await searchGuard({ jobs: { scout: { shell: "run" } } })({ tool: "shell", agent: "scout", input: { command: "ls > b" } })
+
+  // The same on each command as OpenCode reads it, when a project allows everything.
+  const call = async (agent, resource, jobs) => {
+    const event = { agent, action: "shell", effect: "allow", resources: ["ls", resource], sessionID: "ses_1" }
+    await denyGuard({ rulesOf: (job) => rulesFor(policyOf(job, jobs)), jobs })(event)
+    return event
+  }
+  const refused = await call("scout", "git log --output=a")
+  assert.equal(refused.effect, "deny")
+  assert.match(refused.message, /^`git log --output` writes a file, and the Scout's shell only searches: /)
+  assert.equal((await call("scout", "git log --oneline")).effect, "allow")
+  assert.equal((await call("builder", "git log --output=a")).effect, "allow")
+
+  // A line OpenCode can't take apart comes as one text, with its reason: it only looks like its first command.
+  const whole = { agent: "scout", action: "shell", effect: "allow", resources: ["ls .; eval 'touch a'"], metadata: { reason: "dynamic-execution" }, sessionID: "ses_1" }
+  await denyGuard({ rulesOf: (job) => rulesFor(policyOf(job)) })(whole)
+  assert.equal(whole.effect, "deny")
+  assert.match(whole.message, /can't be checked before it runs, and the Scout's shell only searches: /)
 })

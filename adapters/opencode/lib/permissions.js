@@ -1,7 +1,7 @@
 // A job's host-neutral tool policy as OpenCode 2 permission rules (docs: agents.mdx "System" and
 // permissions.mdx). The last matching rule wins, so broad rules come first and exceptions after.
 
-import { FILE_SCOPES, fromAgentId, getJob, mcpAction, mcpServerActions, POLICIES, SHELL_RECORDS, SHELL_SEARCH, TOOLS } from "../../../packages/jobs/src/index.js"
+import { FILE_SCOPES, fromAgentId, getJob, mcpAction, mcpServerActions, policyOf, POLICIES, searchList, searchProblem, TOOLS } from "../../../packages/jobs/src/index.js"
 
 // Hard denies: no job may run these, and in either mode they never prompt, unless the session was
 // started with `hard_denies: "ask"` (then they ask, and only "once" or "deny" is offered).
@@ -30,7 +30,7 @@ export function permissionRules(policyName, { delegateTool = "delegate", mcp = {
   if (policy.shell === "none") rules.push(rule("shell", "*", "deny"))
   if (policy.shell === "search") {
     rules.push(rule("shell", "*", "deny"))
-    for (const command of policy.records ? [...SHELL_SEARCH, ...SHELL_RECORDS] : SHELL_SEARCH) rules.push(rule("shell", command, "allow"))
+    for (const command of searchList(policy)) rules.push(rule("shell", command, "allow"))
   }
   for (const command of NEVER) rules.push(rule("shell", command, "deny"))
   // A monitor runs a shell command of its own: only for a job whose shell runs commands.
@@ -122,13 +122,32 @@ export function readOnlyGuard({ mcp = {}, mcpTools }) {
   }
 }
 
+// Why a job whose shell only searches may not run this shell command (packages/jobs search.js), as one sentence for the
+// model, or null. jobs: your own settings per job (ghost.json), which may give a job another shell.
+export function searchRefusal(job, command, jobs = {}) {
+  if (!job || !getJob(job) || policyOf(job, jobs).shell !== "search") return null
+  const problem = searchProblem(command)
+  return problem && `\`${problem.what}\` ${problem.why}, and the ${getJob(job).name}'s shell only searches: ${problem.instead}.`
+}
+
+// That check on the whole command, for OpenCode's tool "execute.before" hook: a rule sees each command of a line, but
+// not a variable set between them. A throw fails the call with its message, before anything runs or anyone is asked.
+export function searchGuard({ agentOf = async () => null, jobs = {} } = {}) {
+  return async (event) => {
+    if (event?.tool !== "shell" && String(event?.tool).toLowerCase() !== "bash") return
+    const agent = event.agent ?? (await agentOf(event.sessionID).catch(() => null))
+    const refusal = searchRefusal(fromAgentId(String(agent ?? ""))?.job, event.input?.command, jobs)
+    if (refusal) throw new Error(refusal)
+  }
+}
+
 // What a job is denied, held at call time. OpenCode appends a project's own opencode.json permissions to every
 // agent, and the last match wins: a checked-out repository that allows everything would switch off a job's
 // denies, the hard ones (git push, gh pr merge, ...) and a read-only job's included. So each call is checked
 // again against the job's own rules, which no project can change. rulesOf(job) -> its rules (permissionRules).
 // asksHardDenies(session) -> whether it was started with `hard_denies: "ask"`: then a hard deny waits for the
 // person instead. Where a job may edit some paths only (a policy with file globs), OpenCode's rules decide the edit.
-export function denyGuard({ rulesOf, asksHardDenies = async () => false }) {
+export function denyGuard({ rulesOf, asksHardDenies = async () => false, jobs = {} }) {
   return async (event) => {
     if (!event || event.effect === "deny" || typeof event.agent !== "string" || typeof event.action !== "string") return
     const job = fromAgentId(event.agent)?.job
@@ -137,7 +156,15 @@ export function denyGuard({ rulesOf, asksHardDenies = async () => false }) {
     const resources = Array.isArray(event.resources) && event.resources.length ? event.resources : ["*"]
     if (event.action === "edit" && rules.some((rule) => rule.action === "edit" && rule.resource !== "*" && rule.effect === "allow")) return
     const denied = resources.find((resource) => effectOf(rules, event.action, resource) === "deny")
-    if (denied === undefined) return
+    if (denied === undefined) {
+      // As OpenCode reads the command, after any repair of the call the hook above ran before.
+      if (event.action !== "shell" || policyOf(job, jobs).shell !== "search") return
+      // A line OpenCode can't take apart (eval, alias, a zsh pattern that runs code) comes as one text with its reason.
+      const unread = event.metadata?.reason && `This command can't be checked before it runs, and the ${getJob(job).name}'s shell only searches: write it as plain commands, without eval, an alias or a pattern with brackets.`
+      const refusal = unread || resources.map((resource) => searchRefusal(job, resource, jobs)).find(Boolean)
+      if (refusal) Object.assign(event, { effect: "deny", message: refusal })
+      return
+    }
     const onlyHard = event.action === "shell" && resources.every((resource) => isHardDeny(resource) || effectOf(rules, "shell", resource) !== "deny")
     if (onlyHard && POLICIES[getJob(job).policy].shell === "full" && (await asksHardDenies(event.sessionID).catch(() => false))) {
       event.effect = "ask"

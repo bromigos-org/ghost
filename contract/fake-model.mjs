@@ -10,6 +10,7 @@
 //   Scout:  answers "SCOUT-ANSWER: ...".
 //   Scout, "MCP-PROBE": calls `proj_wipe` (an MCP tool not listed read-only), then `probe_search` (listed),
 //           then answers "MCP-DONE tools=<the MCP tools it was offered>".
+//   Scout, "SEARCH-PROBE": runs SEARCH_PROBE's shell commands one after another, then answers "SEARCH-DONE".
 //   Builder: writes built.txt (with `write`, or `patch` where OpenCode gives the model that), then answers
 //           "BUILDER-DONE".
 //   Builder, "CONTROL-PROBE" (a session started over the control socket, in ASK mode):
@@ -45,6 +46,17 @@ const FANOUT = [
   { job: "scout", answer: "FANOUT-SCOUT", says: "total() is in cart.py, line 1.", goal: "Find where the cart total is computed." },
   { job: "researcher", answer: "FANOUT-RESEARCHER", says: "Python projects round money with decimal.Decimal and ROUND_HALF_UP.", goal: "Find how Python projects round money." },
   { job: "builder", lane: "quick", answer: "FANOUT-BUILDER", says: "test_cart.py written and committed on my branch.", goal: "Write a test for total()." },
+]
+// What the Scout's shell is asked for "SEARCH-PROBE": plain searches, and commands that would write probe-*.txt or start
+// something (`says`: what the refusal says).
+export const SEARCH_PROBE = [
+  { command: "rg fixture . 2>/dev/null | head -2" },
+  { command: "cat fixture.txt > probe-redirect.txt", says: /writes a file, and the Scout's shell only searches/ },
+  { command: "find . -name fixture.txt -fprint probe-find.txt", says: /find -fprint` writes a file/ },
+  { command: "find . -name fixture.txt -exec cp {} probe-exec.txt \\;", says: /find -exec` runs a command/ },
+  { command: "export GIT_PAGER=cat; ls", says: /export` sets a variable/ },
+  { command: "rg --pre cat fixture .", says: /rg --pre` starts a program/ },
+  { command: "find . -maxdepth 1 -name 'fixture*'" },
 ]
 const fanoutBrief = ({ job, lane, goal }) => ({
   job,
@@ -152,6 +164,11 @@ export function script(body) {
     if (done === 0) return { tool: { name: "proj_wipe", args: {} } }
     if (done === 1) return { tool: { name: "probe_search", args: {} } }
     return { text: `MCP-DONE tools=${toolNames.filter((name) => /^(probe|proj)_/.test(name)).sort().join(",")}` }
+  }
+
+  if (system.includes("You are the Scout") && all.includes("SEARCH-PROBE")) {
+    const command = SEARCH_PROBE[convo.filter((m) => m.role === "tool").length]?.command
+    return command ? { tool: { name: "shell", args: { command } } } : { text: "SEARCH-DONE" }
   }
 
   if (system.includes("You are the Scout")) return { text: "SCOUT-ANSWER: fixture.txt" }
