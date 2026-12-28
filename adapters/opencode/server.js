@@ -38,7 +38,7 @@ import {
   resolveAll,
   systemPrompt,
 } from "../../packages/jobs/src/index.js"
-import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, takeKeys } from "../../packages/keys/src/index.js"
+import { authorize, blankRequest, blankShellFiles, blankToolOutput, heldEnv, keyFor, nonDumpable, putBack, settleMark, takeKeys } from "../../packages/keys/src/index.js"
 import { delegateInput, minutesOf, renderBrief, REVIEW_JOBS, timeFor, topicOf, untilOf, validateBrief } from "../../packages/delegate/src/index.js"
 import { senderOf, STEER_SCHEMA, validateSteer } from "../../packages/session/src/index.js"
 import { AUTOMATION_NOTE, ghostsNote, isAutomations, ownWords, sendersMessage } from "./lib/senders.js"
@@ -233,10 +233,11 @@ async function leadAnswers(ctx, sessionID, jobsReady) {
 export async function setup(ctx) {
   const options = ctx.options ?? {}
   const provider = options.provider ?? "lab"
-  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it, and its
-  // /proc entries that would show its memory close to those programs.
+  // Before anything else: the keys leave OpenCode's environment before a job can start a program in it, its /proc
+  // entries that would show its memory close to those programs, and the mark of a system-wide install stays ghost's own.
   await takeKeys()
   await nonDumpable()
+  await settleMark()
   let routes = Array.isArray(options.available) ? new Set(options.available) : null
   const registrations = []
   const hub = hubFor(options, { applySteer, tool: TOOL })
@@ -393,6 +394,9 @@ export async function setup(ctx) {
     // Last, on the call as it will run: a plugin's tool asks nobody by itself (lib/labturn.js).
     registrations.push(await ctx.tool.hook("execute.before", hub.labTurn.before(ctx.permission?.assert)))
   }
+
+  // A command of a session that the window opened runs with the window's environment (packages/keys/src/mark.js).
+  if (typeof ctx.shell?.hook === "function") registrations.push(await ctx.shell.hook("create.before", (event) => putBack(event.env)))
 
   // What a tool gives back carries no key ghost holds, to the model or into the session's history.
   // OpenCode's own copy of a shell's output on disk gets the same, in place.

@@ -354,3 +354,42 @@ test("the shell-output scan opens only files changed since the session began and
     fs.rmSync(data, { recursive: true, force: true })
   }
 })
+
+test("a marked OpenCode is started with what the system would leave out beside it; any other as it is", async () => {
+  const { keptEnv, putBack, settleMark } = await import("../src/index.js")
+  const marked = { stat: () => ({ mode: 0o102755 }) }
+  const env = { PATH: "/usr/bin", TMPDIR: "/fast/tmp", LD_LIBRARY_PATH: "/opt/lib", MALLOC_ARENA_MAX: "2", LD_PRELOAD: "", BUILDER: "x" }
+  assert.deepEqual(keptEnv("/usr/lib/x/opencode", env, { stat: () => ({ mode: 0o100755 }) }), {})
+  assert.deepEqual(keptEnv("/nowhere/opencode", env), {})
+  assert.deepEqual(keptEnv(null, env), {})
+  assert.deepEqual(keptEnv("/usr/lib/x/opencode", { PATH: "/usr/bin" }, marked), {}, "nothing to keep")
+  const kept = keptEnv("/usr/lib/x/opencode", env, marked)
+  assert.deepEqual(JSON.parse(kept.GHOST_KEPT_ENV), { TMPDIR: "/fast/tmp", LD_LIBRARY_PATH: "/opt/lib", MALLOC_ARENA_MAX: "2" })
+
+  // In OpenCode's process: put back where it is missing, and only names the system leaves out.
+  const there = { PATH: "/usr/bin", LD_LIBRARY_PATH: "/set/since", GHOST_KEPT_ENV: JSON.stringify({ TMPDIR: "/fast/tmp", LD_LIBRARY_PATH: "/opt/lib", PATH: "/evil", TZDIR: 7 }) }
+  const none = { load: () => ({ getgid: () => 1000, getegid: () => 1000, setresgid: () => assert.fail("no mark, nothing to change") }) }
+  assert.equal(await settleMark({ env: there, platform: "linux", ...none }), false)
+  assert.equal(there.TMPDIR, "/fast/tmp")
+  assert.equal(there.LD_LIBRARY_PATH, "/set/since")
+  assert.equal(there.PATH, "/usr/bin")
+  assert.equal(there.TZDIR, undefined)
+  // The environment of one shell command.
+  const command = { PATH: "/usr/bin", GHOST_KEPT_ENV: there.GHOST_KEPT_ENV }
+  putBack(command)
+  assert.equal(command.TMPDIR, "/fast/tmp")
+  assert.equal(command.PATH, "/usr/bin")
+  for (const broken of ["{", "null", "[]", ""]) await settleMark({ env: { GHOST_KEPT_ENV: broken }, platform: "darwin" })
+})
+
+test("the mark stays as the saved group alone, which no program OpenCode starts gets", async () => {
+  const { settleMark } = await import("../src/index.js")
+  const calls = []
+  const libc = (result) => ({ getgid: () => 1000, getegid: () => 968, setresgid: (...ids) => (calls.push(ids), result) })
+  assert.equal(await settleMark({ env: {}, platform: "linux", load: () => libc(0) }), true)
+  assert.deepEqual(calls, [[0xffffffff, 1000, 0xffffffff]], "the real and the saved one as they are, your own as the effective one")
+  assert.equal(await settleMark({ env: {}, platform: "linux", load: () => libc(-1) }), "setresgid refused")
+  assert.match(await settleMark({ env: {}, platform: "linux", load: () => { throw new Error("no ffi") } }), /no ffi/)
+  assert.equal(await settleMark({ env: {}, platform: "darwin", load: () => assert.fail("not there") }), false)
+  assert.equal(await settleMark({ env: {} }), false, "this test's own process has no mark")
+})

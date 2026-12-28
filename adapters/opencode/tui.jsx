@@ -24,6 +24,7 @@ import { displayName, fromAgentId, getJob, JOBS } from "../../packages/jobs/src/
 import { topicOf } from "../../packages/delegate/src/index.js"
 import { ART, costWords, markOf, modelParts, tokensFor, TINY } from "../../packages/brand/src/index.js"
 import { createKeys, noteTyped, TYPED } from "../../packages/account/src/said.js"
+import { settleMark } from "../../packages/keys/src/index.js"
 import fs from "node:fs"
 import path from "node:path"
 import { findHomeLogo, findNode } from "../../packages/brand/src/screen.js"
@@ -43,6 +44,9 @@ import { aboutHelper, deliver, keepDraft, recipient, send, visitOf, wroteTo } fr
 import { badgeOf, roleOf, clock, colourOf } from "../../packages/brand/src/senders.js"
 import { firstLine, folds, moreLines, readEvents } from "../../packages/session/src/index.js"
 import { nothingIn, NOTES, progressOf } from "../../packages/guard/src/index.js"
+
+// OpenCode's window is a process of its own, and starts programs too (a command typed with `!`, an editor).
+await settleMark()
 
 // Who a session is: its job, from ghost's own metadata, else from its agent's id ("builder-quick"). A helper has a name of
 // its own and what it is on, kept with its session (server.js delegate): `short` is it without the topic.
