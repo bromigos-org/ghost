@@ -57,7 +57,7 @@ signal that stops ghost stops the server too. `--port` and OpenCode's other `ser
 | `permission.reply` | `session`, `request_id`, `option` (an `options[].id` from the request), `message` | `option`, `reply`, `saved` |
 | `question.reply` | `session`, `request_id`, `answers` (`{<key>: "label"}` or a list where `multiple`), or `cancel: true` | `answered` or `cancelled` |
 | `diff` | `session` | `folder`, `diff` (the working tree's diff, redacted) |
-| `attach.info` | `session` | `pid`, `folder`, `herdr` (pane, tab, workspace when ghost runs in a Herdr pane), `command` (open the session in a terminal) |
+| `attach.info` | `session` | `pid`, `folder`, `herdr` (pane, tab, workspace when ghost runs in a Herdr pane; null in tmux, where it can't know which pane shows it), `command` (open the session in a terminal) |
 | `session.handoff` | `session`, `company` (lower-case letters, digits, hyphens), `again` | HAND TO GHOSTS ([below](#handing-a-session-to-the-fleet)): `handoff` (the signed content to send), `id`, `fingerprint` (this machine's key), `bundle`, `stopped`; a session handed off before gives the same hand-off again with `again: true` (and `ref`, `url` once linked), unless `again` is asked |
 | `handoff.link` | `session`, `handoff` (its id), `ref` (the ticket, `ACME-12`), `url` (https) | `linked`: the session's row shows the ticket |
 

@@ -37,7 +37,7 @@ export const GROUPS = [
   ["Bringing sessions in", ["packages/transfer/"]],
   ["Sign-in, keys and models", ["packages/account/", "packages/keys/", "packages/gateway/", "packages/providers/"]],
   ["Ghosts, jobs and review", ["packages/delegate/", "packages/review/", "packages/jobs/", "packages/mcp/", "packages/servers/", "packages/context/"]],
-  ["In the terminal", ["adapters/", "opencode-layer/", "bin/", "packages/brand/"]],
+  ["In the terminal", ["adapters/", "opencode-layer/", "bin/", "packages/brand/", "packages/herdr/"]],
   ["Installing", ["install.sh"]],
   ["Docs", ["docs/", "README.md"]],
   ["Tests and tools", ["test/", "contract/", "scripts/", ".github/", "bench/"]],

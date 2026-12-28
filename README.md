@@ -106,6 +106,8 @@ Every step with its real output: [docs/first-session.md](docs/first-session.md).
 - 🔌 **Scriptable.** A local control socket lists sessions, follows their events, steers them and answers
   their questions. `ghost serve` keeps one running with no screen, for programs that start sessions
   themselves ([docs/control-socket.md](docs/control-socket.md)).
+- 🪟 **In Herdr's list.** In a [Herdr](https://herdr.dev) pane, a session shows in its list of agents with its title: at
+  work, waiting for you or done ([docs/herdr.md](docs/herdr.md)).
 - 🔓 **Open, on an unmodified OpenCode.** MIT or Apache-2.0. ghost uses only OpenCode's documented plugin
   API, so OpenCode's own updates keep working.
 
@@ -232,6 +234,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | When a review goes heavy | `review.lightMaxLines` (150 changed lines by default). Past it the Reviewer runs the checks and the Risk Reviewer is asked too ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | Continue a session on another of your computers, whole (optional) | `account.history: true` where it runs (ghost, Claude Code or Codex), then `ghost continue` on the other, signed in to the same account ([docs/reference.md](docs/reference.md#continue-a-session-on-another-of-your-computers)) |
 | A Lead that runs commands, and monitors | `jobs`, e.g. `{ "lead": { "shell": "full" } }` (the hard denies stay); `monitor` sets how long a monitor runs ([docs/reference.md#long-waits-background-shells-and-monitors](docs/reference.md#long-waits-background-shells-and-monitors)) |
+| Herdr's list of agents | On by itself in a Herdr pane; `"herdr": false` turns it off ([docs/herdr.md](docs/herdr.md)) |
 | Tickets in your tracker (optional) | `ghost tickets setup` writes `tickets`: a ticket service and your company map ([docs/tickets.md](docs/tickets.md)) |
 | Your instructions and skills from other tools | Read by default: AGENTS.md, CLAUDE.md, your own instructions file, and the Agent Skills of Claude Code, Codex, Copilot, Cursor and Gemini CLI. `ghost context` shows them; `context` turns parts off ([docs/context.md](docs/context.md)) |
 | An Agent Plugin (skills and MCP servers in one folder) | `ghost install <folder>` copies it into ghost's folder, adds its skills to every session and its servers to `mcp` ([docs/context.md](docs/context.md#install-an-agent-plugin)) |
