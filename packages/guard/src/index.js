@@ -160,7 +160,7 @@ export function createGuard(options = {}) {
     return sessions.get(session)
   }
 
-  function loop(s, kind, tool, count) {
+  function loop(s, kind, tool, count, how = null) {
     s.loops += 1
     s.callRun = 0
     s.failureRun = 0
@@ -168,7 +168,7 @@ export function createGuard(options = {}) {
     const own = s.settings
     if (!own.acts) return null
     const action = s.loops <= own.redirects ? "redirect" : own.escalate && s.loops === own.redirects + 1 ? "escalate" : "stop"
-    return { type: "loop", kind, tool, count, action, mode: own.mode, model: s.model, job: s.job, lane: s.lane }
+    return { type: "loop", kind, tool, count, ...(how ? { how } : {}), action, mode: own.mode, model: s.model, job: s.job, lane: s.lane, ...(s.parent ? { parent: s.parent } : {}) }
   }
 
   function noResult(s, tool) {
@@ -268,7 +268,7 @@ export function createGuard(options = {}) {
           const key = `${data.tool}\u0000${data.error ?? data.summary ?? ""}`
           s.failureRun = s.lastFailure === key ? s.failureRun + 1 : 1
           s.lastFailure = key
-          if (s.failureRun >= settings.failures) found(loop(s, "repeat_failure", data.tool, settings.failures))
+          if (s.failureRun >= settings.failures) found(loop(s, "repeat_failure", data.tool, settings.failures, String(data.error ?? data.summary ?? "").trim().split("\n")[0].slice(0, 160)))
           break
         }
         case "diff.changed":
