@@ -34,6 +34,7 @@ import { activityRows, answerEnd, compactionRows, endRows, markdowns, messageRow
 import { claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
 import { activityRuns, callsOf, didOf, stepLines } from "./lib/doing.js"
 import { workLines } from "./lib/started.js"
+import { AWAY_MS, changesOf, fresh, LINES, lookOf, needsOf, remember, span } from "./lib/back.js"
 import { createTitles, refOf, refsIn, ticketTitles, titled, titledSpans } from "./lib/refs.js"
 import { dossierPath, readDossier } from "../../packages/account/src/dossiers.js"
 import { namedIn, OLD_LABEL, sentBy, withoutIds, wroteIt } from "./lib/senders.js"
@@ -594,7 +595,8 @@ function workTitle(item) {
 }
 
 // The composer, sidebar and Tickets share one message scan and one change listener per root.
-function workTracker(context) {
+// `told(session, item)`: whether that item's change is a line on the screen already ("Catch up"); it pops up no second time.
+function workTracker(context, told) {
   const sessions = context.data.session
   const feeds = new Map()
   function track(root, folder) {
@@ -606,7 +608,10 @@ function workTracker(context) {
     feed.onChange((item, change) => {
       const blocked = change.kind === "blocked"
       const words = blocked ? `blocked: ${fit(change.words, Infinity)}` : change.kind
-      context.ui.toast.show({ title: `${workMark} Work I started`, message: `${workTitle(item)} · ${words}`, variant: blocked ? "error" : "success", duration: 6000 })
+      // After this reading is drawn.
+      setTimeout(() => {
+        if (!told(root, item)) context.ui.toast.show({ title: `${workMark} Work I started`, message: `${workTitle(item)} · ${words}`, variant: blocked ? "error" : "success", duration: 6000 })
+      })
     })
     const start = () => createRoot((dispose) => {
       onCleanup(feed.subscribe(setState))
@@ -624,7 +629,7 @@ function workTracker(context) {
       })
       return dispose
     })
-    return { folder, state, started, users: 0, start }
+    return { folder, state, started, refresh: feed.refresh, users: 0, start }
   }
   return function useWork(sessionID) {
     const [current, setCurrent] = createSignal()
@@ -643,7 +648,7 @@ function workTracker(context) {
         if (!entry.users) entry.stop()
       })
     })
-    return Object.assign(() => current()?.state() ?? noWork, { started: () => current()?.started() ?? [] })
+    return Object.assign(() => current()?.state() ?? noWork, { started: () => current()?.started() ?? [], refresh: () => void current()?.refresh() })
   }
 }
 
@@ -2394,6 +2399,15 @@ function registerPage(context, titles) {
 
 // Each message on the screen gets its badge: OpenCode's row is found by its message (lib/rows.js) and ghost's drawing put in
 // it. OpenCode's own line is only hidden, so whatever goes wrong here, or once ghost is gone, the screen is OpenCode's again.
+// Goes to a message of the session on the screen, else to the session it is in.
+function seek(context, { session, message }) {
+  if (context.ui.router.current().sessionID !== session) return context.ui.router.navigate({ type: "session", sessionID: session })
+  const node = findNode(context.renderer.root, (one) => one.id === message || String(one.id).startsWith(`session-part:${message}:`))
+  let scroll = node?.parent
+  while (scroll && !(typeof scroll.scrollTo === "function" && scroll.viewport)) scroll = scroll.parent
+  scroll?.scrollTo(Math.max(0, scroll.scrollTop + node.y - scroll.viewport.y - 1))
+}
+
 function senders(context, owner, titles, useWork) {
   const placed = new Map() // the row's node -> undo
   const [open, setOpen] = createSignal({ all: false, turned: new Set() }) // turned: the messages that are the other way round than `all`
@@ -2555,16 +2569,8 @@ function senders(context, owner, titles, useWork) {
       const node = answer && answerEnd(context.renderer.root, answer)
       if (!node || placed.has(node)) continue
       rows.set(under, node)
-      put(node, () => <Trail context={context} trail={() => all().find((trail) => trail.under === under)} state={state} find={seek} open={() => isOpen(under)} toggle={() => turn(under)} />, { last: true })
+      put(node, () => <Trail context={context} trail={() => all().find((trail) => trail.under === under)} state={state} find={(ask) => seek(context, ask)} open={() => isOpen(under)} toggle={() => turn(under)} />, { last: true })
     }
-  }
-  // Goes to a message of the session on the screen, else to the session it is in.
-  function seek({ session, message }) {
-    if (context.ui.router.current().sessionID !== session) return context.ui.router.navigate({ type: "session", sessionID: session })
-    const node = findNode(context.renderer.root, (one) => one.id === message)
-    let scroll = node?.parent
-    while (scroll && !(typeof scroll.scrollTo === "function" && scroll.viewport)) scroll = scroll.parent
-    scroll?.scrollTo(Math.max(0, scroll.scrollTop + node.y - scroll.viewport.y - 1))
   }
   function look() {
     for (const node of [...placed.keys()]) if (node.isDestroyed) undo(node)
@@ -2692,6 +2698,143 @@ function Trail(props) {
   )
 }
 
+// Back at a session: what waits for the person, then what changed since they left (lib/back.js). It stands above the prompt,
+// so the draft and the place in the conversation stay as they were. Nothing changed: nothing is shown.
+const AWAY = Number(process.env.GHOST_AWAY_MS) || AWAY_MS
+function Back(props) {
+  const { context } = props
+  const c = () => colours(context)
+  const dims = useTerminalDimensions()
+  const sessions = context.data.session
+  const id = props.sessionID
+  if (!id || sessions.get(id)?.parentID) return null
+  const work = props.useWork(() => id)
+  const [company, setCompany] = createSignal({ state: "off" })
+  createEffect(() => {
+    const where = sessions.get(id)?.location?.directory
+    if (where) onCleanup(untrack(() => props.feedFor(where).subscribe(setCompany)))
+  })
+  const needs = createMemo(() => needsOf(company().tickets?.groups))
+  const [gone, setGone] = createSignal(null) // { from, to, look, how }: how "open", "hint" (one line), or "closed"
+  const [all, showAll] = createSignal(false)
+  const [width, setWidth] = createSignal(80)
+  const how = (value) => setGone((was) => was && { ...was, how: value })
+  let left = null // when the terminal lost the focus
+  let pressed = Date.now()
+  let saved = 0
+  function save(at) {
+    saved = at
+    props.update((draft) => {
+      draft.sessions = remember(JSON.parse(JSON.stringify(draft.sessions ?? {})), id, lookOf(at, { items: work().items, needs: needs() }), { work: work().state === "ok", needs: company().state === "ok" })
+    })
+  }
+  const back = (from, look, show = "open") => {
+    showAll(false)
+    // What is known may be a minute old: read again now.
+    work.refresh()
+    const where = sessions.get(id)?.location?.directory
+    if (where) void props.feedFor(where).refresh?.()
+    setGone({ from, to: Date.now(), look, how: show === "open" && props.looks.asked ? "hint" : show })
+  }
+  const lookNow = () => props.looks.sessions?.[id] ?? null
+  const before = untrack(lookNow)
+  if (before && Date.now() - before.at >= AWAY) back(before.at, before)
+  const blur = () => {
+    left = Date.now()
+    save(left)
+  }
+  const focus = () => {
+    if (left && Date.now() - left >= AWAY) back(left, lookNow())
+    left = null
+    pressed = Date.now()
+  }
+  // A terminal that doesn't tell its focus: a long quiet may be a person who read, so it only says that something changed.
+  const key = () => {
+    const now = Date.now()
+    if (now - pressed >= 2 * AWAY && !left && (!gone() || gone().how === "closed")) back(pressed, lookNow(), "hint")
+    pressed = now
+    if (now - saved > 30_000) save(now)
+  }
+  context.renderer.on("focus", focus)
+  context.renderer.on("blur", blur)
+  context.renderer.keyInput?.on?.("keypress", key)
+  onCleanup(() => {
+    context.renderer.off("focus", focus)
+    context.renderer.off("blur", blur)
+    context.renderer.keyInput?.off?.("keypress", key)
+    save(left ?? Date.now())
+  })
+  const messages = () => sessions.message.list(id) ?? []
+  const found = createMemo(() => {
+    const { from, to, look } = gone() ?? {}
+    return from ? changesOf({ from, to, look, session: id, messages: messages(), items: work().items, helpers: helpersOf(context, id, { now: to, claims: new Map() }), titleOf: workTitle }) : { answer: null, lines: [] }
+  })
+  const any = () => gone() && fresh(found(), needs(), gone().look)
+  // The person's next message is about now again.
+  createEffect(() => {
+    const { to } = gone() ?? {}
+    if (to && messages().some((message) => message.type === "user" && (message.time?.created ?? 0) > to && wroteIt(message).from.kind === "person")) untrack(() => gone().how !== "closed" && how("closed"))
+  })
+  const isOpen = () => any() && gone().how === "open"
+  const says = (item) => isOpen() && found().lines.some((line) => line.key === item.key)
+  props.lines.set(id, says)
+  onCleanup(() => props.lines.get(id) === says && props.lines.delete(id))
+  context.keymap.layer(() => ({ mode: "global", priority: 1000, enabled: isOpen, commands: [{ bind: "escape", run: () => how("closed") }] }))
+  context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: "ghost.back.toggle", bind: "<leader>z", title: "Catch up: what changed while you were away", group: "ghost", palette: true, run: () => {
+      if (any()) how(isOpen() ? "closed" : "open")
+      else context.ui.toast.show({ title: "Catch up", message: gone() ? `Nothing changed since ${when(gone().from)}` : "You haven't been away from this session", variant: "info", duration: 5000 })
+    } },
+    { id: "ghost.back.asked", title: "Catch up: show it by itself, or only when asked", group: "ghost", palette: true, run: () => {
+      props.update((draft) => { draft.asked = !draft.asked })
+      context.ui.toast.show({ title: "Catch up", message: props.looks.asked ? "Only when asked: ctrl+x z" : "Shown when you come back", variant: "info", duration: 5000 })
+    } },
+  ] }))
+  const visit = ticketVisitor(context)
+  const go = (open) => {
+    if (!open) return
+    if (open.ask) seek(context, open.ask)
+    else if (open.session) context.ui.router.navigate({ type: "session", sessionID: open.session })
+    else visit(open)
+  }
+  const count = () => found().lines.length + (found().answer ? 1 : 0)
+  const said = () => [needs().length ? `${needs().length} for you` : "", count() ? `${count()} ${count() === 1 ? "change" : "changes"}` : ""].filter(Boolean).join(", ")
+  const most = () => (all() ? Infinity : dims().height < 36 ? 3 : LINES)
+  const shown = () => (found().lines.length <= most() + 1 ? found().lines : found().lines.slice(-most()))
+  const inner = () => width() - 4
+  const Row = (row) => {
+    const [over, hover] = createSignal(false)
+    const time = () => field(!row.at ? "" : when(row.at).split(", ")[0], 10)
+    return (
+      <text wrapMode="none" fg={c().ink} bg={over() && row.open ? c().s2 : undefined} onMouseUp={() => go(row.open)} onMouseOver={() => hover(true)} onMouseOut={() => hover(false)}>
+        <span style={{ fg: c().ink3 }}>{time()}</span><span style={{ fg: row.tone }}>{`${field(row.who, 13)} `}</span>{row.strong ? <b>{fit(row.title, inner() - 25)}</b> : fit(row.title, inner() - 25)}
+        <span style={{ fg: row.bad ? c().red : c().ink2 }}>{row.words && inner() - 28 - Bun.stringWidth(row.title) > 8 ? ` · ${fit(row.words, inner() - 28 - Bun.stringWidth(row.title))}` : ""}</span>
+      </text>
+    )
+  }
+  return (
+    <box flexShrink={0} ref={(box) => { box.onSizeChange = () => setWidth(box.width) }}>
+      <Show when={any() && gone().how === "hint"}>
+        <text paddingLeft={2} fg={c().info} wrapMode="none" onMouseUp={() => how("open")}>{`${said()} since ${when(gone().from)}`}<span style={{ fg: c().ink3 }}>{" · ctrl+x z"}</span></text>
+      </Show>
+      <Show when={isOpen()}>
+        <box backgroundColor={c().s1} paddingLeft={2} paddingRight={2} marginBottom={1} flexShrink={0}>
+          <box flexDirection="row" justifyContent="space-between">
+            <text wrapMode="none" fg={c().info}><b>{`Since ${when(gone().from)}`}</b><span style={{ fg: c().ink3 }}>{` · ${span(gone().to - gone().from)}`}</span></text>
+            <text wrapMode="none" fg={c().ink3} onMouseUp={() => how("closed")}>esc closes · ctrl+x z opens it again</text>
+          </box>
+          <Show when={company().state === "unavailable"}><text fg={c().amberText} wrapMode="none">{fit("What waits for you isn't known now: the company can't be reached", inner())}</text></Show>
+          <For each={needs().slice(0, 3)}>{(need) => <Row {...need} who="For you" tone={c().amberText} strong />}</For>
+          <Show when={needs().length > 3}><text fg={c().amberText} wrapMode="none">{`${" ".repeat(10)}+ ${needs().length - 3} more for you, in Tickets`}</text></Show>
+          <Show when={found().answer}>{(answer) => <Row at={answer().at} who="Lead" tone={c().accentText} title={answer().text} words="" open={answer().open} strong />}</Show>
+          <Show when={found().lines.length > shown().length}><FoldLine c={c()} toggle={() => showAll(true)}>{`${" ".repeat(10)}+ ${found().lines.length - shown().length} earlier`}</FoldLine></Show>
+          <For each={shown()}>{(line) => <Row {...line} tone={line.bad ? c().red : c().info} />}</For>
+        </box>
+      </Show>
+    </box>
+  )
+}
+
 function Memory(props) {
   const c = () => colours(props.context)
   const [over, hover] = createSignal(false)
@@ -2797,10 +2940,12 @@ export default {
     // One feed per folder, shared by every sidebar that shows it; it reads only while one is subscribed.
     const feeds = new Map()
     const feedFor = (folder) => feeds.get(folder) ?? feeds.set(folder, createCompanyFeed({ folder })).get(folder)
-    const useWork = workTracker(context)
+    const lines = new Map() // session: whether "Catch up" shows an item's change now
+    const useWork = workTracker(context, (session, item) => lines.get(session)?.(item) ?? false)
     const [crewPanel, updateCrew] = context.storage.store("ghost.crew", { initial: { collapsed: false, by: "task" } })
     const toggleCrew = () => updateCrew((draft) => { draft.collapsed = !draft.collapsed })
     const turnCrew = () => updateCrew((draft) => { draft.by = draft.by === "job" ? "task" : "job" })
+    const [looks, updateLooks] = context.storage.store("ghost.looks", { initial: { sessions: {}, asked: false } })
     const [workPanel, updateWork] = context.storage.store("ghost.work", { initial: { collapsed: false } })
     const toggleWork = () => updateWork((draft) => { draft.collapsed = !draft.collapsed })
     context.keymap.layer(() => ({ mode: "global", commands: [
@@ -2832,6 +2977,7 @@ export default {
       context.ui.slot({ append: "prompt.footer.status", render: (input) => <PromptLine context={context} sessionID={input.sessionID} /> }),
       context.ui.slot({ append: "session.composer.top", render: (input) => ((sessionOwner.current = getOwner()),
         <box flexShrink={0}>
+          <Back context={context} sessionID={input.sessionID} useWork={useWork} feedFor={feedFor} looks={looks} update={updateLooks} lines={lines} />
           <Working context={context} sessionID={input.sessionID} useWork={useWork} titles={titles} />
           <Show when={strip.visible}><FleetStrip context={context} sessionID={input.sessionID} feedFor={feedFor} useWork={useWork} /></Show>
         </box>

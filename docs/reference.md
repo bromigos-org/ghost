@@ -331,6 +331,12 @@ ghost runs OpenCode unmodified and brings its look through what OpenCode lets a 
   the tool was called in, the call a helper was started by, the ticket's own events in the company's store); a hollow end means
   nothing is known yet. Several tickets from one answer share a path that says how many got where, and opens into one line
   each. Work that is live is one line. Each step has the word it has under Work I started. Only with a company's sign-in.
+- **Coming back.** Leave ghost's window for five minutes or more, or open a session again later, and above the prompt stands
+  what waits for you ("For you", from the company's cards), then what changed: the Lead's last word, work that moved, helpers
+  that ended, programs that wrote, a line each; a click opens it. Your draft and your place in the conversation stay. `esc`
+  closes it, `ctrl+x z` opens it again, your next message ends it. Nothing changed: nothing is shown. A terminal that doesn't
+  tell when it loses the focus gets one line after a long quiet instead. "Catch up: show it by itself, or only when asked" in
+  the command list turns it round. What a session looked like when you left is kept on this computer only.
 - **Work I started, in few lines.** With more than three things, those that stand still at the same place share a heading
   ("6 filed, not picked up yet") with a title each, the newest four, then "+ 2 more", which opens. What moves or needs
   somebody keeps its own bar.
