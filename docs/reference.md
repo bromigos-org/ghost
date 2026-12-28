@@ -243,7 +243,7 @@ back), then what a program's message asked for. When you name a model for a job 
 job runs on that one; when it can't, the Lead is told instead of another model taking it. A job that writes code
 (every job whose files policy is `worktree` or `tester`: the Builder in every lane, the Designer, the
 Tester, the CI Doctor and Ops) gets a git worktree of its own, made from the commit the Lead's folder is
-on, on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
+on (or a newer one: [Read-only copies](#current-copies-of-your-repositories)), on a new branch `ghost/<job>[-<lane>]-<id>`, under `$XDG_STATE_HOME/ghost-shift/worktrees/`. It
 commits there; nothing is pushed or merged for it, and ghost records its worktree and branch when it
 finishes (`job.returned`). Outside a git repository, before the first commit, or with
 `delegation.worktrees: false`, the job works in the Lead's folder and the Lead is told why. A job moved to
@@ -278,7 +278,7 @@ what (`tasks`), for the phone and the desktop.
 ```
 
 **Reviews sized to the change.** When the Lead hands a change to the Reviewer, ghost reads its diff first:
-the brief's `branch` (the Builder's) against the Lead's HEAD, else the newest branch a job brought back,
+the brief's `branch` (the Builder's) against the Lead's HEAD (or the commit it started from, when that is newer), else the newest branch a job brought back,
 else the folder's uncommitted change. A small change gets a **light** review: the Reviewer reads the change
 and its tests and does not run the checks again. A change of more than `review.lightMaxLines` changed lines
 (150) or `review.lightMaxFiles` files (6), or one that touches a risky path (sign-in, permissions, payments,
@@ -1136,8 +1136,12 @@ What it does:
   committed, and when ghost last looked. A copy whose server doesn't answer stays as it was and says "NOT current",
   since when and why.
 - **A job that only reads and names one of them as its `repo` starts in the copy**, whatever your own checkout of it is
-  at. Its brief says where yours is, for work that is there alone. A reviewer reads your checkout, as before. A job that
-  writes code gets its worktree from your checkout, and from the copy when you have none.
+  at. Its brief says where yours is, for work that is there alone. A reviewer reads your checkout, as before.
+- **A job that writes code starts from the newest commit too**, on its own branch and in its own worktree. ghost fetches that
+  commit into your repository; your branches, files and tags stay as they are. It starts from your checkout's commit
+  instead when the checkout has something of its own: commits, changes or new files that aren't committed, or another
+  branch than the copy's. Its brief then says how old that start is, how many commits the newest one is ahead, and why;
+  the Lead is told the same. With no checkout of yours, the worktree comes from the copy.
 - **When it looks:** at the start of a session, while it works and before each job, at most every 5 minutes. A job waits
   20 seconds for it at most. The first copy of a large repository takes longer, and the brief says it is under way.
 - **Where:** `$XDG_DATA_HOME/ghost-shift/repositories/<name>/` (`~/.local/share` by default). Each commit handed out has a
