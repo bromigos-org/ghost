@@ -80,7 +80,7 @@ export function createFallover({
   claude = () => null,
   spentFile = null,
 }) {
-  // tryWaitMs: how long an account's try waits for its turn to end.
+  // tryWaitMs: how long a try of an account or of your own Claude Code waits for its turn to end.
   const settings = { ...DEFAULTS, tryWaitMs: 60_000, ...options }
   const book = createPlanBook({ holdMs: settings.holdMs, tryMs: settings.tryMs, plans: settings.plans ?? {}, models, servers: servers.names })
   const moved = new Map() // session -> { job, lane, home, current, paused, why }
@@ -117,6 +117,22 @@ export function createFallover({
   // An account's try: a session of its own on that model, asked one short turn, then removed. Its end comes as
   // OpenCode's own events (handle, below), never as a session of the job's.
   const trying = new Map() // try session -> settle({ ok, error })
+  const noAnswer = () => ({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } })
+  // One turn of your own Claude Code, bounded the same way: a program that never answers is stopped, and one that
+  // only starts after that ends at once.
+  async function tryClaude(model) {
+    const stop = new AbortController()
+    let timer = null
+    const timedOut = new Promise((settle) => {
+      // Not unref'd, as below.
+      timer = setTimeout(() => (settle(noAnswer()), stop.abort()), settings.tryWaitMs)
+    })
+    try {
+      return await Promise.race([claude().tryPlan(model, { signal: stop.signal }), timedOut])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   // The whole try (making the session, asking it, its answer) is bounded by tryWaitMs: a call OpenCode never
   // settles does not hold up the tick. A session made after that is removed as soon as it exists.
   async function tryAccount(ref) {
@@ -135,7 +151,7 @@ export function createFallover({
     const timedOut = new Promise((settle) => {
       // Not unref'd: while a try waits on OpenCode, this timer is what keeps Node running until the deadline
       // (Node 22 ends a run whose only pending work is a promise). It is always cleared when the try settles.
-      timer = setTimeout(() => settle({ ok: false, error: { message: `no answer within ${Math.round(settings.tryWaitMs / 1000)} s` } }), settings.tryWaitMs)
+      timer = setTimeout(() => settle(noAnswer()), settings.tryWaitMs)
     })
     const attempt = (async () => {
       const created = await ctx().session.create({ model: ref, title: "ghost: is this plan back?", location: { directory: os.tmpdir() } })
@@ -160,7 +176,7 @@ export function createFallover({
     ((plan) => {
       const found = tryRung(plan)
       if (!found) return null
-      if (found.kind === "claude") return claude().tryPlan(found.model)
+      if (found.kind === "claude") return tryClaude(found.model)
       if (found.kind === "account") return tryAccount(found.ref)
       return tryModel(found.entry, found.model)
     })

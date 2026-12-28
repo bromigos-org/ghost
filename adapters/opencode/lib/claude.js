@@ -454,15 +454,15 @@ export function createClaudeModels({ file, identity = null, node, accounts = [nu
   // with no tools that answers once, as OpenCode's own requests run, on the sign-in passed over for its limit
   // whose hold ends first (else your first sign-in), past that hold. { ok: true } when the turn finished, and that
   // sign-in is no longer passed over; else { ok: false, error } with Claude Code's own error (its status and
-  // body, which plans.js limitFrom reads).
-  async function tryPlan(model, { text = TRY_TEXT } = {}) {
+  // body, which plans.js limitFrom reads). `signal`: when it stops, the turn ends there and the program with it.
+  async function tryPlan(model, { text = TRY_TEXT, signal } = {}) {
     const limited = [...held].filter(([, hold]) => hold.until > now()).sort((a, b) => (a[1].why === "limit" ? 0 : 1) - (b[1].why === "limit" ? 0 : 1) || a[1].until - b[1].until)
     const on = limited[0]?.[0] ?? 0
     let run = null
     try {
       run = await start({ session: Symbol("try"), model, system: "", tools: [], key: null, cwd: env.TMPDIR || "/tmp", on })
       let finished = false
-      for await (const part of stream(run, null, () => run.child.say(replay([{ role: "user", content: [{ type: "text", text }] }], settings)))) if (part.type === "finish") finished = true
+      for await (const part of stream(run, signal, () => run.child.say(replay([{ role: "user", content: [{ type: "text", text }] }], settings)))) if (part.type === "finish") finished = true
       if (!finished) return { ok: false, error: { message: "Claude Code ended the try without an answer" } }
       held.delete(on)
       return { ok: true }
