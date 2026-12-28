@@ -75,5 +75,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           MAC=$(sh scripts/mac-runs.sh result "$RUN_ID")
-          export MAC
+          FAILED=""
+          if [ "$MAC" = failure ]; then FAILED=$(sh scripts/mac-runs.sh failed "$RUN_ID" || true); fi
+          export MAC FAILED
           sh scripts/macos-ci-issue.sh

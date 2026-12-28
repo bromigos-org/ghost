@@ -2,6 +2,7 @@
 # What became of a workflow run's macOS job (.github/workflows/mac.yml), and asking again for a runner.
 #
 #   mac-runs.sh result <run id>   success, failure, no_runner (it was never given a runner), running or none
+#   mac-runs.sh failed <run id>   what failed in it: the steps, and the tests by name, a line each
 #   mac-runs.sh passed <sha>      exit 0 when the macOS job has passed on that commit, 1 when not
 #   mac-runs.sh wait <sha>        waits until it has (exit 0), or has failed or the time is over (exit 1)
 #   mac-runs.sh retry             macos-retry.yml: after a run, asks again for a runner, or says how it went
@@ -23,6 +24,29 @@ result() {
       elif .conclusion == \"skipped\" then \"none\"
       elif .conclusion == \"cancelled\" and (.steps | length) == 0 then \"no_runner\"
       else \"failure\" end"
+}
+
+# The names come from the end of the test runner's output ("failing tests:"), and are shown as code. A log that can't be
+# read leaves the steps. gh keeps a log's colours only when told to, and an older one doesn't know that option.
+failed() {
+  gh api "repos/$GH_REPO/actions/runs/$1/jobs?filter=latest&per_page=100" --jq "
+    [.jobs[] | select(.name | endswith(\"$job\"))] | last | .id, (.steps[] | select(.conclusion == \"failure\") | .name)" | {
+    read -r id || exit 0
+    sed 's/^/- failed: /'
+    log="repos/$GH_REPO/actions/jobs/$id/logs"
+    { gh api --allow-escape-sequences "$log" 2>/dev/null || gh api "$log" 2>/dev/null || true; } |
+      awk '
+        { sub(/\r$/, ""); sub(/^[0-9TZ:.-]+ /, ""); gsub(/\033\[[0-9;]*m/, "") }
+        /^✖ failing tests:/ { inside = 1; next }
+        /^##\[/ { inside = 0 }
+        inside && /^test at / { place = substr($0, 9); next }
+        inside && /^✖ / {
+          name = substr($0, length("✖ ") + 1); sub(/ \([0-9.]+ms\)$/, "", name); gsub(/`/, "", name)
+          line = "- test: `" name "`" (place == "" ? "" : " (" place ")"); place = ""
+          if (!seen[line]++ && ++count <= 10) print line
+        }
+        END { if (count > 10) print "- and " count - 10 " more tests" }'
+  }
 }
 
 # The macOS job's newest result on a commit in each workflow: a pass in any of them is a pass of that commit.
@@ -98,11 +122,12 @@ wait_for() {
 
 case "${1:-}" in
   result) result "$2" ;;
+  failed) failed "$2" ;;
   passed) passed "$2" ;;
   wait) wait_for "$2" ;;
   retry) retry ;;
   *)
-    echo "usage: mac-runs.sh result <run id> | passed <sha> | wait <sha> | retry" >&2
+    echo "usage: mac-runs.sh result <run id> | failed <run id> | passed <sha> | wait <sha> | retry" >&2
     exit 2
     ;;
 esac

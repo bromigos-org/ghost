@@ -65,6 +65,11 @@ if (args[0] !== "api" || url.includes("/statuses/")) {
 }
 const found = Object.keys(answers).find((part) => url.includes(part))
 if (!found) process.exit(1)
+if (typeof answers[found] === "string") {
+  if (args.includes("--allow-escape-sequences") === (process.env.GH_OLD === "1")) process.exit(1)
+  process.stdout.write(answers[found])
+  process.exit(0)
+}
 const jq = args[args.indexOf("--jq") + 1]
 const out = spawnSync("jq", ["-r", jq], { input: JSON.stringify(answers[found]), encoding: "utf8" })
 process.stdout.write(out.stdout)
@@ -97,6 +102,22 @@ test("what became of the job: never given a runner is not a failure, a time limi
   assert.equal(said(run({ conclusion: "skipped", steps: [] })), "none")
   assert.equal(said(run({ status: "in_progress", conclusion: null })), "running")
   assert.equal(said(run(null)), "none")
+})
+
+test("what failed is said by name, for main's issue: the steps, then the tests of the runner's last list", { skip: !hasJq }, (t) => {
+  const at = "2026-01-02T03:04:05.0000000Z "
+  const lines = ["✖ one that only looks like it (1ms)", "##[group]Run npm test", "✖ failing tests:", "", "test at test/a.test.js:4:1", "\u001b[31m✖ asks `once`, and waits (12.5ms)\u001b[39m", "  Error: no", "test at test/b.test.js:9:1", "✖ the other (3ms)", "##[error]Process completed with exit code 1.", "✖ not one either (2ms)"]
+  const job = { ...run({ id: 9, conclusion: "failure", steps: [{ name: "Check out", conclusion: "success" }, { name: "Unit tests on Node 24", conclusion: "failure" }] }) }
+  const said = (answers, env) => github(t, { ...job, ...answers })(["failed", "7"], env)
+  const log = { "/actions/jobs/9/logs": lines.map((line) => at + line).join("\r\n") }
+  const all = "- failed: Unit tests on Node 24\n- test: `asks once, and waits` (test/a.test.js:4:1)\n- test: `the other` (test/b.test.js:9:1)\n"
+  assert.equal(said(log).stdout, all)
+  assert.equal(said(log, { GH_OLD: "1" }).stdout, all, "a gh that doesn't know the option")
+  const without = said({})
+  assert.deepEqual([without.status, without.stdout], [0, "- failed: Unit tests on Node 24\n"], "a log that can't be read")
+  const many = { "/actions/jobs/9/logs": ["✖ failing tests:", ...Array.from({ length: 12 }, (_, n) => `✖ test ${n} (1ms)`)].map((line) => at + line).join("\n") }
+  assert.match(said(many).stdout, /`test 9`\n- and 2 more tests\n$/)
+  assert.match(read(".github/workflows/macos.yml"), /mac-runs\.sh failed "\$RUN_ID"/)
 })
 
 test("a job that got no runner is asked for again, and the commit says so; one that ran never is", { skip: !hasJq }, (t) => {

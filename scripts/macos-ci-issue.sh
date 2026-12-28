@@ -4,15 +4,15 @@
 # Green: close it. No runner: macos-retry.yml asks again, and only after its last try says so here. Anything else:
 # leave it as it is.
 #
-# Reads MAC (what scripts/mac-runs.sh result says), RUN_URL, EVENT and SHA; talks to GitHub with `gh`, so
-# GH_TOKEN and GH_REPO must be set. LAST=1 is macos-retry.yml's last try.
+# Reads MAC and FAILED (what scripts/mac-runs.sh result and failed say), RUN_URL, EVENT and SHA; talks to GitHub with
+# `gh`, so GH_TOKEN and GH_REPO must be set. LAST=1 is macos-retry.yml's last try.
 set -eu
 
 title="macOS CI is red"
 
 case "$MAC" in
   success) red="" ;;
-  failure) red="- unit tests or installer: failed" ;;
+  failure) red="${FAILED:-- unit tests or installer: failed}" ;;
   no_runner)
     if [ "${LAST:-}" != 1 ]; then
       echo "no macOS runner yet: it is asked for again; the issue stays as it is"

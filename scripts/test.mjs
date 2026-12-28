@@ -17,6 +17,12 @@ const named = args.some((arg) => !arg.startsWith("-") && (arg.includes("*") || f
 const temp = fs.mkdtempSync(path.join(os.tmpdir().length < 26 ? os.tmpdir() : "/tmp", "gt-"))
 // npm keeps node's compile cache in the temp folder, for reuse: not a test's leftover, so it is off here.
 const env = { ...process.env, GHOST_MIRROR: "off", NODE_DISABLE_COMPILE_CACHE: "1", TMPDIR: temp, TMP: temp, TEMP: temp }
+// After a commit git starts its housekeeping in the background, and its files come and go in a test's repository while
+// the test copies or removes it. No test's git starts any.
+for (const key of ["maintenance.auto", "gc.auto"]) {
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0)
+  Object.assign(env, { GIT_CONFIG_COUNT: String(at + 1), [`GIT_CONFIG_KEY_${at}`]: key, [`GIT_CONFIG_VALUE_${at}`]: key === "gc.auto" ? "0" : "false" })
+}
 if (process.env.GHOST_TEST_LOGIN) {
   const login = process.env.GHOST_TEST_LOGIN
   const as = new URL("../test/login.mjs", import.meta.url).href
