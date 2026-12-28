@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { getJob, JOB_IDS } from "../../jobs/src/index.js"
-import { DELEGATE_INPUT, renderBrief, topicOf, validateBrief } from "../src/index.js"
+import { DELEGATE_INPUT, minutesOf, renderBrief, topicOf, validateBrief } from "../src/index.js"
 
 const brief = {
   job: "scout",
@@ -63,4 +63,12 @@ test("the Lead is told every job it can hand work to and what each is for: it se
   const { enum: ids, description } = DELEGATE_INPUT.properties.job
   assert.deepEqual(ids, JOB_IDS.filter((id) => id !== "lead"))
   for (const id of ids) assert.ok(description.includes(`- ${id}: ${getJob(id).purpose}`), id)
+})
+
+test("the time a brief's stop-when gives", () => {
+  for (const [text, minutes] of [
+    ["After review or 3 minutes", 3], ["Report after trace, max 5 minutes.", 5], ["After ten minutes.", 10], ["Access blocker or 8 minutes", 8], ["8 min", 8],
+    ["When done; no more than 1.5 hours", 90], ["After half an hour", 30], ["After one pass or 20 minutes of work, at most 30 minutes", 30],
+    ["After 40 tool calls", null], ["When the test passes", null], ["Escalate when a command hangs for 5 minutes", null], ["No reply within 2 minutes", null], ["Look at the last 24 hours of logs", null], [undefined, null],
+  ]) assert.equal(minutesOf(text), minutes, text)
 })

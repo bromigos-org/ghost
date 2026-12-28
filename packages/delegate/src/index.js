@@ -35,6 +35,22 @@ export const DELEGATE_INPUT = {
   additionalProperties: false,
 }
 
+// The time limit a brief's stop-when names, in minutes ("After review or 3 minutes", "max 2 hours"): the longest when it
+// names several, null when it names none. A time that is about something else ("no reply within 2 minutes") is no limit.
+const WORDS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, sixty: 60, ninety: 90, "half an": 0.5 }
+const TIME = new RegExp(`(?:^|\\b(?:or|after|within|under|up to|at most|(?:no|not) more than|max(?:imum)?(?: of)?|limit(?: of)?:?))\\s*(?:about |~ ?)?(\\d+(?:\\.\\d+)?|${Object.keys(WORDS).join("|")})[ -]?(m|mins?|minutes?|h|hours?|hrs?)\\b(?: (?:have )?(?:passed|pass|of work|in total|total|at most|max(?:imum)?|limit))?\\s*$`, "i")
+const OTHER_TIME = /\b(hangs?|hung|no (output|reply|answer|response|progress)|silent|idle|quiet|each|every|per)\b/i
+export function minutesOf(stopWhen) {
+  const found = String(stopWhen ?? "")
+    .split(/[;,()\n]|\.(?!\d)|(?= or )/i)
+    .filter((part) => !OTHER_TIME.test(part))
+    .map((part) => part.trim().match(TIME))
+    .filter(Boolean)
+    .map(([, amount, unit]) => (WORDS[amount.toLowerCase()] ?? Number(amount)) * (/^h/i.test(unit) ? 60 : 1))
+    .filter((minutes) => minutes > 0)
+  return found.length ? Math.max(...found) : null
+}
+
 // Signs that a "goal" is really several: a numbered or bulleted list, or several sentences joined by "and then".
 const SEVERAL = [/(^|\n)\s*(\d+[.)]|[-*•])\s+\S/, /\b(and then|after that|also,? then)\b/i, /;\s*\S+.*;\s*\S+/]
 

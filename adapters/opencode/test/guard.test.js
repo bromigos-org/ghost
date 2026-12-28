@@ -197,3 +197,20 @@ test("a helper that calls more tools instead of answering is stopped, and the Le
   assert.match(r.calls.at(-1)[1], /It did not finish an answer\. Its last words: I still look for the runs\./)
   assert.equal(r.calls.at(-1)[2], "lead")
 })
+
+test("a helper past its brief's time is asked for its answer, and the Lead hears that it was the time", async () => {
+  const sink = memorySink()
+  let now = Date.parse("2026-01-01T10:00:00Z")
+  const log = createEventLog({ sinks: [sink], now: () => new Date(now).toISOString() })
+  const calls = []
+  const ctx = { session: { prompt: async ({ sessionID, text }) => calls.push([sessionID, text]), interrupt: async () => {} } }
+  const runner = createGuardRunner({ ctx: () => ctx, provider: "lab", log })
+  await log.emit("lead", "job.delegated", { child: "s1", brief: { stopWhen: "After one pass or 8 minutes" } }, { actor: "engine" })
+  for (const [type, data] of [["session.started", { job: "researcher", model: "local", parent: "lead" }], ["run.started", {}]]) await log.emit("s1", type, data, { actor: "engine" })
+  now += 9 * 60_000
+  await log.emit("s1", "tool.finished", { call: "c1", tool: "read", ok: true, summary: "text" }, { actor: "engine" })
+  await log.emit("s1", "run.ended", { outcome: "succeeded" }, { actor: "engine" })
+  await runner.idle()
+  assert.deepEqual(calls.map(([to]) => to), ["s1", "lead"])
+  assert.equal(calls[1][1], "ghost: Researcher (session s1) was ended because the time its brief gave it (8 min) was over. Its answer says what it had. If that is not enough, send the rest as a smaller brief, or with more time.")
+})

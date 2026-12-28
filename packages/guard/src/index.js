@@ -16,7 +16,10 @@
 //   redirect    the first loop is redirected (the model is told to change approach); the next one escalates
 //               to a stronger model when one is free, else stops the run.
 //   off         loops are only counted; nothing is done about them.
-// A `no_result` is told the helper once ("tell"). The next one ends it: it is asked for its answer with what it
+//   overtime        a helper only: past the time its brief's stop-when names, in the run the brief started. The time it
+//                   waited for a person's yes or answer doesn't count
+// An `overtime` helper is asked for its answer ("finish") and stopped when it calls `closing` more tools instead: enough
+// to save its work. A `no_result` is told the helper once ("tell"). The next one ends it: it is asked for its answer with what it
 // has ("finish"), and when it calls `after` more tools instead, it is stopped ("stop"). Any mode but `off`.
 // `mode` is set for the whole install (the plugin's `guard` option) and for one session (`setMode`).
 //
@@ -27,6 +30,7 @@
 // when it says tests pass it is passing on a job's answer, and telling it to run them only sends it round
 // commands it is denied.
 
+import { minutesOf } from "../../delegate/src/index.js"
 import { getJob, POLICIES } from "../../jobs/src/registry.js"
 
 // Whether a job may run the checks it could claim (tests, builds, lint): its shell runs commands.
@@ -40,7 +44,7 @@ export const GUARD_MODES = Object.freeze({
   redirect: Object.freeze({ redirects: 1, escalate: true, acts: true }),
   off: Object.freeze({ redirects: 0, escalate: false, acts: false }),
 })
-export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2, calls: 20, empty: 12, after: 3 }
+export const GUARD_DEFAULTS = { mode: "stop_first", repeat: 3, failures: 3, idleRuns: 5, claims: true, claimNudges: 2, calls: 20, empty: 12, after: 3, closing: 10 }
 
 // The settings a guard runs with: the defaults, the mode's own, then what the options name. A session's own
 // mode (`setMode`) replaces the mode's part only.
@@ -53,7 +57,7 @@ function modeSettings(mode) {
   if (!Object.hasOwn(GUARD_MODES, mode)) throw new Error(`guard mode is one of ${Object.keys(GUARD_MODES).join(", ")}, not ${JSON.stringify(mode)}`)
   return GUARD_MODES[mode]
 }
-export const LOOP_KINDS = ["repeat_call", "repeat_failure", "no_progress", "no_result"]
+export const LOOP_KINDS = ["repeat_call", "repeat_failure", "no_progress", "no_result", "overtime"]
 export const VERDICTS = ["confirmed", "unproven", "contradicted"]
 
 const CLAIMS = [
@@ -141,7 +145,11 @@ export function createGuard(options = {}) {
         parent: null, // the session that started this one, when it is a helper
         results: [], // the last `calls` calls: { how: how it came back with nothing, or null, at }
         noResults: 0, // how often that was too many
-        finishing: null, // tools called since it was asked for its answer
+        finishing: null, // since it was asked for its answer: { kind, calls, most }
+        limit: null, // the minutes its brief gives it
+        started: null, // when the brief's run began, in ms
+        asked: new Map(), // what it waits for a person with -> since when
+        waited: 0, // ms it has waited so
         loops: 0,
         lastEdit: 0,
         checks: new Map(), // kind -> { seq, ok, command, exit_code, at }
@@ -175,8 +183,17 @@ export function createGuard(options = {}) {
     s.noResults += 1
     if (!s.settings.acts) return null
     const action = s.noResults === 1 ? "tell" : "finish"
-    if (action === "finish") s.finishing = 0
+    if (action === "finish") s.finishing = { kind: "no_result", calls: 0, most: settings.after }
     return { type: "loop", kind: "no_result", tool, count: nothing.length, of: settings.calls, how, since, action, mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent }
+  }
+
+  function overtime(s, tool, at) {
+    if (s.limit === null || s.started === null || s.finishing || s.asked.size || !s.settings.acts || !s.parent) return null
+    if (!(at - s.started - s.waited >= s.limit * 60_000)) return null
+    s.finishing = { kind: "overtime", calls: 0, most: settings.closing }
+    const minutes = s.limit
+    s.limit = null // asked once
+    return { type: "loop", kind: "overtime", tool, count: minutes, action: "finish", mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent }
   }
 
   function verdict(s, kind) {
@@ -207,6 +224,19 @@ export function createGuard(options = {}) {
           break
         case "run.started":
           s.runUsedTool = false
+          s.started ??= Date.parse(event.at)
+          break
+        case "job.delegated":
+          if (data.child) state(data.child).limit = minutesOf(data.brief?.stopWhen)
+          break
+        case "permission.asked":
+        case "question.asked":
+          s.asked.set(data.request_id, Date.parse(event.at))
+          break
+        case "permission.answered":
+        case "question.answered":
+          if (s.asked.has(data.request_id)) s.waited += Date.parse(event.at) - s.asked.get(data.request_id) || 0
+          s.asked.delete(data.request_id)
           break
         case "tool.started": {
           s.runUsedTool = true
@@ -215,19 +245,20 @@ export function createGuard(options = {}) {
           s.calls.set(data.call, data.tool)
           s.callRun = s.lastCall === key ? s.callRun + 1 : 1
           s.lastCall = key
-          if (s.finishing !== null && ++s.finishing > settings.after) {
+          if (s.finishing && ++s.finishing.calls > s.finishing.most) {
+            const { kind, most } = s.finishing
             s.finishing = null
-            if (s.settings.acts) out.push({ type: "loop", kind: "no_result", tool: data.tool, count: settings.after, of: null, how: null, since: null, action: "stop", mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent })
+            if (s.settings.acts) out.push({ type: "loop", kind, tool: data.tool, count: most, of: null, how: null, since: null, action: "stop", mode: s.settings.mode, model: s.model, job: s.job, lane: s.lane, parent: s.parent })
             break
           }
           if (s.callRun >= settings.repeat) found(loop(s, "repeat_call", data.tool, settings.repeat))
           break
         }
         case "tool.finished": {
-          if (s.parent && s.finishing === null) {
+          if (s.parent && !s.finishing) {
             const how = nothingIn(data)
             s.results = !how && NOTES.has(data.tool) ? [] : [...s.results, { how, at: event.at ?? null }].slice(-settings.calls)
-            found(noResult(s, data.tool))
+            found(overtime(s, data.tool, Date.parse(event.at)) ?? noResult(s, data.tool))
           }
           if (data.ok) {
             s.lastFailure = null
@@ -249,7 +280,7 @@ export function createGuard(options = {}) {
           s.checks.set(data.kind, { seq: event.seq, ok: Boolean(data.ok), command: data.command ?? null, exit_code: data.exit_code ?? null, at: event.at ?? null })
           break
         case "run.ended":
-          Object.assign(s, { results: [], noResults: 0, finishing: null })
+          Object.assign(s, { results: [], noResults: 0, finishing: null, limit: null })
           if (data.outcome !== "succeeded") break
           s.idleRuns = s.runUsedTool || s.runByPerson ? 0 : s.idleRuns + 1
           s.runByPerson = false
@@ -288,6 +319,7 @@ export function guardMessage(action) {
     }
     return `ghost: you said ${action.claim}, but the last run failed (\`${action.evidence.command}\`, exit ${action.evidence.exit_code ?? "unknown"}). Fix it, or say plainly that it still fails.`
   }
+  if (action.kind === "overtime") return `ghost: the time your brief gave you (${action.count} min) is over. Start nothing new. Save what is worth keeping, then answer with what you have, what is still missing, and what took the time.`
   if (action.kind === "no_result") {
     const what = `${action.count} of your last ${action.of} calls came back with nothing, most of them the same way: ${action.how}`
     if (action.action === "tell") return `ghost: ${what}. Small changes to the call will not get past that. Write down what you know so far, then take a different way to it. If there is none, end now: answer with what you have, what you could not get and the exact error, so whoever sent you can choose another way.`
