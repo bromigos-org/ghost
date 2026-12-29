@@ -3,7 +3,7 @@
 // the Agent SDK's message types) as far as ghost uses it, with no model and no sign-in. Shapes checked against
 // Claude Code 2.1.350.
 //
-// What it does is in the person's message, when its newest part is FAKE:[...]: a list of steps,
+// What it does is in the person's message, when its newest part is FAKE:[...] (or a brief whose check is): a list of steps,
 //   { "text": "..." }                    streamed text
 //   { "call": [{ "name", "input" }] }    one message with these tool calls; each result's text is then known as
 //                                        $1, $2 ... to later "text" steps
@@ -109,7 +109,7 @@ function failed(error, text, limit) {
 }
 
 async function turn(text, newest) {
-  const at = newest.startsWith("FAKE:") ? text.lastIndexOf("FAKE:") : -1
+  const at = newest.startsWith("FAKE:") || newest.includes("\nCheck: FAKE:") ? text.lastIndexOf("FAKE:") : -1
   const steps = at === -1 ? [{ text: `HEARD ${text}` }] : JSON.parse(text.slice(at + 5).split("\n")[0])
   const results = []
   for (const step of steps) {

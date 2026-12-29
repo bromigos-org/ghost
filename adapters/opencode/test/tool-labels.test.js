@@ -146,7 +146,7 @@ test("a search job's command that writes or starts something is refused in one s
   const guard = searchGuard({ agentOf: async (session) => (session === "ses_scout" ? "scout" : null) })
   const run = (command, agent = "scout", tool = "shell") => guard({ tool, agent, sessionID: "ses_scout", input: { command } })
   await assert.rejects(run("cat a.txt > b.txt"), { message: "`> b.txt` writes a file, and the Scout's shell only searches: leave it out, since the output comes back to you anyway." })
-  await assert.rejects(run("find . -name x -delete", "risk-reviewer", "Bash"), /^Error: `find -delete` deletes what it finds, and the Risk Reviewer's shell only searches: run the same find without it and name what it lists\.$/)
+  await assert.rejects(run("find . -name x -delete", "verifier", "Bash"), /^Error: `find -delete` deletes what it finds, and the Verifier's shell only searches: run the same find without it and name what it lists\.$/)
   await assert.rejects(run("export GIT_EXTERNAL_DIFF=./a; git diff"), /sets a variable/)
   await assert.rejects(run("rg --pre ./a x", null), /starts a program/, "the session's own agent, when the call names none")
   await run("rg x . 2>/dev/null | head -3")

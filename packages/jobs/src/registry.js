@@ -223,11 +223,12 @@ export const JOBS = [
     character: "Ruth",
     others: ["Paul", "Edith", "Amos"],
     purpose: "Gate review: approves unless a contract line fails, citing evidence; rejects faked or overfit tests (rule test_faked). A light review reads the change and its tests; a heavy one also runs the checks.",
-    chain: ["chatgpt-main", "copilot-gpt-main", "gemini-main"],
+    chain: ["chatgpt-main", "CC:opus-5.5", "copilot-gpt-main", "gemini-main"],
+    // Never the company that wrote the change: routing.js `writer` holds that, for a chain of your own too.
     byWriterFamily: {
       claude: ["chatgpt-main", "copilot-gpt-main", "gemini-main"],
       gpt: ["CC:opus-5.5", "copilot-claude-deep", "gemini-main"],
-      open: ["CC:opus-5.5", "copilot-claude-deep", "gemini-main"],
+      open: ["CC:opus-5.5", "chatgpt-main", "copilot-claude-deep", "copilot-gpt-main", "gemini-main"],
     },
     firstPass: { model: LAB_SHORT, may: "reject" },
     strict: true,
@@ -240,7 +241,7 @@ export const JOBS = [
     purpose: "Second review on payments, sign-in, data deletion and other wide-impact paths.",
     chain: ["CC:opus-5.5", "chatgpt-deep", "gemini-deep"],
     strict: true,
-    policy: "readOnly",
+    policy: "readOnlyRun",
     when: "Heavy reviews: large changes and risky paths, which always go heavy.",
   }),
   job("verifier", "Verifier", {

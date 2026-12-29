@@ -24,9 +24,10 @@ export function worktreesRoot(env = process.env) {
 
 // `from`: { commit, mirror }, the commit to start from and the repository on this disk that has it. Only its objects come
 // into the caller's repository: no branch, tag or file of theirs changes.
+// `at`: a branch or commit of this repository to start from instead of its HEAD (a review's: the change it reads).
 // -> Promise of { directory, branch, base, repo, fresh, late } or { none: why }; `fresh`: it starts from that commit;
 // `late`: why not.
-export async function makeWorktree(folder, { job, lane, from = null, env = process.env, id = crypto.randomBytes(3).toString("hex") } = {}) {
+export async function makeWorktree(folder, { job, lane, from = null, at = "HEAD", env = process.env, id = crypto.randomBytes(3).toString("hex") } = {}) {
   if (!folder) return { none: "the caller's folder is not known" }
   let top
   try {
@@ -36,9 +37,9 @@ export async function makeWorktree(folder, { job, lane, from = null, env = proce
   }
   let base
   try {
-    base = await git(top, ["rev-parse", "HEAD"])
+    base = await git(top, ["rev-parse", "--verify", "--end-of-options", `${at}^{commit}`])
   } catch {
-    return { none: "the repository has no commit yet" }
+    return { none: at === "HEAD" ? "the repository has no commit yet" : `the repository has no ${at}` }
   }
   let late = null
   if (from) {

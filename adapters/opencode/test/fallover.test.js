@@ -171,3 +171,26 @@ test("ghost run learns that a session finished after its move, and only then", a
     delete process.env.GHOST_RUN_NOTE
   }
 })
+
+test("a review whose plan runs out never moves to the writer's company, nor to a key billed by use: it waits for its plan", async () => {
+  const r = rig({ agent: "reviewer", model: "copilot-claude-deep" })
+  r.sessions.s1.metadata = { ghostShift: { writer: "chatgpt-main" } }
+  await r.fallover.handle(failed("s1", QUOTA))
+  assert.deepEqual(r.calls, [], "not chatgpt-main, the Reviewer's usual one, and not gemini-main")
+  assert.match(r.events().find((e) => e.type === "note").data.text, /^Reviewer is paused: .*; the first resets 3:00/)
+  assert.deepEqual(r.fallover.reasons("reviewer", undefined, "chatgpt-main").filter(({ rung }) => /copilot|gemini/.test(rung)).map(({ why }) => why.replace(/until .*/, "until")), ["plan limit until", "billed by use"])
+  r.fallover.close()
+})
+
+test("no job reaches a key billed by use because its plans ran out, unless its chain in ghost.json names it", async () => {
+  const spent = async (chains) => {
+    const r = rig({ agent: "scout", model: "copilot-claude-small", chains })
+    for (const plan of ["chatgpt", "copilot"]) r.fallover.book.markOut(plan, new Date(RESETS).toISOString(), 0)
+    await r.fallover.handle(failed("s1", QUOTA))
+    r.fallover.close()
+    return r.calls.find(([what]) => what === "switch")?.[1]
+  }
+  assert.equal(await spent(null), LAB_SHORT)
+  assert.equal(await spent({ scout: ["copilot-claude-small", "chatgpt-small"] }), undefined)
+  assert.equal(await spent({ scout: ["copilot-claude-small", "gemini-small"] }), "gemini-small")
+})

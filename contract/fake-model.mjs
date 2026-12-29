@@ -32,6 +32,8 @@
 //   Lead:   "OWNER-PROBE" -> `bromigos_start_builder` (with a made-up owner_proof) and `bromigos_act` (stop_builder),
 //           then "OWNER-DONE <what each answered>": whether ghost signed them.
 //   Lead:   "WATCH-PROBE" (an automation's) -> lists files, 4 seconds late, so that more messages join its turn; "WATCH-DONE".
+//   Lead:   "REVIEW-PROBE <branch> FAKE:[...]" -> the Reviewer on that branch, those steps its check; "REVIEW-DONE" once a
+//           verdict ("VERDICT ...") is back.
 //   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
@@ -132,6 +134,12 @@ export function script(body) {
       if (all.includes("ONWARD-PART")) return all.includes("goes on (session") ? { text: "Waiting for the rest." } : { tool: { name: "continue_job", args: { session: child, text: "ONWARD-REST: 9 and 10 are missing." } } }
       if (child) return { text: "Waiting for the list." }
       return { tool: { name: "delegate", args: { job: "builder", goal: "ONWARD-CHILD List the ten steps.", deliverable: "The list.", scope: "This directory.", check: "Ten steps.", stopWhen: "The list is there, or 0.1 minutes." } } }
+    }
+    const review = /REVIEW-PROBE (\S+) (FAKE:.*)/.exec(all)
+    if (review) {
+      if (/VERDICT approve/.test(all.replaceAll(review[2], "").replaceAll(JSON.stringify(review[2]).slice(1, -1), ""))) return { text: "REVIEW-DONE" }
+      if (last?.role === "tool") return { text: "Waiting for the review." }
+      return { tool: { name: "delegate", args: { job: "reviewer", branch: review[1], goal: "Say whether the sign-in change is right.", deliverable: "A verdict.", scope: "That branch.", check: review[2], stopWhen: "The verdict is there." } } }
     }
     if (all.includes("TICKET-PROBE")) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }

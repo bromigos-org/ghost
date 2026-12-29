@@ -14,6 +14,7 @@
 import { execFile } from "node:child_process"
 import crypto from "node:crypto"
 import { promisify } from "node:util"
+import { companyNamed, policyOf } from "../../../packages/jobs/src/index.js"
 import { depthNote, FAKED_TEST_RULE, rejectionText, sizeReview } from "../../../packages/review/src/index.js"
 
 const run = promisify(execFile)
@@ -37,7 +38,21 @@ export async function changeDiff(folder, branch, start = null) {
   return branch ? git(folder, ["diff", "--no-color", "--no-ext-diff", `${start ?? "HEAD"}...${branch}`]) : git(folder, ["diff", "--no-color", "--no-ext-diff", "HEAD"])
 }
 
-export function createReviews({ log = null, options = {}, diffOf = changeDiff } = {}) {
+// The commit a review compares a branch with, or null outside a repository.
+const baseOf = (folder, start) => (start ? Promise.resolve(start) : git(folder, ["rev-parse", "HEAD"]).then((at) => at.trim())).catch(() => null)
+
+// The model that wrote the change, from the record of the session's jobs: the one the job of that branch (or the last one
+// that wrote here, for a change not committed) ran on last. Another's branch: a model its newest commits name as co-author.
+async function writerOf({ events, folder, caller, branch, base }) {
+  const job = events(caller).findLast((event) => event.type === "job.delegated" && (branch ? event.data.branch === branch : !event.data.branch && policyOf(event.data.job).files === "worktree"))
+  if (job) return events(job.data.child).findLast((event) => event.type === "model.switched" && event.data.to)?.data.to ?? job.data.model ?? null
+  if (!branch || !base) return null
+  const said = await git(folder, ["log", "-20", "--format=%(trailers:key=Co-Authored-By,valueonly)", `${base}..${branch}`, "--"]).catch(() => "")
+  return said.split("\n").map((line) => line.replace(/<.*/, "").trim()).find((name) => companyNamed(name)) ?? null
+}
+
+// events(session) -> its record.
+export function createReviews({ log = null, options = {}, diffOf = changeDiff, events = () => [] } = {}) {
   const returned = new Map() // caller session -> the newest branch a job came back with
   const rejected = new Set() // hashes of changes ghost already rejected once
   return {
@@ -45,10 +60,12 @@ export function createReviews({ log = null, options = {}, diffOf = changeDiff } 
     seen(event) {
       if (event?.type === "job.returned" && event.data?.branch) returned.set(event.session, event.data.branch)
     },
-    // -> { reject: text } or { note, jobs, sized }
+    // -> { reject: text } or { note, jobs, sized, branch, writer }: `writer`, the model that wrote it, or null when nothing says
     async size({ folder, branch, caller }) {
       const which = branch || returned.get(caller) || null
       const start = await startOf(folder, which)
+      const base = which ? await baseOf(folder, start) : null
+      const writer = await writerOf({ events, folder, caller, branch: which, base })
       let diff
       try {
         diff = await diffOf(folder, which, start)
@@ -56,7 +73,7 @@ export function createReviews({ log = null, options = {}, diffOf = changeDiff } 
         const why = `ghost could not read the change (${String(error.stderr || error.message).trim().split("\n")[0]})`
         const sized = { depth: "heavy", why: [why], lines: null, files: null, risky: [], findings: [], verdict: "to_review", jobs: ["reviewer", "risk-reviewer"] }
         await log?.emit(caller, "review.sized", { ...sized, branch: which }).catch(() => {})
-        return { note: depthNote(sized), jobs: sized.jobs, sized }
+        return { note: depthNote(sized), jobs: sized.jobs, sized, branch: which, writer }
       }
       const sized = sizeReview(diff, options)
       const hash = crypto.createHash("sha256").update(diff).digest("hex")
@@ -69,8 +86,8 @@ export function createReviews({ log = null, options = {}, diffOf = changeDiff } 
       const findings = sized.findings.length
         ? `\nghost's own check found these under rule ${FAKED_TEST_RULE.id}, and the Lead asked for the review anyway. Confirm or dismiss each one, citing the test:\n${sized.findings.map((finding) => `- ${finding.path}:${finding.line} (${finding.kind}): ${finding.why}`).join("\n")}`
         : ""
-      const target = which ? `\nThe change: branch ${which} against ${start ? `${start.slice(0, 12)}, the commit it started from, which is newer than the Lead's HEAD: git diff ${start.slice(0, 12)}...${which}` : "the Lead's HEAD"}.` : "\nThe change: the Lead's folder's uncommitted change."
-      return { note: `${depthNote(sized)}${target}${findings}`, jobs: sized.jobs, sized }
+      const target = which ? `\nThe change: branch ${which} against ${start ? `${start.slice(0, 12)}, the commit it started from, which is newer than the Lead's HEAD` : "the Lead's HEAD"}${base ? `: git diff ${base.slice(0, 12)}...${which}` : "."}` : "\nThe change: the Lead's folder's uncommitted change."
+      return { note: `${depthNote(sized)}${target}${findings}`, jobs: sized.jobs, sized, branch: which, writer }
     },
   }
 }

@@ -43,6 +43,12 @@ export function served(model, available) {
   return available.has(model) || (!model.includes(":") && available.has(`${model}:latest`))
 }
 
+// A key billed by the token on your gateway. Nothing goes there because the plans before it ran out or are full: only when a
+// chain in ghost.json names it, or you name the model. (One you connected in ghost itself is an account of yours: its role is
+// mapped to that account's server.)
+export const BILLED = "billed by use"
+export const billed = (rung, models = {}, servers = []) => rung.startsWith("gemini-") && parseRung(rung, models, servers).server === DEFAULT_SERVER
+
 // The role a model id plays under the `models` map (for plans and the lab rule), or null.
 export function roleOf(model, models = {}) {
   if (!model) return null
@@ -62,6 +68,19 @@ export function familyOf(rung) {
   return "other"
 }
 
+// Whose model it is, for the rule that nobody reviews their own company's work: "claude", "gpt", "gemini", the maker's word
+// for an open one ("qwen"), else the model's own id. `id`: a rung, a role, or a model as `pickId` names it.
+const MAKERS = [["claude", /claude|\b(opus|sonnet|haiku|fable)\b/], ["gpt", /gpt|codex|openai/], ["gemini", /gemini|google/], ...["qwen", "kimi", "glm", "deepseek", "minimax", "mimo", "nemotron", "llama", "mistral"].map((word) => [word, new RegExp(word)])]
+// The company some words name ("GPT-6.3 Astra", "Claude Opus"), or null.
+export const companyNamed = (words) => (/^cc:/i.test(words ?? "") ? "claude" : (MAKERS.find(([, says]) => says.test(String(words ?? "").toLowerCase()))?.[0] ?? null))
+export function companyOf(id, models = {}) {
+  if (!id) return null
+  const own = String(models?.[id] ?? id)
+  return companyNamed(own) ?? (isLab(id, models) ? null : companyNamed(roleOf(id, models) ?? id)) ?? `own:${own.replace(/:latest$/, "")}`
+}
+const COMPANY_NAMES = { claude: "Claude", gpt: "GPT", gemini: "Gemini" }
+export const companyName = (company) => COMPANY_NAMES[company] ?? (company?.startsWith("own:") ? company.slice(4) : company)
+
 export const isLab = (rung, models = {}) => {
   const role = roleOf(rung, models) ?? rung
   return role === LAB_SHORT || role === LAB_CODING
@@ -80,6 +99,7 @@ export const seatOf = (id, models = {}, servers = []) => (id && isLab(id, models
 //   chains:    config's own chains, by "job" or "job:lane", read before the registry's
 //   exclude:   Map of rung -> why to skip it now (a plan that ran out: plans.js)
 //   models:    the config's map of role -> your own model id
+//   writer:    a review's: the model that wrote the change. No model of its company takes the review, whatever the chain says
 //   spent:     { has(rung), get(rung) }: the rungs of a plan known to have run out (spent.js), skipped too unless
 //              nothing else in the chain can run
 // Returns { model, server, rung, engine, family, skipped: [{rung, why}], unavailable }.
@@ -89,12 +109,22 @@ export function resolve(jobId, { spent = null, ...options } = {}) {
   return found.unavailable ? pick(jobId, options) : found
 }
 
-function pick(jobId, { lane, writerFamily, available = null, engines = new Set(), chains = {}, exclude = null, models = {}, servers = [], down = null }) {
+function pick(jobId, { lane, writer = null, available = null, engines = new Set(), chains = {}, exclude = null, models = {}, servers = [], down = null }) {
   const entry = getJob(jobId)
   if (!entry) throw new Error(`unknown job: ${jobId}`)
-  const chain = chainOf(jobId, { lane, writerFamily, chains })
+  const wrote = companyOf(writer, models)
+  const chain = chainOf(jobId, { lane, writerFamily: wrote && (COMPANY_NAMES[wrote] ? wrote : "open"), chains })
   const skipped = []
+  const own = chain === (chains[lane ? `${jobId}:${lane}` : jobId] ?? (lane ? undefined : chains[jobId]))
   for (const rung of chain) {
+    if (!own && billed(rung, models, servers)) {
+      skipped.push({ rung, why: BILLED })
+      continue
+    }
+    if (wrote && companyOf(rung, models) === wrote) {
+      skipped.push({ rung, why: `${companyName(wrote)} wrote the change` })
+      continue
+    }
     if (exclude?.has(rung)) {
       skipped.push({ rung, why: exclude.get(rung) })
       continue
