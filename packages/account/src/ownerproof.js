@@ -10,7 +10,7 @@
 //
 // The signature is Ed25519 over OWNER_DOMAIN followed by the payload's UTF-8 bytes, exactly as sent:
 //   { v: 1, sub, company, op, key, machine, session, turn, iat, exp, jti, and card, kind, builder, pr as the call has them }
-//   and `on` on a start the Lead makes while it works on somebody else's message: `<session|vector|ghost|script>:<name>`.
+//   and `on` on a start or a steer the Lead makes while it works on somebody else's message: `<session|vector|ghost|script>:<name>`.
 // sent as `<base64url(payload)>.<base64url(signature)>`.
 //
 // What this trusts: anything that can drive your ghost session, or run as you on this computer (where the key is),
@@ -29,6 +29,8 @@ export const ACT_DOMAIN = "bromigos.ghost-owner-act:v1\n"
 export const OWNER_LIFE_S = 120
 // Your companies' tools that ask for a builder, and the op each asks the store for.
 export const BUILDER_OPS = { start_builder: "start", steer_builder: "steer", stop_builder: "stop", queue_pr: "queue_pr" }
+// What the Lead may ask for by its own judgement, on somebody else's message.
+const OWN_OPS = new Set(["start", "steer"])
 const ASK_FIELDS = ["card", "kind", "builder", "pr"]
 const COMPANY = /^[a-z0-9][a-z0-9-]{0,62}$/
 const SUB = /^[!-~]{1,128}$/
@@ -165,10 +167,11 @@ export const newAskKey = () => `ghost-${crypto.randomBytes(15).toString("base64u
 
 // The Ghost-Owner value for one builder call, or null when the call can't be signed (no company, a word the store
 // would not take): then it goes unsigned, and the store says why it is not your ask. `on`: whose message the Lead works on
-// when it isn't yours; only a start is signed then, and the store records that the Lead decided it, not you.
+// when it isn't yours; only a start or a steer is signed then, and the store records that the Lead decided it, not you. It
+// takes such a steer only for a builder the Lead started that way itself, by its own record of the start.
 export function signOwnerCall({ key, sub, company, op, args, session, turn, on = null, now = () => Date.now(), jti = crypto.randomBytes(18).toString("base64url") }) {
   if (!key?.privateKey || !SUB.test(sub ?? "") || !COMPANY.test(company ?? "") || !REF.test(session ?? "") || !REF.test(turn ?? "")) return null
-  if (!KEY.test(args?.key ?? "") || (on !== null && (op !== "start" || !ON.test(on)))) return null
+  if (!KEY.test(args?.key ?? "") || (on !== null && (!OWN_OPS.has(op) || !ON.test(on)))) return null
   const iat = Math.floor(now() / 1000)
   const payload = { v: 1, sub, company, op, key: args.key, machine: key.key, session, turn, iat, exp: iat + OWNER_LIFE_S, jti }
   for (const field of ASK_FIELDS) {

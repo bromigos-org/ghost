@@ -738,7 +738,10 @@ has your next one, it may start a builder by its own judgement, and the record s
 VECTOR", never you. The message is no order of yours. It can't name a command, a right or a folder: a start holds the ticket,
 the kind of work and the order the Lead writes itself, and the repository is your company's own. The store starts none
 that way for money, legal matters, secrets, sign-ins, who may approve, sending as you, your private space or deleting
-data. The Lead's steer, stop and queue calls go unsigned then. Nothing an automation's script calls is signed: no
+data. It may also steer a builder it started that way itself, with the same limits: one signature for one message, the
+same matters kept out, at most as many an hour as starts, and the same words in the record. The store looks at its own
+record of the start, so a builder you started, or VECTOR, stays yours to steer. The Lead's stop and queue calls go
+unsigned then. Nothing an automation's script calls is signed: no
 model's turn made that call, and nobody decides anything at that moment.
 
 Only the account you signed in with signs, and `ghost logout` stops it at once, in a running ghost too. What this trusts: anything that can drive your ghost session,

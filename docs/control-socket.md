@@ -76,8 +76,8 @@ that only ghost sets, `<ghost-message from="…" sender="…" id="…">`, with a
 message's own text is escaped, so no message can name another sender. In the session's events the message is a `message.user` with `by` and `sender`.
 While the Lead works on it (from the moment the message arrives until the model has the person's next one), nothing it
 does is signed as the person's. It may start a builder by its own judgement: that is its own act, and the record names
-the Lead and whose message it was ([reference](reference.md)). A builder it steers, stops or queues then isn't. `ghost ctl`
-puts `by` in by itself when a script leaves it out: `ghost ctl`, or the coding tool it was run from.
+the Lead and whose message it was ([reference](reference.md)). So is what
+it writes to a builder it started so. A builder it stops or queues then isn't. `ghost ctl` puts `by` in by itself when a script leaves it out: `ghost ctl`, or the coding tool it was run from.
 The person's own message from their phone says so with `person: "phone"` (then without `by` and `sender`; BRODEC does it). A message
 that says neither is from an `unnamed program`, never the person's (`hello` says `person: true`; an older ghost took it for the
 person's). What OpenCode sends by itself for one of its

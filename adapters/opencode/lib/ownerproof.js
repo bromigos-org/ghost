@@ -11,8 +11,9 @@
 // sent along are then yours, not the model's. Without that they go unsigned, as they did.
 //
 // While the Lead works on a message somebody else sent (the control socket's `by`), it may start a builder by its own
-// judgement: that call is signed with `on`, whose message it was, and the store records that the Lead decided it, never
-// you. Its steer, stop and queue calls go unsigned then, and so do the three above.
+// judgement, and steer one it started so itself (the store knows which those are): these calls are signed with `on`, whose
+// message it was, and the store records that the Lead decided it, never you. Its stop and queue calls go unsigned then, and
+// so do the three above.
 //
 // A call that no model's turn made is signed for nobody: an OpenCode automation can run a script by itself, hours after
 // it was set up, and nobody decides anything at that moment.

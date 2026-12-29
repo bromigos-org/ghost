@@ -138,7 +138,7 @@ test("a yes for one of two calls at once is not the other's", async () => {
   assert.deepEqual([one.status, two.status, asked.length], ["fulfilled", "rejected", 2])
 })
 
-test("the Lead's start that ghost signs as its own act asks nobody; everything else to the builders does", async () => {
+test("the Lead's start and steer that ghost signs as its own act ask nobody; everything else to the builders does", async () => {
   const signer = { key: ownerKey(tempDir("lt-key-")), sub: "owner-sub" }
   const logs = {}
   const labTurn = createLabTurn({ events: (session) => logs[session] })
@@ -163,7 +163,12 @@ test("the Lead's start that ghost signs as its own act asks nobody; everything e
   const asks = { ran: false, asked: 1, on: "unsigned" }
   assert.deepEqual(await does("vector", "VECTOR", "bromigos_start_builder", start), goes("vector:VECTOR"))
   assert.deepEqual(await does("ghost", "Builder · Max", "bromigos_act", { tool: "start_builder", arguments: start }), goes("ghost:Builder · Max"), "through act too")
-  for (const [tool, more] of [["stop_builder", { builder: "bld_x" }], ["steer_builder", { builder: "bld_x", text: "go on" }], ["queue_pr", { builder: "bld_x", pr: "example-org/widgets#12" }]]) {
+  const steer = { company: "acme", builder: "bld_x", text: "go on" }
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_steer_builder", steer), goes("vector:VECTOR"), "whether the Lead started that builder, the store knows")
+  assert.deepEqual(await does("session", "coder", "bromigos_act", { tool: "steer_builder", arguments: steer }), goes("session:coder"))
+  assert.deepEqual(await does("vector", "VECTOR", "bromigos_steer_builder", steer, { agent: "builder" }), asks, "another job than the Lead")
+  assert.deepEqual(await does("member", "Ana", "bromigos_steer_builder", steer), asks, "another member never")
+  for (const [tool, more] of [["stop_builder", { builder: "bld_x" }], ["queue_pr", { builder: "bld_x", pr: "example-org/widgets#12" }]]) {
     assert.deepEqual(await does("vector", "VECTOR", `bromigos_${tool}`, { company: "acme", ...more }), asks, tool)
     assert.deepEqual(await does("vector", "VECTOR", "bromigos_act", { tool, arguments: { company: "acme", ...more } }), asks, `${tool} through act`)
   }
