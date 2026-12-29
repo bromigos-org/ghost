@@ -40,6 +40,7 @@ export const TOOLS = {
   // The goal's shared task list (packages/tasks): claims live with the session, and every change takes the
   // list's lock, so jobs may use it at once.
   tasks: { readOnly: true, destructive: false, parallelSafe: true },
+  tool_health: { readOnly: true, destructive: false, parallelSafe: true },
   // Filing a ticket: an outside record, never two at once (the service dedupes on one request at a time).
   ticket: { readOnly: false, destructive: false, parallelSafe: false },
   // A command left running that wakes the session with what it prints (adapters/opencode/lib/monitor.js):

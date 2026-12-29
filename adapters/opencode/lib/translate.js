@@ -52,6 +52,25 @@ export const checkKind = (command) => CHECKS.find(([, pattern]) => pattern.test(
 const textOf = (content) =>
   Array.isArray(content) ? content.map((part) => (typeof part === "string" ? part : part?.text ?? "")).filter(Boolean).join("\n") : String(content ?? "")
 
+// Store measurements only. A missing or non-text answer is not empty text.
+function textBytes(content) {
+  if (typeof content === "string") return Buffer.byteLength(content)
+  if (Array.isArray(content) && content.every((part) => typeof part === "string" || typeof part?.text === "string")) return Buffer.byteLength(textOf(content))
+}
+
+function nestedMeasurement(call) {
+  const tool = call?.tool
+  const start = call?.time?.start
+  const end = call?.time?.end
+  return {
+    tool: typeof tool === "string" && /^[\w.-]{1,160}$/.test(tool) ? tool : undefined,
+    key: call?.input == null ? undefined : inputKey(call.input, tool),
+    ok: call?.status === "completed" ? true : ["failed", "error"].includes(call?.status) ? false : undefined,
+    bytes: textBytes(call?.output),
+    duration_ms: Number.isFinite(start) && Number.isFinite(end) ? end - start : undefined,
+  }
+}
+
 function summarizeInput(tool, input = {}) {
   if (SHELL_TOOLS.has(tool)) return input.command ?? ""
   if (input.path ?? input.filePath ?? input.file) return String(input.path ?? input.filePath ?? input.file)
@@ -243,7 +262,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
       // A destructive call (packages/jobs tools.js: an edit, a shell command that is not a plain search) is
       // marked in the record, so every one is logged where the session's reader sees it.
       const destructive = traitsOf(tool, SHELL_TOOLS.has(tool) ? String(data.input?.command ?? "") : undefined)?.destructive === true
-      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), key: inputKey(data.input, tool), ...(destructive ? { destructive: true } : {}) }, "agent")
+      await emit(data.sessionID, "tool.started", { call: data.id, tool, summary: redact(summarizeInput(tool, data.input), TEXT_LIMITS.summary), key: data.input == null ? undefined : inputKey(data.input, tool), ...(destructive ? { destructive: true } : {}) }, "agent")
     },
     // A shell command OpenCode keeps running: one the model started in the background, or one that moved there.
     "session.shell.started": async (data) => {
@@ -367,18 +386,20 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
   }
 
   async function finished(data, success) {
-    const tool = toolNames.get(data.id) ?? "tool"
+    const tool = toolNames.get(data.id) ?? calls.get(data.id)?.tool ?? "tool"
     const input = toolInputs.get(data.id) ?? {}
     toolNames.delete(data.id)
     toolInputs.delete(data.id)
     calls.delete(data.id)
     const output = textOf(data.content)
+    const result = { call: data.id, tool, summary: redact(output, TEXT_LIMITS.output), bytes: textBytes(data.content) }
+    if (tool === "execute" && Array.isArray(data.metadata?.toolCalls)) result.nested = data.metadata.toolCalls.map(nestedMeasurement)
     // A shell command still running in the background (the shell tool's background option, or moved there at
     // its time-out): it ends later, as OpenCode's background result (session.synthetic, below).
     const running = SHELL_TOOLS.has(tool) && success ? backgroundShell(data) : null
     if (running) {
       backgrounded.set(running, { session: data.sessionID, command: String(input.command ?? "") })
-      await emit(data.sessionID, "tool.finished", { call: data.id, tool, ok: true, summary: redact(output, TEXT_LIMITS.output) }, "engine")
+      await emit(data.sessionID, "tool.finished", { ...result, ok: true }, "engine")
       await emit(data.sessionID, "shell.started", { shell: running, command: redact(String(input.command ?? ""), TEXT_LIMITS.summary), background: true }, "agent")
       return
     }
@@ -387,7 +408,7 @@ export function createTranslator({ log, sessionInfo = async () => null, engine =
     await emit(
       data.sessionID,
       "tool.finished",
-      { call: data.id, tool, ok, summary: redact(output, TEXT_LIMITS.output), ...(success ? {} : { error: redact(data.error?.message ?? output ?? "failed", TEXT_LIMITS.detail) }) },
+      { ...result, ok, ...(success ? {} : { error: redact(data.error?.message ?? output ?? "failed", TEXT_LIMITS.detail) }) },
       "engine",
     )
     if (success && EDIT_TOOLS.has(tool)) {

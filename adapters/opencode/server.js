@@ -56,6 +56,7 @@ import { TALK_INPUT, TALK_TOOL } from "./lib/talk.js"
 import { makeWorktree, worktreeNote } from "./lib/worktree.js"
 import { leaveOut, needsYes } from "./lib/yes.js"
 import { MONITOR_DESCRIPTION, MONITOR_INPUT, MONITOR_TOOL } from "./lib/monitor.js"
+import { currentToolHealth } from "./lib/tool-health.js"
 import { companyResolver, PERSONAL } from "../../packages/transfer/src/mirror.js"
 import { liveSigner, ownerProofHook } from "./lib/ownerproof.js"
 
@@ -316,6 +317,13 @@ export async function setup(ctx) {
         input: TASKS_INPUT,
         options: { codemode: false },
         execute: (input, context) => hub.tasks.execute(ctx, input, context),
+      })
+      if (options.events) editor.add({
+        name: "tool_health",
+        description: "Aggregate this session's tool calls and nested operations separately: repeated inputs, failures, successful empty text, observed output bytes and summed durations, with missing observations counted separately.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        options: { codemode: false },
+        execute: async (_, context) => ({ content: JSON.stringify(currentToolHealth(options.events, context.sessionID)) }),
       })
       // Monitors: a command left running whose output wakes the session (lib/monitor.js); a job whose shell
       // does not run commands is denied the tool (lib/permissions.js).
