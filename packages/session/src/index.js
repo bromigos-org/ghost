@@ -38,7 +38,7 @@ export const EVENT_TYPES = [
   "run.ended", // { outcome: succeeded | failed | interrupted, error?, reason? }; reason "cut_off": the ghost that ran it ended
   "job.delegated", // { child, job, lane, name, topic, model, skipped, brief, minutes?, most?, until?, worktree?, branch? }; minutes: the time its brief comes to, most: how long it may take while it gets on; until: the end the person set, which nothing moves
   "job.continued", // { child, job, name, text }: more words to a job that was handed out before
-  "job.queued", // { job, lane, model, place, running, max }: past the cap for its model, it starts when a job on that model ends
+  "job.queued", // { job, lane, model, place, running, max, minutes, why }: no free place on any model it may run on; it starts where one opens first
   "job.returned", // { child, outcome, worktree, branch }: a job in its own worktree ended; its answer went to the caller
   "model.picked", // { job, lane, model, skipped: [{ rung, why }] }
   "model.switched", // { job, lane, from, to, reason: plan_limit | plan_reset | server_down | server_up | stuck | next_account, plan, provider, status, resets_at, skipped, account? }

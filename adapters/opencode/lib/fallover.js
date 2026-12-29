@@ -18,7 +18,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, qualify, readSpent, resolve, resolveAll, spentRungs } from "../../../packages/jobs/src/index.js"
+import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, qualify, readSpent, resolve, resolveAll, spentRungs, takesMore } from "../../../packages/jobs/src/index.js"
 import { probeServer, serverMap, tryModel } from "./servers.js"
 import { routeOf } from "../../../packages/keys/src/index.js"
 import { TRY_TEXT } from "./claude.js"
@@ -204,7 +204,14 @@ export function createFallover({
   const route = (job, lane, exclude) =>
     resolve(job, { lane, available: available(), engines: engines(), chains: settings.chains ?? {}, models, servers: servers.names, ...(exclude ? { exclude } : {}) })
   const chainFor = (job, lane) => route(job, lane).chain
-  const pick = (job, lane) => route(job, lane, book.excluded(chainFor(job, lane), now()))
+  // `own`: the job's work is private (its brief said so): only models of your own, never a plan's.
+  const excluded = (job, lane, own = false) => {
+    const chain = chainFor(job, lane)
+    const skip = book.excluded(chain, now())
+    if (own) for (const rung of chain) if (book.planOf(rung) !== null) skip.set(rung, "private work")
+    return skip
+  }
+  const pick = (job, lane, own = false) => route(job, lane, excluded(job, lane, own))
   const idOf = (row) => pickId(row)
   const isHeld = (id) => book.isOut(book.planOf(id), now()) || book.isDown(book.serverOf(id))
 
@@ -245,6 +252,7 @@ export function createFallover({
     // A session started on its agent has no model of its own: it runs on the agent's live pick.
     const from = moved.get(sessionID)?.current ?? servers.idOf(info?.model) ?? liveModel(String(info?.agent ?? "")) ?? null
     if (!agent || !from) return null
+    const own = Boolean(info?.metadata?.ghostShift?.private)
     // An account of yours that no longer takes its sign-in or key: held like a plan that ran out.
     if (!reason) {
       if (!servers.info(book.serverOf(from))?.account) return null
@@ -260,11 +268,11 @@ export function createFallover({
       } else if (!server) return null
       else if (book.markDown(server, now())) onServers?.({ down: [server] })
       arm()
-      let next = pick(agent.job, agent.lane)
+      let next = pick(agent.job, agent.lane, own)
       // Nothing left but a plan only an earlier ghost saw run out: it may be back, so it is asked before pausing.
       if (next.unavailable && book.remembered(now()).size) {
         for (const known of book.remembered(now()).keys()) forget(known)
-        next = pick(agent.job, agent.lane)
+        next = pick(agent.job, agent.lane, own)
       }
       if (retrying) {
         let answer
@@ -291,14 +299,14 @@ export function createFallover({
         const name = getJob(agent.job).name
         const text = reason.limit ? pausedNote(name, clockTime(book.nextReset(now())?.resets_at, settings.timeZone, now())) : downNote(name, book.downServers(), settings.probeMs)
         await log.emit(sessionID, "note", { text }, { actor: "engine" })
-        moved.set(sessionID, { ...agent, home: moved.get(sessionID)?.home ?? from, current: from, paused: true, why: reason.why })
+        moved.set(sessionID, { ...agent, home: moved.get(sessionID)?.home ?? from, current: from, paused: true, why: reason.why, own })
         return { paused: true }
       }
       const to = idOf(next)
       try {
         await ctx().session.switchModel({ sessionID, model: servers.ref(next) })
         const home = moved.get(sessionID)?.home ?? from
-        moved.set(sessionID, { ...agent, home, current: to, paused: false, why: reason.why })
+        moved.set(sessionID, { ...agent, home, current: to, paused: false, why: reason.why, own })
         const { limit, gone } = reason
         await log.emit(
           sessionID,
@@ -331,7 +339,7 @@ export function createFallover({
       // A session paused because every server was down takes the first one that answers again.
       const anyServer = back && entry.paused
       if (busy.has(sessionID) || (isHeld(entry.home) && !anyServer)) continue
-      const best = pick(entry.job, entry.lane)
+      const best = pick(entry.job, entry.lane, entry.own)
       if (best.unavailable) continue
       const to = idOf(best)
       const home = to === entry.home
@@ -455,6 +463,25 @@ export function createFallover({
       if (!row || !isHeld(pickId(row))) return row
       const next = pick(job, lane)
       return next.unavailable ? null : { ...row, ...next, job, lane: lane ?? row.lane }
+    },
+    // Every model new work of this job may start on now, first choice first: `row` (its live pick), then the rest of its
+    // own chain for when that one's places are taken: another model of your own, or a plan paid by the month that `room`
+    // does not hold back ((plan) => why not, or null). `own`: private work, your own models alone.
+    // -> { rows, not: [{ rung, why }] }
+    choices(job, lane, row, { own = false, room = () => null } = {}) {
+      const skip = excluded(job, lane, own)
+      const rows = row && !(own && book.planOf(pickId(row)) !== null) ? [row] : []
+      const not = [...skip].map(([rung, why]) => ({ rung, why }))
+      for (;;) {
+        const next = route(job, lane, skip)
+        if (next.unavailable) return { rows, not }
+        skip.set(next.rung, "taken")
+        if (rows.some((other) => pickId(other) === pickId(next))) continue
+        const plan = book.planOf(next.rung)
+        const why = !rows.length ? null : !takesMore(plan) ? "billed by use" : plan ? room(plan) : null
+        if (why) not.push({ rung: next.rung, why })
+        else rows.push({ ...row, ...next, job, lane: lane ?? row?.lane ?? null })
+      }
     },
     // The rungs of the plans an earlier ghost saw run out, still held: what new sessions start past.
     spent: () => spentRungs(book.remembered(now()), { plans: settings.plans ?? {}, models, servers: servers.names }),

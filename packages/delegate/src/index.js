@@ -25,6 +25,7 @@ export const DELEGATE_INPUT = {
     task: { type: "string", description: "The piece of the person's work this is for, in two to five plain words, such as `Checkout redesign`. The person sees the crew under these headings, so give every job on one piece the same words. No codes or ids." },
     topic: { type: "string", description: "What this job itself is on, in two to five plain words, such as `How to attach pictures`: shown beside its name on the person's screen. No codes or ids." },
     model: { type: "string", description: "Only when the person named the model for this job, such as `Astra`: the job then runs on that one, if its job can." },
+    private: { type: "boolean", description: "True when the person wants this kept to their own models, or the job has to read what is theirs alone, such as their mail, health or money. It then runs on their own models only, and waits for a place there when they are busy." },
     asked: { type: "boolean", description: "True when the person asked for this themselves but the message came through a program. Jobs from their own message go first in line anyway." },
     goal: { type: "string", description: "One goal, in one sentence: what must be true when the job is done." },
     deliverable: { type: "string", description: "What the job hands back: a list of paths, a diff in its worktree, a verdict, a report." },
@@ -95,6 +96,7 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
   if (brief.task !== undefined && typeof brief.task !== "string") problems.push("`task` is two to five words, such as `Checkout redesign`")
   if (brief.model !== undefined && (typeof brief.model !== "string" || !brief.model.trim())) problems.push("`model` is the model the person named, such as `Astra`; leave it out when they named none")
   if (brief.asked !== undefined && typeof brief.asked !== "boolean") problems.push("`asked` is true or false")
+  if (brief.private !== undefined && typeof brief.private !== "boolean") problems.push("`private` is true or false")
   if (typeof brief.goal === "string" && SEVERAL.some((pattern) => pattern.test(brief.goal.trim())))
     problems.push("one goal per delegate call: split this into separate calls")
   return problems

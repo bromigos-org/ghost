@@ -63,6 +63,8 @@ export const SEARCH_PROBE = [
   { command: "rg --pre cat fixture .", says: /rg --pre` starts a program/ },
   { command: "find . -maxdepth 1 -name 'fixture*'" },
 ]
+// "FULL-PROBE": more Scouts in one reply than your own model has places for, the last two private.
+export const FULL = 9
 const fanoutBrief = ({ job, lane, goal }) => ({
   job,
   ...(lane ? { lane } : {}),
@@ -101,6 +103,10 @@ export function script(body) {
   // A session on a server that goes down (run.mjs serverDownChecks): it answers on whichever server it is on.
   if (all.includes("SERVERDOWN-PROBE")) return { text: "SERVERDOWN-DONE" }
 
+  if (!system.includes("You are the Lead") && all.includes("FULL-CHILD")) {
+    const nth = /FULL-CHILD (\d+)/.exec(all)[1]
+    return { text: `FULL-ANSWER ${nth}: the line you asked for is in the file that this project has for it.`, delayMs: FANOUT_MS }
+  }
   if (!system.includes("You are the Lead") && all.includes("FANOUT-CHILD")) {
     const child = FANOUT.find((entry) => system.includes(`You are the ${entry.job[0].toUpperCase()}${entry.job.slice(1)}`))
     return { text: child ? `${child.answer}: ${child.says}` : "FANOUT-OTHER", delayMs: FANOUT_MS }
@@ -131,6 +137,11 @@ export function script(body) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
       if (last?.role === "tool") return { text: "TICKET-FAILED" }
       return { tool: { name: "ticket", args: TICKET } }
+    }
+    if (all.includes("FULL-PROBE")) {
+      if (Array.from({ length: FULL }, (_, i) => `FULL-ANSWER ${i + 1}:`).every((answer) => all.includes(answer))) return { text: "FULL-DONE" }
+      if (last?.role === "tool" || all.includes("FULL-ANSWER")) return { text: "Waiting for the others." }
+      return { tools: Array.from({ length: FULL }, (_, i) => ({ name: "delegate", args: { ...fanoutBrief({ job: "scout", goal: "" }), goal: `FULL-CHILD ${i + 1} Find the line.`, ...(i >= FULL - 2 ? { private: true } : {}) } })) }
     }
     if (all.includes("FANOUT-PROBE")) {
       if (FANOUT.every((entry) => all.includes(entry.answer))) return { text: "FANOUT-DONE: all three answers are back, from three jobs that ran at once." }

@@ -130,6 +130,11 @@ export function planOf(rung, plans = {}, models = {}, servers = []) {
   return `route:${rung}`
 }
 
+// Whether a job may go to a rung only because the places on its own model are taken: to another model of your own (no
+// plan), or to a plan paid by the month. Never to a key billed by use, or to a route ghost does not know the plan of.
+const BY_THE_MONTH = new Set(["chatgpt", "claude", "copilot", "github-copilot"])
+export const takesMore = (plan) => plan === null || BY_THE_MONTH.has(plan)
+
 // The plans that are out, each until its reset (or `holdMs` from when it ran out, when the answer gave none),
 // and the servers that are down, each until a probe sees it answer (markUp).
 // A plan can come back before its reset (the provider resets it, or more is bought), so one that is out is

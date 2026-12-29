@@ -11,7 +11,8 @@ import { accountSwitched, createClaudeModels } from "./claude.js"
 import { createFallover, FALLOVER_EVENTS } from "./fallover.js"
 import { createGuardRunner } from "./guard.js"
 import { createTranslator, SUBSCRIBED } from "./translate.js"
-import { createChildren, maxChildren } from "./children.js"
+import { createChildren, maxChildren, PLAN_PLACES } from "./children.js"
+import { CARRY_EVENTS, createCarry } from "./carry.js"
 import { createUsual } from "./usual.js"
 import { rankOf } from "./asked.js"
 import { createNames } from "./names.js"
@@ -26,12 +27,13 @@ import { createTalkTool } from "./talk.js"
 import { waitsInRun } from "./runwait.js"
 import { createLabTurn } from "./labturn.js"
 import { permissionRules } from "./permissions.js"
-import { fromAgentId, isLab, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
+import { fromAgentId, isLab, planOf, policyOf, seatOf } from "../../../packages/jobs/src/index.js"
 import { serverMap } from "./servers.js"
 import fs from "node:fs"
 import path from "node:path"
 import { materialize, startMirror } from "./mirror.js"
 import { createImporter } from "./native.js"
+import { createPlanRoom } from "../../../packages/company/src/index.js"
 import { createAccountSync } from "../../../packages/account/src/index.js"
 import { createSaid, TYPED } from "../../../packages/account/src/said.js"
 import { keyFor } from "../../../packages/keys/src/index.js"
@@ -138,11 +140,27 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   hub.names = createNames({ eventsOf: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
   // How long jobs take here (lib/usual.js); the guard below times them.
   hub.usual = createUsual({ file: options.events ? path.join(path.dirname(options.events), "usual.json") : null, own: (model) => isLab(model, options.models ?? {}) })
-  // Delegated jobs running at once per caller, at most delegation.maxChildren on one model (lib/children.js), and whose
-  // ask a new one is (lib/asked.js).
+  // Delegated jobs running at once per caller (lib/children.js): delegation.maxChildren on one model when the person set
+  // it, else what a server of their own carries (lib/carry.js) and three on a plan's model. And whose ask a new one is
+  // (lib/asked.js), and which plans have room for more (packages/company room.js).
   hub.rank = (session) => rankOf(options.events ? readEvents(options.events, session, { limit: Infinity }).events : [])
   const offMoves = log.subscribe(({ type, session, data }) => type === "model.switched" && data?.to && hub.children.moved(session, data.to))
-  hub.children = createChildren({ max: maxChildren(options.delegation), seat: (model) => seatOf(model, options.models ?? {}, servers.names), onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
+  const seat = (model) => seatOf(model, options.models ?? {}, servers.names)
+  const set = maxChildren(options.delegation)
+  hub.carry = set
+    ? null
+    : createCarry({
+        seatOf: (ref) => {
+          const model = servers.idOf(ref)
+          return isLab(model, options.models ?? {}) ? seat(model) : null
+        },
+        taken: (place) => hub.children.taken(place),
+        onMore: () => hub.children.look(),
+      })
+  hub.room = createPlanRoom()
+  // A model on no plan: one of the person's own.
+  hub.isOwn = (model) => planOf(model, (typeof options.fallover === "object" && options.fallover?.plans) || {}, options.models ?? {}, servers.names) === null
+  hub.children = createChildren({ max: set ?? ((place) => (place?.startsWith("own:") ? hub.carry.limit(place) : PLAN_PLACES)), seat, onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
   hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
@@ -256,6 +274,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         spentFile: options.spentFile ?? null,
         onServers: (change) => {
           for (const listener of serverListeners) Promise.resolve(listener(change)).catch(() => {})
+          hub.children.look()
         },
       })
     : null
@@ -276,7 +295,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
           options: typeof options.guard === "object" ? options.guard : {},
           usual: hub.usual,
         })
-  const types = [...new Set([...SUBSCRIBED, ...(hub.fallover ? FALLOVER_EVENTS : [])])]
+  const types = [...new Set([...SUBSCRIBED, ...(hub.carry ? CARRY_EVENTS : []), ...(hub.fallover ? FALLOVER_EVENTS : [])])]
 
   const subscribe = () => {
     subscription?.abort()
@@ -286,6 +305,10 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
     subscription = controller
     ;(async () => {
       for await (const event of first.ctx.event.subscribe({ types, signal: controller.signal })) {
+        if (CARRY_EVENTS.includes(event.type)) {
+          hub.carry?.heard(event)
+          continue
+        }
         if (SUBSCRIBED.includes(event.type)) await hub.translator.handle(event).catch(() => {})
         // An interruption fallover asked for only to move a job to another model is not its end: the job goes on, keeps
         // its slot, and its answer is still brought back when it really ends. Only that one interruption is passed over.

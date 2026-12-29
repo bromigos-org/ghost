@@ -235,9 +235,30 @@ in your message tells the Lead to hand that part to the Builder: ghost adds that
 sent, not to your message, so the session shows your message as you typed it.
 
 Several `delegate` calls in one reply start together and run at the same time, each on its job's model.
-At most `delegation.maxChildren` jobs (3 by default) run at once on one model for one session; a call past
-that is queued (`job.queued`), told so, and starts when one of them finishes. Jobs on a plan (ChatGPT, Claude)
-take no place from the jobs on your own model; your own models on one server count as one. In the line, what
+Three jobs of one session run at once on a plan's model (ChatGPT, Claude, Copilot), and as many on your own as
+its server carries: six at first. ghost reads that from the answers themselves, since no gateway tells a person's
+key how busy a server is: ten answers in the middle slower than 9 tokens a second, or more than 10 seconds until
+the first word, take one place away, down to three, so others who use the server are not crowded out; at 12
+tokens a second it comes back, and a server that still writes 20 a second with every place taken gets more, up to
+twelve. Six is measured: a small server (ten requests at once at most, one week of its own counters) writes 60
+tokens a second in all with two to four requests, 77 with six to eight and 80 with eight to ten, where each one is
+already down to 9. Your own models on one server share their places; jobs on a plan take none of them.
+
+When its model's places are taken, a job goes to the next model of its own chain that has one free, and the Lead is
+told which and why. That is another model of your own, or a plan paid by the month (ChatGPT, Claude, Copilot) that
+has not run out and, where your company's store knows its use, is not more than ten points ahead of its pace. Never
+a key billed by use (Gemini's API, an API key among your accounts); a ChatGPT sign-in among your accounts looks the
+same as an OpenAI key, so tell ghost it is the plan: `"fallover": { "plans": { "openai/*": "chatgpt", "chatgpt-*": "chatgpt" } }`.
+`"overflow": false` makes jobs wait instead. With no place anywhere the job waits (`job.queued`). The Lead is told
+what is full, what holds the other models back and about how long it takes, from what such jobs took here; the job
+starts wherever a place opens first.
+
+Work that has to stay on your own models: say so, and the Lead marks the job `private` (it also does so for what is
+yours alone, such as your mail, health or money). Such a job runs on your own models only, waits for a place there,
+and is never moved to a plan, not when a server fails and not when it gets stuck; a job with no model of your own in
+its chain is not started. A chain of your own models alone (`fallover.chains`) does the same for every job of a kind.
+
+`delegation.maxChildren` sets one number for every model instead of all this counting. In the line, what
 you asked for in your own message goes first, then what follows from it (a check, the next step once a job is
 back), then what a program's message asked for. When you name a model for a job ("let Astra write it"), the
 job runs on that one; when it can't, the Lead is told instead of another model taking it. A job that writes code
@@ -261,7 +282,7 @@ after their answers, before it exits. The Lead is told not to check on a job mea
 prove a test it cannot run: claim checks apply to jobs whose shell runs commands.
 
 ```json
-{ "delegation": { "maxChildren": 3, "worktrees": true } }
+{ "delegation": { "maxChildren": 6, "overflow": true, "worktrees": true } }
 ```
 
 **The shared task list.** Every goal has one task list, shared by the Lead and every job it starts, and

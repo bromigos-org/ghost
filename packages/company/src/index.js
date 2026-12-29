@@ -39,6 +39,7 @@ export * from "./throughput.js"
 export * from "./evaluate.js"
 export * from "./bars.js"
 export * from "./wrap.js"
+export * from "./room.js"
 
 export const REFRESH_MS = 60_000
 export const TIMEOUT_MS = 15_000
@@ -46,7 +47,7 @@ export const VECTOR_TIMEOUT_MS = 2_500 // VECTOR's record: the rest of the view 
 const COMPANY_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 // ghost.json as it is now ({} when missing or unreadable: the view is then off, never an error on screen).
-function readConfig(file) {
+export function readConfig(file) {
   try {
     const config = JSON.parse(fs.readFileSync(file, "utf8"))
     return config && typeof config === "object" && !Array.isArray(config) ? config : {}
