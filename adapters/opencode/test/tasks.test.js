@@ -20,6 +20,87 @@ const sessions = {
 const ctx = { session: { get: async ({ sessionID }) => sessions[sessionID] ?? { id: sessionID } } }
 const as = (sessionID, agent) => ({ sessionID, agent })
 
+test("only unchanged reads in the same job and permission scope share a snapshot across compaction", async (t) => {
+  let at = 1000
+  let permissions = []
+  const host = { session: { get: async ({ sessionID }) => ({ ...sessions[sessionID], permissions }) } }
+  const tasks = createTasks({ now: () => at })
+  const list = tasks.listFor("ses_lead")
+  const reads = t.mock.method(list, "snapshot")
+  const a = as("ses_a", "builder")
+  const b = as("ses_b", "builder")
+  const read = (who = a, fresh = false) => tasks.execute(host, { action: "list", fresh }, who)
+  const index = async (who) => {
+    const system = []
+    await tasks.compact(host, { ...who, system })
+    return system.map((part) => part.text).join("")
+  }
+  const add = () => tasks.execute(host, { action: "add", titles: ["Synthetic title"] }, a)
+  assert.notEqual((await add()).content, (await add()).content)
+  await Promise.all([read(), read(), read()])
+  assert.equal(reads.mock.callCount(), 1)
+  assert.match(await index(a), /count: 1/)
+  assert.doesNotMatch(await index(a), /Synthetic title/)
+  assert.equal(await index(b), "")
+  await read()
+  assert.equal(reads.mock.callCount(), 1)
+  await read(b)
+  await read(as("ses_a", "tester"))
+  await read(a, true)
+  assert.equal(reads.mock.callCount(), 4)
+  permissions = [{ action: "edit", effect: "deny" }]
+  assert.equal(await index(a), "")
+  await read()
+  at += 30_000
+  assert.equal(await index(a), "")
+  await read()
+  assert.equal(reads.mock.callCount(), 6)
+  await tasks.execute(host, { action: "claim" }, b)
+  assert.equal(await index(a), "")
+  assert.match((await read()).content, /claimed/)
+  assert.equal(reads.mock.callCount(), 7)
+})
+
+test("a second writer, claim expiry, errors and sensitive results never reuse stale snapshots", async (t) => {
+  const events = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-snapshot-"))
+  t.after(() => fs.rmSync(events, { recursive: true, force: true }))
+  let at = 1000
+  const options = { events, now: () => at, claimMs: 100 }
+  const tasks = createTasks(options)
+  const writer = createTasks(options).listFor("ses_lead")
+  const read = () => tasks.execute(ctx, { action: "list" }, as("ses_a", "builder"))
+  writer.add(["One"])
+  await read()
+  writer.claim({ session: "ses_b", job: "builder" })
+  assert.match((await read()).content, /claimed/)
+  at += 100
+  assert.match((await read()).content, /open/)
+  assert.equal(writer.list().changes.length, 0)
+  const reads = t.mock.method(tasks.listFor("ses_lead"), "snapshot")
+  reads.mock.mockImplementationOnce(() => { throw new Error("temporary failure") })
+  await assert.rejects(read(), /temporary failure/)
+  await read()
+  writer.add(["password=synthetic"])
+  await read()
+  await read()
+  assert.equal(reads.mock.callCount(), 4)
+})
+
+test("read reuse is bounded by scope count and output bytes", async (t) => {
+  const tasks = createTasks()
+  const list = tasks.listFor("ses_lead")
+  const reads = t.mock.method(list, "snapshot")
+  const read = (agent) => tasks.execute(ctx, { action: "list" }, as("ses_a", agent))
+  for (let i = 0; i <= 64; i++) await read(`agent${i}`)
+  await read("agent64")
+  await read("agent0")
+  assert.equal(reads.mock.callCount(), 66)
+  list.add(["x".repeat(8192)])
+  await read("agent0")
+  await read("agent0")
+  assert.equal(reads.mock.callCount(), 68)
+})
+
 test("the tool is there for every session, with the list's actions", async () => {
   const tools = new Map()
   const noop = async () => ({ dispose: async () => {} })

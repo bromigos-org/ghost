@@ -34,6 +34,17 @@ export function fileStore(file, goal) {
   const lock = `${file}.lock`
   return {
     file,
+    // Writers publish by rename. Check access even on a potential hit.
+    revision() {
+      try {
+        fs.accessSync(file, fs.constants.R_OK)
+        const stat = fs.statSync(file, { bigint: true })
+        return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`
+      } catch {
+        return null
+      }
+    },
+    snapshot: () => JSON.parse(fs.readFileSync(file, "utf8")).tasks.map(view),
     update(change) {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
       for (let tries = 0; ; tries++) {
@@ -73,7 +84,16 @@ export function fileStore(file, goal) {
 // The same in memory, for a host with no events folder.
 export function memoryStore(goal) {
   const list = empty(goal)
-  return { file: null, update: (change) => change(list) }
+  let revision = 0
+  return {
+    file: null,
+    revision: () => String(revision),
+    snapshot: () => list.tasks.map(view),
+    update(change) {
+      revision++
+      return change(list)
+    },
+  }
 }
 
 const holderOf = (task) => (task.holder ? { session: task.holder.session, job: task.holder.job } : null)
@@ -106,6 +126,8 @@ export function createTaskList({ store, claimMs = DEFAULT_CLAIM_MS, now = () => 
   const holderName = (task) => `${task.holder.job} (session ${task.holder.session})`
 
   return {
+    revision: () => store.revision(),
+    snapshot: () => store.snapshot(),
     list: () => run(() => ({ ok: true, text: "The task list." })),
 
     // titles: one or more task titles. Titles already on the list are not added twice.
@@ -209,6 +231,7 @@ export const TASKS_INPUT = {
   type: "object",
   properties: {
     action: { type: "string", enum: TASK_ACTIONS, description: "list: see the list and who holds what. add: put tasks on it. claim: take a task before you start it. done: mark your task finished. release: give your task back." },
+    fresh: { type: "boolean", description: "list only: skip reuse for fresh verification." },
     titles: { type: "array", items: { type: "string" }, description: "add only: one title per task, each a piece of work one job can finish." },
     task: { type: "string", description: "claim, done, release: the task's id (t1, t2, ...). claim without it takes the first open task." },
     note: { type: "string", description: "done only: one line on what was done and the check's result." },

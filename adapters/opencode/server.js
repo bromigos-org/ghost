@@ -409,6 +409,7 @@ export async function setup(ctx) {
   registrations.push(await ctx.session.hook("context", (event) => addressRequest(event)))
   // Also as the conversation is summed up, or the summary has an automation's limits as everybody's.
   for (const at of ["context", "compaction"]) registrations.push(await ctx.session.hook(at, (event) => automationsRequest(event)))
+  registrations.push(await ctx.session.hook("compaction", (event) => hub.tasks.compact(ctx, event)))
   // With a repository's settings left out (packages/trust), OpenCode reads none of its AGENTS.md files either. They
   // are words for the model, not settings: ghost adds them, for each session's own folder.
   if (/^(1|true)$/i.test(process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")) {
