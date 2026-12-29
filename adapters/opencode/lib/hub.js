@@ -240,6 +240,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   const account = options.account ? createAccountSync(options, { env: { ...process.env, BROMIGOS_TOKEN: keyFor("BROMIGOS_TOKEN", options.account.store) } }) : null
   hub.talk = createTalkTool({ options, ctx: hub.ctx, account, held: (session) => hub.labTurn.holds(session), active: () => !control || control.isPrimary(), onError: (error) => console.error(`ghost: messages from your lab: ${error.message}`) })
   let labWatch = null
+  let threadWatch = null
 
   // What will wake a session that has gone quiet (packages/session wakes.js), the one place that knows it. OpenCode's own
   // background shells and child sessions are the asker's to see; a job in line, one still starting, or one that runs in
@@ -393,6 +394,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         })
         // `ghost run` ends with its own work; it takes no messages.
         if (hub.talk?.lab && !waitsInRun()) labWatch = hub.talk.lab.watch()
+        if (hub.talk?.thread && !waitsInRun()) threadWatch = hub.talk.thread.watch()
       }
       subscribe()
     }
@@ -420,8 +422,9 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         offMade()
         offAccount()
         hub.talk?.lab?.stop()
-        await labWatch
-        labWatch = null
+        hub.talk?.thread?.stop()
+        await Promise.all([labWatch, threadWatch])
+        labWatch = threadWatch = null
         await accountWatch?.stop()
         accountWatch = null
         importer?.stop()

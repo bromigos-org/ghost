@@ -7,12 +7,13 @@
 // a permission request or a question.
 
 import path from "node:path"
-import { request } from "../../control/src/index.js"
+import { request, sessionInfo } from "../../control/src/index.js"
+import { PERSONAL } from "../../transfer/src/mirror.js"
 import { doors, handToTool } from "./doors.js"
 import { followAnswer } from "./follow.js"
 import { companyBy, describe, folderThere, partsOf, people, pick, reachBy, toolName } from "./people.js"
 import { messagesDir, messageStore } from "./store.js"
-import { about, cleanText, forGhost, MAX_TEXT } from "./words.js"
+import { about, cleanText, forGhost, MAX_TEXT, workIn, workRef } from "./words.js"
 
 // Two sessions that answer each other without end cost both their plans: past this many in an hour, one way, they stop.
 export const HOURLY = 30
@@ -21,7 +22,15 @@ const NO_GHOST = new Set(["ENOENT", "ECONNREFUSED"])
 export function createTalk({ stateDir, paths, config = {}, env = process.env, codex, now = Date.now }) {
   const eventsDir = path.join(stateDir, "sessions")
   const store = messageStore(messagesDir(stateDir), { now })
-  const reaches = reachBy(companyBy(config, env), env.HOME)
+  const companyOf = companyBy(config, env)
+  const reaches = reachBy(companyOf, env.HOME)
+  // What the company's store is told of a message beside its words (thread.js). A private folder's says no company.
+  const belongs = (folder, work) => {
+    const company = companyOf(folder)
+    return { ...(company && company !== PERSONAL ? { company } : {}), ...(work ? { work } : {}) }
+  }
+  // The ticket a session was handed over to.
+  const handed = (address) => workRef(sessionInfo(eventsDir, address)?.handoff?.ref)
 
   const control = async (method, params) => {
     if (!paths) return { ok: false, away: true }
@@ -67,8 +76,8 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
       return pick(await all(me), wanted, me.address)
     },
 
-    // -> { message, one, state, why } or { error }
-    async send(me, { to, text, answers = null }) {
+    // work: the ticket or pull request it is about, when the sender names one. -> { message, one, state, why } or { error }
+    async send(me, { to, text, answers = null, work = null }) {
       const clean = cleanText(text)
       if (!clean) return { error: "There is no text to send." }
       if (clean.length > MAX_TEXT) return { error: `That is more than ${MAX_TEXT} characters. Write it to a file in the folder you share and send its path.` }
@@ -77,9 +86,11 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
       if (one.address === me.address) return { error: "That is this session itself." }
       const asked = answers ? store.read(answers) : null
       if (answers && !(asked && asked.to === me.address && asked.from.address === one.address)) return { error: `${answers} is not a message from ${one.address} to this session.` }
+      if (work && !workRef(work)) return { error: `"${work}" is no ticket (ACME-12) and no pull request (owner/repo#12).` }
+      const concerns = workRef(work) ?? asked?.work ?? workIn(clean) ?? (me.address && handed(me.address)) ?? handed(one.address)
       const lately = store.list().filter((message) => message.to === one.address && message.from.address === me.address && message.from.name === me.name && now() - Date.parse(message.at) < 3_600_000)
       if (lately.length >= HOURLY) return { error: `${HOURLY} messages went from here to that session within an hour. Nothing was sent: tell the person, in case the two are only answering each other.` }
-      const message = store.add({ from: { address: me.address ?? null, name: me.name, tool: me.tool }, to: one.address, text: clean, after: one.seq, ...(answers ? { answers, about: about(asked.text) } : {}) })
+      const message = store.add({ from: { address: me.address ?? null, name: me.name, tool: me.tool }, to: one.address, toName: one.name, text: clean, after: one.seq, ...belongs(me.folder, concerns), ...(answers ? { answers, about: about(asked.text) } : {}) })
       return { message, one, ...(await deliver(message.id)) }
     },
 
@@ -103,7 +114,7 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
       const answer = await control("session.start", { folder: where, job, mode: "ask", text: forGhost({ text: clean }), ...(title ? { title: cleanText(title).slice(0, 80) } : {}), by: me.name, sender: "session" })
       if (answer.away) return { error: "No ghost is running here. The person can open one with `ghost`, or leave one running with `ghost serve`." }
       if (!answer.ok) return { error: answer.error?.message ?? "ghost did not start it." }
-      const message = store.add({ from: { address: me.address ?? null, name: me.name, tool: me.tool }, to: answer.result.session, text: clean, after: 0, started: true, state: "handed" })
+      const message = store.add({ from: { address: me.address ?? null, name: me.name, tool: me.tool }, to: answer.result.session, text: clean, after: 0, started: true, state: "handed", ...belongs(me.folder, workIn(clean)) })
       return { message, session: answer.result.session, model: answer.result.model }
     },
 

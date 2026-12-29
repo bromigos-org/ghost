@@ -44,7 +44,13 @@ const MESSAGES_WORDS = [
   'To turn it off: "account": { "messages": false } in ghost.json.',
 ]
 
-export const COMPUTER_USAGE = "usage: ghost setup bromigos [--company NAME] [--switch-network] [--no-network] [--no-tools] [--store keyring|file]"
+const SHARED_WORDS = [
+  "Every message between a ghost, Claude Code or Codex session and another, in your company's folders, from now on: who, to",
+  "whom, when, the words, the ticket. Your company's members read them. Nothing else of a session, and no personal folder's.",
+  'To turn it off: "account": { "localMessages": false } in ghost.json.',
+]
+
+export const COMPUTER_USAGE = "usage: ghost setup bromigos [--company NAME] [--switch-network] [--no-network] [--no-tools] [--share-messages] [--store keyring|file]"
 
 // The account's own site beside its sign-in service: auth.<domain> signs in, account.<domain> is the account.
 export const accountSiteOf = (env = process.env) => trim(env.BROMIGOS_ACCOUNT_URL) || issuerOf(env).replace("://auth.", "://account.")
@@ -242,11 +248,12 @@ export async function computerCommand(args, {
   home = env.HOME || os.homedir(), silicon = appleSilicon, toolsRelease = COMPANY_TOOLS,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), waitMs = 120_000, log = console.log, error = console.error,
 }) {
-  const options = { company: null, store: null, switchNetwork: false, network: true, tools: true }
+  const options = { company: null, store: null, switchNetwork: false, network: true, tools: true, shareMessages: false }
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--switch-network") options.switchNetwork = true
     else if (args[i] === "--no-network") options.network = false
     else if (args[i] === "--no-tools") options.tools = false
+    else if (args[i] === "--share-messages") options.shareMessages = true
     else if (args[i] === "--company" && COMPANY.test(args[i + 1] ?? "")) options.company = args[++i]
     else if (args[i] === "--store" && ["keyring", "file"].includes(args[i + 1])) options.store = args[++i]
     else return error(COMPUTER_USAGE), 2
@@ -317,7 +324,7 @@ export async function computerCommand(args, {
       // Whoever keeps their words here keeps the rest here too.
       const history = config.account?.history ?? transcripts
       const messages = config.account?.messages ?? transcripts
-      const next = { ...config, account: { ...(config.account ?? {}), store: lab.store, transcripts, history, messages }, company: config.company ?? lab.company }
+      const next = { ...config, account: { ...(config.account ?? {}), store: lab.store, transcripts, history, messages, ...(options.shareMessages ? { localMessages: true } : {}) }, company: config.company ?? lab.company }
       if (JSON.stringify(next) !== JSON.stringify(config)) writeConfig(next)
       if (history) {
         done("your sessions show in BRODEC, and ghost continue has them whole on your other computers")
@@ -326,6 +333,10 @@ export async function computerCommand(args, {
       if (messages) {
         done("your company's ghosts and VECTOR can write to your ghost sessions, and get an answer")
         for (const line of MESSAGES_WORDS) log(`      ${line}`)
+      }
+      if (next.account.localMessages) {
+        done("the messages between your coding sessions on this computer show in BRODEC as well")
+        for (const line of SHARED_WORDS) log(`      ${line}`)
       }
     }
 

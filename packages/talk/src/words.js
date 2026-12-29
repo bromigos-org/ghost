@@ -40,6 +40,26 @@ export const forTool = ({ id, from, text, answers, about }) =>
     }`,
   ].join("\n")
 
+// The work a message belongs to: a ticket (ACME-12) or a pull request (owner/repo#12, or its address), else null.
+const TICKET = /^[A-Z][A-Z0-9]{0,11}-[1-9]\d{0,8}$/
+const PULL = /^[\w.-]{1,100}\/[\w.-]{1,100}#[1-9]\d{0,8}$/
+const ADDRESS = /\bhttps:\/\/[^\s/]+\/([\w.-]{1,100}\/[\w.-]{1,100})\/(?:pulls?|issues)\/([1-9]\d{0,8})\b/g
+export function workRef(said) {
+  const word = String(said ?? "").trim()
+  if (PULL.test(word)) return word
+  if (word.startsWith("https:")) return workIn(word)
+  return TICKET.test(word.toUpperCase()) ? word.toUpperCase() : null
+}
+// The one pull request a text names, if it names one only. Not a ticket: "SHA-256" and "UTF-8" look like one too.
+export function workIn(text) {
+  const found = new Set(String(text).replace(ADDRESS, "$1#$2").match(/(?<![\w./-])[\w.-]{1,100}\/[\w.-]{1,100}#[1-9]\d{0,8}\b/g))
+  return found.size === 1 ? [...found][0] : null
+}
+
+export const WORK = "The ticket or pull request it is about, when there is one: ACME-12, or owner/repo#12"
+// Said to whoever writes, where the words go up (thread.js).
+export const SHARED = " Your company's members can read every message and its answer in BRODEC: write nothing private in one."
+
 export const about = (text) => firstLine(text).slice(0, 80)
 
 export function ago(at, now = Date.now()) {

@@ -9,7 +9,7 @@ import { JOB_IDS } from "../../jobs/src/index.js"
 import { intoClaude, openDoor } from "./doors.js"
 import { addressOf, CLAUDE, CODEX, current } from "./people.js"
 import { createTalk } from "./talk.js"
-import { ago, forTool, nameFor } from "./words.js"
+import { ago, forTool, nameFor, SHARED, WORK } from "./words.js"
 
 const PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
 const WAIT = 45
@@ -52,6 +52,7 @@ export const TOOLS = [
         to: text("The session's id, or a part of its name that fits only one"),
         text: text("The message. Say what you want and what you already know; the other session sees nothing of this one"),
         answers: text("The id of a message from that session (m_…) that this answers"),
+        work: text(WORK),
         wait_seconds: seconds,
       },
       ["to", "text"],
@@ -225,15 +226,14 @@ export async function serveMcp({ stateDir, config = {}, env: given = process.env
       const messages = events.filter((event) => event.type === "message.user" || event.type === "message.assistant").slice(-Math.min(50, Math.max(1, last)))
       return [talk.describe(one, me()), ...messages.map((event) => `[${ago(event.at)} ago] ${event.type === "message.assistant" ? one.name : (event.data.by ?? "The person")}:\n${event.data.text}`)].join("\n\n")
     },
-    async send({ to, text: body, answers, wait_seconds: wait }) {
-      const { message, one, state, why, read, error } = await talk.send(me(), { to, text: body, answers })
+    async send({ to, text: body, answers, work, wait_seconds: wait }) {
+      const { message, one, state, why, read, error } = await talk.send(me(), { to, text: body, answers, work })
       if (error) throw new Error(error)
       const head = `Message ${message.id} to ${one.address} (${one.name}).`
       if (state === "failed") throw new Error(`${head} It was not delivered: ${why ?? "unknown"}`)
       if (one.tool !== "ghost") return `${head} ${state === "kept" ? "That session isn't open now: the message is kept and handed over at its next start." : `${read ? "That session has read it." : "It is in that session's inbox, not read yet."} What it writes back comes to you as a message.`}`
       if (answers) return `${head} ${state === "kept" ? "No ghost is running: it is kept and handed over at its next start." : "Delivered."}`
-      const kept = talk.store.update(message.id, { toName: one.name }) ?? message
-      return `${head}\n\n${await waited(kept, state === "kept" ? 0 : wait)}`
+      return `${head}\n\n${await waited(message, state === "kept" ? 0 : wait)}`
     },
     async answer({ message: id, wait_seconds: wait }) {
       const mine = me()
@@ -272,7 +272,7 @@ export async function serveMcp({ stateDir, config = {}, env: given = process.env
   const methods = {
     initialize: ({ protocolVersion, clientInfo }) => {
       client = clientInfo ?? null
-      return { protocolVersion: PROTOCOLS.includes(protocolVersion) ? protocolVersion : PROTOCOLS.at(-1), capabilities: { tools: {} }, serverInfo: { name: "ghost", version }, instructions: INSTRUCTIONS }
+      return { protocolVersion: PROTOCOLS.includes(protocolVersion) ? protocolVersion : PROTOCOLS.at(-1), capabilities: { tools: {} }, serverInfo: { name: "ghost", version }, instructions: `${INSTRUCTIONS}${config.account?.localMessages === true ? SHARED : ""}` }
     },
     ping: () => ({}),
     "tools/list": () => ({ tools: TOOLS }),

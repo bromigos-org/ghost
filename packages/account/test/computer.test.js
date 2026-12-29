@@ -159,6 +159,10 @@ test("what is yours in ghost.json stays: transcripts off, your company, account 
   assert.equal(await local.run(), 0, local.said())
   assert.deepEqual(local.config().account, { store: LAB.store, transcripts: true, history: false, messages: true })
   assert.doesNotMatch(local.said(), /What goes up/)
+  assert.doesNotMatch(local.said(), /between your coding sessions/)
+  assert.equal(await local.run("--share-messages"), 0, local.said())
+  assert.equal(local.config().account.localMessages, true, "only when asked for")
+  assert.match(local.said(), /between your coding sessions on this computer show in BRODEC[\s\S]*members read them/)
 })
 
 test("the list of companies' tools an older ghost wrote gets `read` too; one the person changed stays", async (t) => {
