@@ -27,6 +27,7 @@ test("what GitHub asks of a pull request, the forge asks too, or this file says 
   assert.deepEqual([...github].filter((check) => !forge.has(check)).sort(), Object.keys(ONLY_AT_GITHUB).sort(), `add it to ${LAB}, or to ONLY_AT_GITHUB with the reason`)
   const lab = read(LAB)
   for (const node of ["22", "24"]) assert.ok(lab.includes(`with-node ${node} npm test`), `the unit tests on Node ${node}`)
+  assert.ok(lab.includes("node scripts/privacy-scan.mjs --message HEAD"), "a landing's message is published too")
   for (const channel of ["pin", "latest"]) assert.ok(lab.includes(`node contract/run.mjs ${channel}`), `the contract on OpenCode ${channel}`)
 })
 

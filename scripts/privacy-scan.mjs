@@ -2,6 +2,7 @@
 // The privacy check for this public repository: every tracked file, before it is merged.
 //
 //   node scripts/privacy-scan.mjs [dir]     exit 0 clean, 1 with findings (one line each)
+//   node scripts/privacy-scan.mjs --message REV   the same for that commit's message, which is published with it
 //
 // It refuses what must never be published: private network addresses and hosts, Vault paths and
 // commands, local paths with a user's name in them, e-mail addresses that are not examples, credential
@@ -85,7 +86,10 @@ export function scan(dir) {
 
 // Started through a link too: this must never end well without having looked (macOS's temporary folder is a link).
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const found = scan(path.resolve(process.argv[2] ?? "."))
+  // A message git can't give ends this with an error, never with "clean".
+  const found = process.argv[2] === "--message"
+    ? scanText("the commit's message", execFileSync("git", ["log", "-1", "--format=%B", "--end-of-options", process.argv[3] ?? "HEAD", "--"], { encoding: "utf8" }))
+    : scan(path.resolve(process.argv[2] ?? "."))
   for (const f of found) console.log(`${f.file}:${f.line}: ${f.what}${f.match ? ` (${f.match})` : ""}`)
   console.log(found.length ? `privacy scan: ${found.length} finding(s); not for a public repository` : "privacy scan: clean")
   process.exitCode = found.length ? 1 : 0

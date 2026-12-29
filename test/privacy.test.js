@@ -35,6 +35,22 @@ describe("the privacy scan", () => {
     assert.deepEqual([said.status, said.stdout], [0, "privacy scan: clean\n"], said.stderr)
   })
 
+  it("reads a commit's message, and never calls one clean that it could not read", () => {
+    const dir = tempDir("ghost-message-")
+    const git = (...args) => assert.equal(spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]).status, 0)
+    const message = (rev) => spawnSync(process.execPath, [path.join(import.meta.dirname, "..", "scripts", "privacy-scan.mjs"), "--message", rev], { cwd: dir, encoding: "utf8" })
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "A plain title", "-m", `Lab-PR: forge:ghost!100001\nReviewed-Head: ${"a1".repeat(20)}\nCloses #100002`)
+    assert.deepEqual([message("HEAD").status, message("HEAD").stdout], [0, "privacy scan: clean\n"])
+    git("commit", "-q", "--allow-empty", "-m", `Ask ${j(".", "models", "office", "lan")} first`)
+    assert.equal(message("HEAD").status, 1)
+    assert.match(message("HEAD").stdout, /^the commit's message:1: a host of a private network/)
+    assert.equal(message("HEAD~1").status, 0)
+    const none = message("no-such-commit")
+    assert.notEqual(none.status, 0)
+    assert.doesNotMatch(none.stdout, /clean/)
+  })
+
   it("lets placeholders through", () => {
     for (const line of ["~/.local/bin/ghost", "/home/runner/work/x", "you@example.com", "http://127.0.0.1:11434/v1", "svc.cluster.local", "https://bromigos.org/ghost/install.sh", "https://auth.bromigos.org", "https://account.bromigos.org/device", "UTF-8 and SHA-256"])
       assert.deepEqual(what(line), [], line)
