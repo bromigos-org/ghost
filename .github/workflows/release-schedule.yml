@@ -1,8 +1,8 @@
 name: release-schedule
 
 # ghost releases itself (README, "Releases"). Every weekday morning, when something merged to main since
-# the last release and main's head is green, this tags that head with the next patch version and starts
-# release.yml and publish.yml on the tag (a tag pushed with the workflow's own token starts nothing by
+# the last release, this tags main's newest commit that is green everywhere (CI, the contract, the Mac)
+# with the next patch version and starts release.yml and publish.yml on the tag (a tag pushed with the workflow's own token starts nothing by
 # itself). release.yml takes the version from the tag, so no version pull request is needed and nothing
 # waits for a merge. bromigOS's ghost-package workflow then opens the pull request that moves its
 # bromigos-ghost package to it.
@@ -61,7 +61,7 @@ jobs:
             exit 0
           fi
           node scripts/release.mjs due --event "$EVENT"
-      - name: Tag main's head, and start the release
+      - name: Tag main's newest green commit, and start the release
         id: pr
         if: steps.decide.outputs.due == '1'
         env:
@@ -75,9 +75,9 @@ jobs:
           tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA")
           { echo "### ghost $VERSION: what merged since $tag"; echo; node scripts/release.mjs notes --to "$SHA" --since "$tag"; } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$DRY_RUN" ]; then echo "would: tag v$VERSION on ${SHA%"${SHA#???????}"}, then start release.yml and publish.yml on it" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          # main moved since the check (a version pull request may have merged meanwhile): the next run decides again
-          now=$(git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" refs/heads/main | cut -f1)
-          if [ "$now" != "$SHA" ]; then echo "main moved from ${SHA%"${SHA#???????}"} to ${now%"${now#???????}"} since the check: not tagging; the next run decides again" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # still a commit of main: a main that was rewritten since the check releases nothing. One that only moved on is fine
+          git fetch -q "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" refs/heads/main
+          if ! git merge-base --is-ancestor "$SHA" FETCH_HEAD; then echo "${SHA%"${SHA#???????}"} isn't on main any more: not tagging; the next run decides again" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           # and no newer release was tagged meanwhile
           highest=$(git ls-remote --tags --refs "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" 'v*' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
           if [ "$highest" != "$BASE" ]; then echo "the newest release is now ${highest:-none}, not $BASE as checked: not tagging; the next run decides again" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
