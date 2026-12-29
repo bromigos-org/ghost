@@ -24,7 +24,8 @@ frontier models for planning, hard building and the final review.
 
 **Several of one job.** Each helper is a session of its own, with its own context, and they work at the same time.
 In one session each gets a name of its own: the first Researcher is Ian, the next ones Nora and Felix (`others` in the
-registry). A helper keeps its name for good, also after a restart, and no two in one session share one. Its job, model
+registry). A helper keeps its name after a restart. Once its row folds, a new helper can use that name again.
+History still opens the original session; a short session reference distinguishes repeated names. Its job, model
 and rights are the same as any other's. Beside the name stands what it is on, in two or three words: "Researcher · Nora ·
 Library docs". The Lead gives those with the brief (`topic`); without them they are the first words of the goal, in whole
 words and without task numbers. With `task` the Lead names, in plain words, the piece of work several helpers belong to.

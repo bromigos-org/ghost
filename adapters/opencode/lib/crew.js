@@ -36,14 +36,24 @@ export function crewWords(helpers, collapsed = false) {
   return collapsed ? now : `${now}, ${helpers.length} in all`
 }
 
-// Those that are over, the same helper once: "Scout · Skye" 9 times, from before each had a name of its own.
-export function gathered(helpers) {
-  const rows = new Map()
-  for (const helper of helpers) {
-    const key = helper.topic ? helper.id : `${helper.short} `
-    rows.set(key, [...(rows.get(key) ?? []), helper])
+// A retired name can reappear in history, or even resume alongside its replacement.
+// Leave a sole running helper's name plain. Qualify the others for display only.
+export function distinguish(rows) {
+  const groups = Map.groupBy(rows, (row) => row.who.character)
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const running = group.filter((row) => row.status === "running")
+    let width = 4
+    const ids = new Set(group.map(({ session }) => session.id))
+    while (new Set([...ids].map((id) => id.slice(-width))).size < ids.size) width++
+    for (const row of group) {
+      if (running.length === 1 && row === running[0]) continue
+      const ref = ` · ${row.session.id.slice(-width)}`
+      const { character, short, name } = row.who
+      row.who = { ...row.who, character: character + ref, short: short + ref, name: name + ref }
+    }
   }
-  return [...rows.values()].map((same) => (same.length === 1 ? { helper: same[0] } : { helper: same[0], times: same.length, early: same.filter(early).length }))
+  return rows
 }
 
 const last = (group) => Math.max(...group.helpers.map((helper) => (active(helper) ? Infinity : helper.ended ?? 0)))
@@ -61,7 +71,7 @@ function groupsOf(helpers, by, jobName) {
 
 // The lines, top to bottom, each { kind, ... }:
 //   task    { title, words, short, key, open }  a task's heading; all but the first and `key` only when all of its helpers are over
-//   helper  { helper, times, early }       one helper, or the same one several times
+//   helper  { helper }                     one session, including in expanded history
 //   more    { words, key, open }           the ones of a task at work that are over, on one line
 //   over    { words, open }                everything that is over, on one line
 // `open`: the keys the person opened ("over" for that last line). `room`: how many lines the crew may take before Work I
@@ -74,7 +84,8 @@ export function crewLines(helpers, { now = Date.now(), by = "task", open = new S
   }
   groups.sort((a, b) => rank(a) - rank(b) || (a.title === OTHER) - (b.title === OTHER) || last(b) - last(a))
   const plain = groups.length === 1 && groups[0].title === OTHER
-  const height = (line) => (line.kind === "helper" && !line.times ? 1 + Boolean(active(line.helper) && line.helper.topic) + Boolean(line.helper.stuck) : 1)
+  const height = (line) => (line.kind === "helper" ? 1 + Boolean(active(line.helper) && line.helper.topic) + Boolean(line.helper.stuck) : 1)
+  const history = (group) => group.over.map((helper) => ({ kind: "helper", helper }))
   const lines = []
   for (const group of groups.filter((entry) => entry.shown.length)) {
     if (!plain) lines.push({ kind: "task", key: group.key, title: group.title })
@@ -82,12 +93,12 @@ export function crewLines(helpers, { now = Date.now(), by = "task", open = new S
     if (!group.over.length) continue
     const isOpen = open.has(group.key)
     lines.push({ kind: "more", key: group.key, words: counted(group.over), open: isOpen })
-    if (isOpen) lines.push(...gathered(group.over).map((row) => ({ kind: "helper", ...row })))
+    if (isOpen) lines.push(...history(group))
   }
   const past = groups.filter((group) => !group.shown.length)
   if (!past.length) return lines
-  const heading = (group) => [{ kind: "task", key: group.key, title: group.title, words: counted(group.over), short: countedShort(group.over), open: open.has(group.key) }, ...(open.has(group.key) ? gathered(group.over).map((row) => ({ kind: "helper", ...row })) : [])]
-  const all = plain ? gathered(past[0].over).map((row) => ({ kind: "helper", ...row })) : past.flatMap(heading)
+  const heading = (group) => [{ kind: "task", key: group.key, title: group.title, words: counted(group.over), short: countedShort(group.over), open: open.has(group.key) }, ...(open.has(group.key) ? history(group) : [])]
+  const all = plain ? history(past[0]) : past.flatMap(heading)
   const taken = lines.reduce((sum, line) => sum + height(line), 0)
   // Every finished task on a line of its own while there is room; else one line for all of them, which opens.
   if (!plain && past.length <= KEPT && taken + all.length <= room) return [...lines, ...all]

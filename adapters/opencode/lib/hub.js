@@ -138,6 +138,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   hub.person = createPerson({ ctx: hub.ctx })
   hub.relay = createRelay({ ctx: hub.ctx, translator: hub.translator, log })
   hub.names = createNames({ eventsOf: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
+  const offNames = log.subscribe(hub.names.seen)
   // How long jobs take here (lib/usual.js); the guard below times them.
   hub.usual = createUsual({ file: options.events ? path.join(path.dirname(options.events), "usual.json") : null, own: (model) => isLab(model, options.models ?? {}) })
   // Delegated jobs running at once per caller (lib/children.js): delegation.maxChildren on one model when the person set
@@ -410,6 +411,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         hub.labTurn.stop()
         offReviews()
         offMoves()
+        offNames()
         offWakes()
         hub.fallover?.close()
         hub.guard?.close()

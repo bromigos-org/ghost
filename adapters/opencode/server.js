@@ -678,18 +678,24 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode
     // starts a child in its parent's folder; a job with a worktree of its own is then moved there.
-    const created = await ctx.session.create({ ...spec, parentID: context.sessionID })
-    let childID = created?.id ?? created?.data?.id
-    // A job that writes no code, sent to one repository of the Lead's folder, starts in it.
-    if (!tree?.directory && folder !== callerFolder) await moveSession(ctx, childID, folder)
-    if (tree?.directory && !(await moveSession(ctx, childID, place))) {
-      // An OpenCode that cannot move a session: the job runs as a session of the worktree's folder, not a
-      // child, and ghost brings its answer back to the caller itself (lib/relay.js).
-      await ctx.session.remove?.({ sessionID: childID }).catch(() => {})
-      const alone = await ctx.session.create({ ...spec, location: { directory: place } })
-      childID = alone?.id ?? alone?.data?.id
-      relay?.watch(childID, { caller: context.sessionID, name: name(), from: displayName(input.job, null, { name: called }), job: input.job, tree })
-    } else if (tree?.directory && writes) relay?.note(childID, { caller: context.sessionID, tree })
+    let childID
+    try {
+      const created = await ctx.session.create({ ...spec, parentID: context.sessionID })
+      childID = created?.id ?? created?.data?.id
+      // A job that writes no code, sent to one repository of the Lead's folder, starts in it.
+      if (!tree?.directory && folder !== callerFolder) await moveSession(ctx, childID, folder)
+      if (tree?.directory && !(await moveSession(ctx, childID, place))) {
+        // An OpenCode that cannot move a session: the job runs as a session of the worktree's folder, not a
+        // child, and ghost brings its answer back to the caller itself (lib/relay.js).
+        await ctx.session.remove?.({ sessionID: childID }).catch(() => {})
+        childID = null
+        const alone = await ctx.session.create({ ...spec, location: { directory: place } })
+        childID = alone?.id ?? alone?.data?.id
+        relay?.watch(childID, { caller: context.sessionID, name: name(), from: displayName(input.job, null, { name: called }), job: input.job, tree })
+      } else if (tree?.directory && writes) relay?.note(childID, { caller: context.sessionID, tree })
+    } finally {
+      names?.created(context.sessionID, called, childID)
+    }
     await log
       ?.emit(context.sessionID, "job.delegated", {
         child: childID,
