@@ -52,6 +52,10 @@ test("a call ghost can't sign goes unsigned", () => {
   assert.ok(signOwnerCall(good))
   for (const bad of [{ company: "Bromigos" }, { company: undefined }, { sub: "" }, { session: "a b" }, { turn: undefined }, { args: { key: "short" } }, { args: { key: "ghost-key-0001", card: 7 } }, { args: { key: "ghost-key-0001", card: "é" } }, { key: null }])
     assert.equal(signOwnerCall({ ...good, ...bad }), null, JSON.stringify(Object.keys(bad)))
+  const steer = { ...good, op: "steer" }
+  assert.equal(open(signOwnerCall({ ...steer, on: "vector:VECTOR" })).payload.on, "vector:VECTOR", "the Lead's own steer names whose message it was")
+  assert.equal(open(signOwnerCall(steer)).payload.on, undefined, "on the person's own word: as before")
+  for (const op of ["stop", "queue_pr"]) assert.equal(signOwnerCall({ ...good, op, on: "vector:VECTOR" }), null, `${op}: the person's alone`)
   assert.match(newAskKey(), /^ghost-[A-Za-z0-9_-]{20}$/)
 })
 
