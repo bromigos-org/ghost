@@ -52,6 +52,11 @@ jobs:
         run: sh .forgejo/ready.sh
       - name: Run the privacy scan over every tracked file
         run: with-node 24 node scripts/privacy-scan.mjs
+      # The very commit that lands: its message is the pull request's title, written where only the business reads, and
+      # published at GitHub with it. The messages on the other branches are never published.
+      - name: Run the privacy scan over the landing's message
+        if: (success() || failure()) && startsWith(github.ref, 'refs/heads/candidate/')
+        run: with-node 24 node scripts/privacy-scan.mjs --message HEAD
       - name: Run the unit tests on Node 22
         if: success() || failure()
         timeout-minutes: 5
