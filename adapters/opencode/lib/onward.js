@@ -49,7 +49,7 @@ export async function continueJob({ ctx, children, relay, translator, log, rank 
     return send()
   }
   const admitted = children.admit(sessionID, start, { model: meta.model ?? null, rank: rank(sessionID) })
-  if (admitted.queued) return { content: `${name[0].toUpperCase()}${name.slice(1)} goes on when one of the ${admitted.running} jobs running on its model finishes. Its answer comes back here.` }
+  if (admitted.queued) return { content: `${name[0].toUpperCase()}${name.slice(1)} goes on when one of the ${admitted.running} jobs running on its model finishes${admitted.minutes ? `, in about ${admitted.minutes} min` : ""}. Its answer comes back here.` }
   await admitted.started
   return { content: `${name[0].toUpperCase()}${name.slice(1)} goes on (session ${job.id}). Its answer comes back here when it finishes; carry on meanwhile or end your turn.` }
 }

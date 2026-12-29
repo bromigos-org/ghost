@@ -178,10 +178,10 @@ test("a job whose model the person named runs on that one, or not at all", async
   assert.equal(ctx.created.length, 2)
 })
 
-test("maxChildren comes from ghost.json's delegation, 3 by default", () => {
-  assert.equal(maxChildren(undefined), 3)
+test("maxChildren comes from ghost.json's delegation, none by default", () => {
+  assert.equal(maxChildren(undefined), null)
   assert.equal(maxChildren({ maxChildren: 5 }), 5)
-  assert.equal(maxChildren({ maxChildren: 0 }), 3)
+  assert.equal(maxChildren({ maxChildren: 0 }), null)
 })
 
 test("three delegate calls in one reply start together; past the cap the next is queued and starts when one finishes", async () => {
@@ -191,7 +191,7 @@ test("three delegate calls in one reply start together; past the cap the next is
   const results = await Promise.all(["scout", "researcher", "verifier"].map((job) => delegate(ctx, live, "lab", brief(job), context, null, null, null, { children })))
   assert.match(results[0].content, /^Started the Scout Skye on /)
   assert.match(results[1].content, /^Started the Researcher Ian on /)
-  assert.match(results[2].content, /^Queued the Verifier: 2 jobs of this session are already running on local \(at most 2 at once on one model; delegation\.maxChildren in ghost\.json\)/)
+  assert.match(results[2].content, /^Queued the Verifier: 2 jobs of this session are already running on local \(at most 2 at once there now\)\. It starts when a place opens, and/)
   assert.deepEqual(ctx.created.map((c) => c.agent), ["scout", "researcher"])
   children.finished("child_1")
   await tick()

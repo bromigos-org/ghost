@@ -91,7 +91,7 @@
 //
 // Your models: $XDG_CONFIG_HOME/ghost-shift/ghost.json says which of your models plays each job role, and
 // may set the plugin's other options: { "models": { "local": "qwen3:8b", "chatgpt-main": "gpt-6.2-sol" },
-// "fallover": {...}, "guard": {...}, "delegation": { "maxChildren": 3, "worktrees": true }, "tasks": { "claimMs": 600000 },
+// "fallover": {...}, "guard": {...}, "delegation": { "maxChildren": 6, "overflow": true, "worktrees": true }, "tasks": { "claimMs": 600000 },
 // "review": { "lightMaxLines": 150 }, "jobs": { "lead": { "shell": "full" } }, "monitor": { "timeoutMinutes": 30 } }.
 // `ghost doctor --models` shows the roles and what each job runs on.
 //
@@ -349,9 +349,10 @@ export function userConfig(file = userConfigPath()) {
   if (typeof context !== "object" || Array.isArray(context) || !part(context.instructions) || !part(context.skills) || !flag(context.memory) || !flag(context.companyRules))
     throw new Error(`${file}: "context" is { "instructions": true | false | ["path", ...], "skills": true | false | ["path", ...], "memory": true | false, "companyRules": true | false }`)
   const delegation = config.delegation ?? {}
-  if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 3, "worktrees": true }`)
+  if (typeof delegation !== "object" || Array.isArray(delegation)) throw new Error(`${file}: "delegation" is an object, e.g. { "maxChildren": 6, "worktrees": true }`)
   if ("maxChildren" in delegation && !(Number.isInteger(delegation.maxChildren) && delegation.maxChildren >= 1))
     throw new Error(`${file}: "delegation.maxChildren" is how many delegated jobs run at once on one model, a whole number of 1 or more`)
+  if ("overflow" in delegation && typeof delegation.overflow !== "boolean") throw new Error(`${file}: "delegation.overflow" is true or false`)
   if ("worktrees" in delegation && typeof delegation.worktrees !== "boolean") throw new Error(`${file}: "delegation.worktrees" is true or false`)
   const tasks = config.tasks ?? {}
   if (typeof tasks !== "object" || Array.isArray(tasks) || ("claimMs" in tasks && !(Number.isInteger(tasks.claimMs) && tasks.claimMs >= 1000)))

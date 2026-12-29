@@ -39,9 +39,12 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
     await ctx().session.prompt({ sessionID: session, text, metadata: ownWords() })
   }
 
-  // A stronger model for the job: its chain without the lab's models, the current one, or an out plan.
-  function stronger(action) {
+  // A stronger model for the job: its chain without the lab's models, the current one, or an out plan. Private work stays
+  // on your own models, so it has none.
+  async function stronger(session, action) {
     if (!action.job) return null
+    const info = await ctx().session.get?.({ sessionID: session })?.catch(() => null)
+    if ((info?.data ?? info)?.metadata?.ghostShift?.private) return null
     let chain
     try {
       chain = resolve(action.job, { lane: action.lane ?? undefined, available: available(), engines: engines(), chains: fallover?.settings?.chains ?? {}, models, servers: servers.names }).chain
@@ -139,7 +142,7 @@ export function createGuardRunner({ ctx, provider, log, translator, fallover = n
       return
     }
     let step = action.action
-    const to = step === "escalate" ? stronger(action) : null
+    const to = step === "escalate" ? await stronger(session, action) : null
     if (step === "escalate" && !to) step = "stop"
     await log.emit(session, "run.guarded", { kind: action.kind, tool: action.tool, count: action.count, action: step, to }, { actor: "ghost" })
     if (step === "redirect") return say(session, guardMessage(action))

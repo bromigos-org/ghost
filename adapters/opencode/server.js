@@ -90,8 +90,9 @@ export const TOOL = "delegate"
 //              (`ghost login` makes and registers it), ghost.json (beside it, the sign-in that must still be the key's
 //              account), which MCP server is your companies' tools (default "bromigos"), and the names of all your MCP
 //              servers (to tell a tool's server apart); lib/ownerproof.js
-//   delegation: { maxChildren, worktrees }: how many delegated jobs run at once on one model for one caller
-//              (default 3; more wait in line, lib/children.js), and whether a job that writes code gets a git worktree
+//   delegation: { maxChildren, overflow, worktrees }: how many delegated jobs run at once on one model for one caller
+//              (default: what your own server carries, lib/carry.js, and 3 on a plan's model; more go to the job's next
+//              model, or wait in line, lib/children.js; `overflow: false`: they always wait), and whether a job that writes code gets a git worktree
 //              of its own (default true, lib/worktree.js)
 //   tasks:     { claimMs }: how long a job's claim on a shared task lasts after its last activity (default
 //              10 minutes; lib/tasks.js)
@@ -296,10 +297,10 @@ export async function setup(ctx) {
       editor.add({
         name: TOOL,
         description:
-          "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
+          "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest go to the job's next model or wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
         input: delegateInput(hub.usual.said([...live.values()].map((row) => ({ name: displayName(row.job, row.lane), job: row.job, lane: row.lane, model: pickId(row) })))),
         options: { codemode: false },
-        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt, room: hub.room, overflow: options.delegation?.overflow !== false, isOwn: hub.isOwn }),
       })
       // More words to a job it handed out before (lib/onward.js).
       editor.add({
@@ -534,7 +535,7 @@ export async function moveSession(ctx, sessionID, directory) {
 const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null, room = null, overflow = true, isOwn = () => false } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -542,7 +543,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, usual, copies, companyAt, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, usual, copies, companyAt, room, overflow, isOwn, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
     const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer", model: undefined }, context, log, translator, fallover, more)
@@ -566,6 +567,21 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     if (why) return { content: `Not delegated: the ${entry.name} ${why}. Say so to the person, or leave \`model\` out for the job's own choice.` }
     row = own
   }
+  const callerFolder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
+  // The models it may run on, first choice first; when that one's places are taken, the next of its own chain with a free
+  // one takes it (lib/fallover.js `choices`). The one the person named stays the only one; private work has only their own.
+  const only = Boolean(input.model && named)
+  const choices = () => {
+    const at = only ? row : fallover ? fallover.current(input.job, input.lane, live.get(key)) : live.get(key)
+    if (only || !fallover || !(overflow || input.private)) return { rows: at && !(input.private && !isOwn(pickId(at))) ? [at] : [], not: [] }
+    const found = fallover.choices(input.job, input.lane, at, { own: Boolean(input.private), room: (plan) => room?.why(callerFolder, plan) ?? null })
+    return overflow ? found : { rows: found.rows.slice(0, 1), not: [] }
+  }
+  if (input.private && row) {
+    const asked = row
+    row = choices().rows[0] ?? null
+    if (!row) return { content: `Not delegated: this work is private, and ${only ? `${runsOn(asked)} is not one of the person's own models` : `the ${entry.name} has none of the person's own models to run on now`}. Leave \`private\` out only when the person agrees.` }
+  }
   if (!row) {
     const all = resolveAll({}).find((r) => agentId(r.job, r.lane) === key)
     return { content: `Not delegated: the ${entry.name} is unavailable on this host (chain: ${all?.chain.join(" > ")}).${entry.strict ? " It is strict, so it does not fall back to a weaker model." : ""}` }
@@ -577,12 +593,13 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   const until = untilOf(input.until)
   const clock = () => new Date().toTimeString().slice(0, 5)
   if (Number.isNaN(until)) return { content: `Not delegated: \`until\` is the time by which the person needs the answer, such as 19:45, within the next twelve hours (it is ${clock()} now). Leave it out when they named none.` }
-  const time = until ? null : timeFor(minutesOf(input.stopWhen), usual?.of(input.job, input.lane, pickId(row)) ?? null, { writes: policyOf(input.job).files !== "none" })
-  const longer = until ? ` It is ended at ${input.until.trim()}, whatever it has by then.` : time?.raised ? ` Its time is ${time.minutes} min, not the ${minutesOf(input.stopWhen)} in your brief: nine of ten such jobs need up to that here.` : ""
+  const usually = (on) => usual?.of(input.job, input.lane, pickId(on)) ?? null
+  const timeOn = (on) => (until ? null : timeFor(minutesOf(input.stopWhen), usually(on), { writes: policyOf(input.job).files !== "none" }))
+  let time = timeOn(row)
+  const longer = () => until ? ` It is ended at ${input.until.trim()}, whatever it has by then.` : time?.raised ? ` Its time is ${time.minutes} min, not the ${minutesOf(input.stopWhen)} in your brief: nine of ten such jobs need up to that here.` : ""
   // Its own name in this session, once it starts (lib/names.js).
   let called = null
   const name = () => `the ${entry.name}${called ? ` ${called}` : ""}${input.lane && input.lane !== "standard" ? ` (${input.lane} lane)` : ""}`
-  const callerFolder = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
   // A folder that holds several repositories (a coordinator's): the brief's `repo` says which one.
   const own = input.repo && callerFolder ? path.resolve(callerFolder, input.repo) : callerFolder
   const ownThere = Boolean(own && fs.statSync(own, { throwIfNoEntry: false })?.isDirectory())
@@ -619,7 +636,9 @@ export async function delegate(ctx, live, provider, input, context, log, transla
 
   const leftOut = (what) => (inCopy() ? `That repository's own settings for coding agents (${what.what}) were left out.` : leftNote(what))
 
-  const start = async () => {
+  const start = async (pick) => {
+    row = pick
+    time = timeOn(row)
     if (until && until <= Date.now()) throw new NotDelegated(`the person needed it by ${input.until.trim()}, and it was still waiting in line then`)
     // It may have waited in line, and they may have changed; so may the copies.
     const before = folder
@@ -646,7 +665,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
       title: displayName(input.job, input.lane, { name: called, topic }),
-      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, ...(task ? { task } : {}), ...(context.callID ? { call: context.callID } : {}), depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, ...(task ? { task } : {}), ...(context.callID ? { call: context.callID } : {}), depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(input.private ? { private: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode
@@ -695,19 +714,29 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   }
   const go = async () => {
     let queued = false
-    const starting = () => start().catch(async (error) => {
+    const starting = (pick) => start(pick.row).catch(async (error) => {
       if (queued && error instanceof NotDelegated) await tell(failed(error))
       throw error
     })
-    const admitted = children ? children.admit(context.sessionID, starting, { model: pickId(row), rank: input.asked ? 2 : rank(context.sessionID) }) : { started: start() }
+    // How far their plans are, before one of them may take it (at most every five minutes, lib/hub.js).
+    if (overflow && !only && !input.private) await room?.look(callerFolder)
+    const first = row
+    const picks = () => {
+      const { rows } = choices()
+      return (rows.length ? rows : [first]).map((row) => ({ model: pickId(row), row }))
+    }
+    const admitted = children ? children.admit(context.sessionID, starting, { picks, minutes: ({ row }) => usually(row)?.middle ?? null, rank: input.asked ? 2 : rank(context.sessionID) }) : { started: start(row) }
     queued = Boolean(admitted.queued)
     if (admitted.queued) {
-      await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: admitted.running, max: children.max }).catch(() => {})
-      return `Queued ${name()}: ${admitted.running} jobs of this session are already running on ${runsOn(row)} (at most ${children.max} at once on one model; delegation.maxChildren in ghost.json). It starts when one of them finishes${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}, and its answer comes back here like the others.${longer}`
+      const { rows, not } = choices()
+      const why = [...rows.filter((other) => children.seat(pickId(other)) !== children.seat(pickId(first))).map((other) => ({ model: pickId(other), why: "its places are taken" })), ...not.map(({ rung, why }) => ({ model: rung, why }))]
+      await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: admitted.running, max: admitted.max, minutes: admitted.minutes, why }).catch(() => {})
+      return `Queued ${name()}: ${admitted.running} job${admitted.running === 1 ? " of this session is" : "s of this session are"} already running on ${runsOn(row)} (at most ${admitted.max} at once there now).${why.length ? ` Its other models: ${why.map(({ model, why }) => `${model}, ${why}`).join("; ")}.` : ""} It starts when a place opens${admitted.queued > 1 ? ` (${admitted.queued - 1} ahead of it)` : ""}${admitted.minutes ? `, in about ${admitted.minutes} min` : ""}, and its answer comes back here like the others.${longer()}`
     }
     const childID = await admitted.started
     const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
-    return `Started ${name()} on ${runsOn(row)}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer}${left ? ` ${leftOut(left)}` : ""}${stand ? (tree?.fresh ? ` It starts from the newest commit of ${stand.name} (${stand.commit.slice(0, 12)}), ${stand.behind} ahead of your checkout, which stays as it is: its change is \`git diff ${stand.commit.slice(0, 12)}...${tree.branch}\`.` : ` It starts at your checkout's commit, which is ${stand.behind} behind the newest of ${stand.name}: ${whyBehind("your")}.`) : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
+    const instead = pickId(row) === pickId(first) ? "" : `, because the places on ${runsOn(first)} are taken`
+    return `Started ${name()} on ${runsOn(row)}${instead}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer()}${left ? ` ${leftOut(left)}` : ""}${stand ? (tree?.fresh ? ` It starts from the newest commit of ${stand.name} (${stand.commit.slice(0, 12)}), ${stand.behind} ahead of your checkout, which stays as it is: its change is \`git diff ${stand.commit.slice(0, 12)}...${tree.branch}\`.` : ` It starts at your checkout's commit, which is ${stand.behind} behind the newest of ${stand.name}: ${whyBehind("your")}.`) : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
   }
   // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
   // Never for a copy: each commit's is another folder, and the job works without them.

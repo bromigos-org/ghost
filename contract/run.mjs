@@ -53,7 +53,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { connect, controlPaths, request } from "../packages/control/src/index.js"
 import { agentId, parseRung, qualify, resolve, resolveAll, ROLES } from "../packages/jobs/src/index.js"
-import { FANOUT_MS, LIMIT_SHAPES, SEARCH_PROBE, startFakeModel } from "./fake-model.mjs"
+import { createCarry } from "../adapters/opencode/lib/carry.js"
+import { FANOUT_MS, FULL, LIMIT_SHAPES, SEARCH_PROBE, startFakeModel } from "./fake-model.mjs"
 import { leftoverSecrets, makeBundle, readCodex, readGhost, toClaudeCode, toGhostText } from "../packages/transfer/src/index.js"
 import { codexFixture, GH_TOKEN, OPENAI_KEY, sessionHome } from "../packages/transfer/test/fixtures.js"
 import { mirrorSessionId } from "../packages/transfer/src/index.js"
@@ -364,6 +365,7 @@ export async function runContract(channel = "pin", { keep = false, log = console
     // 8. Fan-out: one Lead reply with three delegate calls runs the three jobs at the same time, each on
     //    its own model.
     await fanoutChecks({ check, api, model, expected, messagesText, log })
+    await fullChecks({ check, api, model, expected, messagesText, eventsDir, stream: () => fetch(`${base}/api/event`, { headers: auth }) })
     //    and in a git repository, a Builder child works in a git worktree of its own.
     await worktreeChecks({ check, sandbox, project, home, runtime, model })
 
@@ -426,6 +428,47 @@ async function fanoutChecks({ check, api, model, expected, messagesText, log }) 
   check("the three jobs run at the same time", together, spread === null ? "a child never asked its model" : `started within ${spread} ms; all three answered ${wall} ms after the first started (each takes ${FANOUT_MS} ms)`)
   check("all three answers come back to the Lead", done)
   return { leadID, firsts }
+}
+
+// More jobs in one reply than your own model has places for (lib/carry.js: six): the next go to the next model of their
+// chain, private ones wait and stay, and all of them come back. The places a model has follow OpenCode's own events of
+// each answer, so their shape is checked here too.
+async function fullChecks({ check, api, model, expected, messagesText, eventsDir, stream }) {
+  const steps = []
+  const listening = await stream()
+  void (async () => {
+    let text = ""
+    const decoder = new TextDecoder()
+    for await (const chunk of listening.body) {
+      text += decoder.decode(chunk, { stream: true })
+      const lines = text.split("\n")
+      text = lines.pop()
+      for (const line of lines) if (line.startsWith("data:") && line.includes("session.step.")) steps.push(JSON.parse(line.slice(5)))
+    }
+  })().catch(() => {})
+  const lead = await api("POST", "/api/session", { agent: "lead", title: "contract: full" })
+  const leadID = lead.data?.id ?? lead.id
+  await api("POST", `/api/session/${leadID}/prompt`, { text: "FULL-PROBE: more jobs than places" })
+  const done = await until("the Lead's answer after all of them", async () => ((await messagesText(leadID)) ?? "").includes("FULL-DONE"), { timeout: 90_000 }).catch(() => false)
+  await listening.body.cancel().catch(() => {})
+  const own = expected.find((row) => row.job === "scout").model
+  const asked = model.requests.filter((r) => /^FULL-ANSWER/.test(r.answer?.text ?? ""))
+  const at = (moment) => asked.filter((r) => r.model === own && r.at <= moment && (r.done ?? Infinity) > moment).length
+  const most = Math.max(0, ...asked.map((r) => at(r.at)))
+  const events = readEvents(eventsDir, leadID, { limit: Infinity }).events
+  const handed = events.filter((e) => e.type === "job.delegated").map((e) => e.data)
+  const queued = events.filter((e) => e.type === "job.queued").map((e) => e.data)
+  const elsewhere = handed.filter((job) => job.model !== own)
+  check("a job whose model has no place left runs on the next model of its chain", elsewhere.length >= 1 && elsewhere.every((job) => job.model.startsWith("chatgpt-small") && !job.brief.private) && most <= 6 && most > 3, `${most} at once on ${own}; ${elsewhere.length} on ${[...new Set(elsewhere.map((job) => job.model))].join(", ") || "no other"}`)
+  check("a private job waits for your own model, and the line says so", queued.length >= 1 && handed.filter((job) => job.brief.private).every((job) => job.model === own) && queued.every((job) => job.model === own && job.max === 6 && Array.isArray(job.why)), `${queued.length} waited`)
+  // The same events, in ghost's own reading of them: ten answers that each kept it waiting are two places fewer.
+  const heard = []
+  const carry = createCarry({ seatOf: (ref) => (heard.push(ref.id), ref.id === own ? "own" : null) })
+  const slow = steps.map((event) => (event.type === "session.step.started" ? { ...event, data: { ...event.data, started: event.data.started - 20_000 } } : event))
+  for (const again of ["a", "b"]) for (const event of slow) carry.heard({ ...event, data: { ...event.data, assistantMessageID: `${again}${event.data.assistantMessageID}` } })
+  const waits = steps.filter((event) => event.type === "session.step.first-token").map((event) => event.created - steps.find((one) => one.type === "session.step.started" && one.data.assistantMessageID === event.data.assistantMessageID)?.data.started)
+  check("OpenCode says of each answer which model gave it, when it began and its first word, and how much it wrote", heard.includes(own) && carry.limit("own") < 6 && waits.some((ms) => ms >= FANOUT_MS * 0.8 && ms < FANOUT_MS * 4) && steps.some((event) => event.type === "session.step.ended" && Number.isFinite(event.data.tokens?.output)), `${steps.length} events, first words after ${Math.min(...waits)} to ${Math.max(...waits)} ms, places ${carry.limit("own")}`)
+  check("every one of them comes back to the Lead", done && handed.length === FULL, `${handed.length} of ${FULL} started`)
 }
 
 // A Lead in a git repository hands work to the Builder: the Builder's session runs in a new git worktree on

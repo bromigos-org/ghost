@@ -3,12 +3,13 @@ import { test } from "node:test"
 import { createGuardRunner } from "../lib/guard.js"
 import { createEventLog, memorySink } from "../../../packages/session/src/index.js"
 
-function rig(options = {}) {
+function rig(options = {}, info = null) {
   const sink = memorySink()
   const log = createEventLog({ sinks: [sink] })
   const calls = []
   const ctx = {
     session: {
+      get: async () => info,
       prompt: async ({ sessionID, text }) => calls.push(sessionID === "s1" ? ["prompt", text] : ["prompt", text, sessionID]),
       synthetic: async ({ sessionID, text }) => calls.push(sessionID === "s1" ? ["prompt", text] : ["prompt", text, sessionID]),
       switchModel: async ({ model }) => calls.push(["switch", model.id]),
@@ -42,6 +43,16 @@ test("a session started in redirect mode keeps the old ladder while the install 
   await r.loop()
   assert.deepEqual(r.events("run.guarded").map((e) => e.data.action), ["redirect", "stop"])
   assert.match(r.events("note").at(-1).data.text, /, and changing approach and a stronger model did not help\./)
+})
+
+test("private work is never escalated: it stays on your own models, and is stopped instead", async () => {
+  const r = rig({ mode: "redirect" }, { data: { metadata: { ghostShift: { private: true } } } })
+  await r.emit("session.started", { job: "builder", lane: "quick", model: "local" })
+  await r.loop()
+  await r.loop()
+  await r.runner.idle()
+  assert.deepEqual(r.events("run.guarded").map((e) => e.data.action), ["redirect", "stop"])
+  assert.ok(!r.calls.some(([what]) => what === "switch"))
 })
 
 test("in redirect mode a loop is redirected, then escalated to a stronger model of the job's chain, then stopped", async () => {

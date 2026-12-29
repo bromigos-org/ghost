@@ -11,6 +11,8 @@ import {
   cardOf,
   companyView,
   createCompanyFeed,
+  createPlanRoom,
+  noRoom,
   healthOf,
   heldOf,
   livePerDay,
@@ -704,6 +706,40 @@ const PLANS = { schema: 1, plans: [
   { id: "copilot-max", family: "copilot", name: "Copilot, Max", state: "available", estimate: true, as_of: "2026-12-21T20:50:00Z", windows: [{ kind: "month", unit: "credits", used: 13350, limit: 20000, used_pct: 67, resets_at: "2027-01-01T00:00:00Z" }] },
   { id: "lab-model", family: "lab", name: "The lab's models", state: "available", free: true, windows: [{ kind: "week", unit: "runs", used: 93 }] },
 ] }
+
+test("whether a plan has room for more: by its pace, one account with room is enough, and nothing is guessed", async () => {
+  assert.equal(noRoom(PLANS.plans, "chatgpt", NOW), null)
+  const at = (used, more = {}) => ({ ...PLANS.plans[1], windows: [{ ...PLANS.plans[1].windows[0], used_pct: used }], ...more })
+  assert.equal(noRoom([at(38)], "chatgpt", NOW), null, "ten points past its pace is still fine")
+  assert.equal(noRoom([at(39)], "chatgpt", NOW), "ahead of its pace: 39% used, 28% of its week gone")
+  assert.equal(noRoom([at(100)], "chatgpt", NOW), "used up for now")
+  assert.equal(noRoom([at(39), at(20)], "chatgpt", NOW), null)
+  assert.equal(noRoom([at(90, { as_of: "2026-12-20T00:00:00Z" })], "chatgpt", NOW), null, "an old reading")
+  assert.equal(noRoom(PLANS.plans, "some-key", NOW), null)
+  assert.equal(noRoom(null, "chatgpt", NOW), null)
+})
+
+test("a plan's reading is asked for once in five minutes, waited for a moment, and missing without an account", async () => {
+  const dir = tempDir("ghost-room-")
+  const configFile = path.join(dir, "ghost.json")
+  fs.writeFileSync(configFile, JSON.stringify({ account: { store: "https://store.example" }, company: "acme" }))
+  let clock = NOW
+  const asked = []
+  const answer = { plans: [{ ...PLANS.plans[1], windows: [{ ...PLANS.plans[1].windows[0], used_pct: 80 }] }] }
+  const room = createPlanRoom({ env: {}, configFile, now: () => clock, token: async () => ({ token: "x", who: "me" }), fetchImpl: async (url) => (asked.push(url), Response.json(answer)) })
+  assert.equal(room.why(dir, "chatgpt"), null, "nothing read yet")
+  await Promise.all([room.look(dir), room.look(dir)])
+  await room.look(dir)
+  assert.deepEqual(asked, ["https://store.example/v1/plans?companies=acme"])
+  assert.match(room.why(dir, "chatgpt"), /^ahead of its pace/)
+  clock += 6 * 60_000
+  await room.look(dir)
+  assert.equal(asked.length, 2)
+  fs.writeFileSync(configFile, "{}")
+  await room.look(dir)
+  assert.equal(asked.length, 2)
+  assert.equal(room.why(dir, "chatgpt"), null)
+})
 
 test("the writers' room from the store's subscriptions: Copilot by its month of credits against the month's pace", () => {
   const view = companyView({ stats: STATS, command: COMMAND, plans: PLANS, company: "acme", now: NOW })

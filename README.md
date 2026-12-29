@@ -144,8 +144,9 @@ reset.
 
 The Lead hands out three goals in one reply, and the Scout, the Researcher and a quick Builder run at the
 same time, each on its job's model. The Builder works in a git worktree of its own on a `ghost/` branch,
-so jobs that write never share a checkout. At most three jobs run at once on one model per session by default; set
-`delegation.maxChildren` in `ghost.json` to change that. What you asked for goes first in the line.
+so jobs that write never share a checkout. On your own model as many run at once as its server carries, six at first;
+on a plan's model three. When a model is full, a job takes the next one of its chain that has room, or waits, and the
+Lead says why and about how long. What you asked for goes first in the line; private work never leaves your own models.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/media/fanout-dark-still.svg">
@@ -228,7 +229,7 @@ Everything lives in `~/.config/ghost-shift/ghost.json`, and all of it is optiona
 | Rungs marked `CC:` (optional) | `claude`. `ghost setup --claude` lets them run on the Claude Code you installed and signed in to, the Lead's when your ChatGPT plan runs out; `--lead` puts the Lead on it first, `--account FOLDER` another plan of yours that takes over when one runs out. Off until you set it ([docs/claude-code.md](docs/claude-code.md)) |
 | Plan and server fallback | `fallover`. `false` turns it off; `probeMs` says how often a server that is down is asked again |
 | Loop guard and claim checks | `guard`. `mode` is `stop_first` (the default: stop at the first loop), `redirect` or `off`; `false` turns it all off |
-| How many jobs run at once | `delegation.maxChildren` (3 by default), counted per model. A `delegate` call past that is queued and starts when one of them finishes ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
+| How many jobs run at once | By itself: what your own server carries (three to twelve), three on a plan's model; past that a job goes to its next model or waits. `delegation.maxChildren` sets one number for every model, `delegation.overflow: false` makes jobs wait for their first model ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | A git worktree for each job that writes code | `delegation.worktrees` (on by default). `false` has the job work in the Lead's folder instead ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | How long a claimed task lasts | `tasks.claimMs` (10 minutes by default). Anything the job's session does renews it, and a claim whose job went quiet is given back ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
 | When a review goes heavy | `review.lightMaxLines` (150 changed lines by default). Past it the Reviewer runs the checks and the Risk Reviewer is asked too ([docs/reference.md#the-jobs](docs/reference.md#the-jobs)) |
