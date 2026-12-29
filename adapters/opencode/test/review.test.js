@@ -16,12 +16,15 @@ const SYNC = { timeout: 60_000, killSignal: "SIGKILL" }
 const live = new Map(resolveAll({}).filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
 const brief = (extra = {}) => ({ job: "reviewer", goal: "Review the loader change.", deliverable: "A verdict.", scope: "The change only.", check: "npm test passes.", stopWhen: "One round.", ...extra })
 
-function setup(diff) {
+const pickFor = (engines) => (job, writer) => { const row = resolveAll({ writer, engines: new Set(engines) }).find((one) => one.job === job); return row.unavailable ? null : row }
+
+function setup(diff, { engines = ["claude-code"], get = async ({ sessionID }) => ({ id: sessionID, location: { directory: "/work/repo" } }) } = {}) {
   const created = []
   const prompts = []
   const ctx = {
     session: {
-      get: async ({ sessionID }) => ({ id: sessionID, location: { directory: "/work/repo" } }),
+      get,
+      move: async () => ({}),
       create: async (input) => (created.push(input), { id: `child_${created.length}` }),
       prompt: async (input) => (prompts.push(input), { id: "msg" }),
     },
@@ -29,9 +32,9 @@ function setup(diff) {
   const memory = memorySink()
   const log = createEventLog({ sinks: [memory] })
   const asked = []
-  const reviews = createReviews({ log, diffOf: async (folder, branch) => (asked.push([folder, branch]), diff) })
+  const reviews = createReviews({ log, diffOf: async (folder, branch) => (asked.push([folder, branch]), diff), events: (session) => memory.events.filter((event) => event.session === session) })
   log.subscribe((event) => reviews.seen(event))
-  const ask = (input = brief()) => delegate(ctx, live, "lab", input, { sessionID: "ses_lead", agent: "lead" }, log, null, null, { reviews })
+  const ask = (input = brief()) => delegate(ctx, live, "lab", input, { sessionID: "ses_lead", agent: "lead" }, log, null, null, { reviews, reviewer: pickFor(engines) })
   return { ask, created, prompts, memory, asked, log }
 }
 const file = (name, add, keep = ["// before"]) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1,${keep.length} +1,${keep.length + add.length} @@\n${keep.map((l) => ` ${l}`).join("\n")}\n${add.map((l) => `+${l}`).join("\n")}`
@@ -39,7 +42,7 @@ const file = (name, add, keep = ["// before"]) => `diff --git a/${name} b/${name
 test("a small change gets a light review: the Reviewer alone, told to read the change and its tests", async () => {
   const host = setup(file("src/list.js", ["  if (!rows.length) return []"]))
   const result = await host.ask()
-  assert.match(result.content, /^A light review \(1 changed line in 1 file, no risky path\)\.\nStarted the Reviewer/)
+  assert.match(result.content, /^A light review \(1 changed line in 1 file, no risky path\)\. Nothing here says which model wrote this change[^\n]*\nStarted the Reviewer/)
   assert.deepEqual(host.created.map((c) => c.agent), ["reviewer"])
   assert.match(host.prompts[0].text, /Review depth: light .*\nRead the change and its tests\. Do not run the checks/s)
   assert.match(host.prompts[0].text, /Reject a change that breaks rule test_faked/)
@@ -100,4 +103,62 @@ test("changeDiff reads a branch's own change against the folder's HEAD", (t) => 
     assert.match(diff, /^diff --git a\/b\.txt b\/b\.txt/)
     assert.doesNotMatch(diff, /a\.txt/)
   })
+})
+
+const built = (model, extra = {}) => ["ses_lead", "job.delegated", { child: "child_b", job: "builder", model, branch: "ghost/builder-1a2b3c", ...extra }]
+
+test("the reviewers run on another company's model than the writer, the one it finished on; both for a risky change", async () => {
+  const host = setup(file("src/auth/refresh.js", ["  token = renew(token)"]))
+  await host.log.emit(...built("chatgpt-main"))
+  const result = await host.ask(brief({ branch: "ghost/builder-1a2b3c" }))
+  assert.deepEqual(host.created.map((c) => [c.agent, c.model.id, c.metadata.ghostShift.writer]), [["reviewer", "opus-5.5", "chatgpt-main"], ["risk-reviewer", "opus-5.5", "chatgpt-main"]])
+  assert.doesNotMatch(result.content, /Nothing here says/)
+  await host.log.emit("child_b", "model.switched", { from: "chatgpt-main", to: "CC:opus-5.5", reason: "plan_limit" })
+  await host.ask(brief({ branch: "ghost/builder-1a2b3c" }))
+  assert.deepEqual(host.created.slice(2).map((c) => c.model.id), ["chatgpt-main", "chatgpt-deep"])
+})
+
+test("with no other company's model nobody reviews it, and the Lead hears why; a change of somebody else's goes by the Lead's word", async () => {
+  const host = setup(file("src/list.js", ["  x"]), { engines: [] })
+  await host.log.emit(...built("CC:opus-5.5"))
+  await host.ask(brief({ branch: "ghost/builder-1a2b3c" }))
+  assert.equal(host.created.at(-1).model.id, "chatgpt-main")
+  const none = setup(file("src/list.js", ["  x"]))
+  const said = await delegate({ session: { get: async () => ({ id: "ses_lead", location: { directory: "/work/repo" } }) } }, live, "lab", brief({ writer: "GPT-6.3 Astra" }), { sessionID: "ses_lead", agent: "lead" }, none.log, null, null, { reviewer: () => null })
+  assert.match(said.content, /^Not delegated: GPT \(GPT-6\.3 Astra\) wrote this change, and no model of another company can take the Reviewer's part now \(its models: CC:opus-5\.5, copilot-claude-deep, gemini-main\)/)
+  await none.ask(brief({ writer: "Claude Opus" }))
+  assert.equal(none.created.at(-1).model.id, "chatgpt-main")
+  await none.ask(brief({ writer: "GPT-6.3 Astra" }))
+  assert.equal(none.created.at(-1).model.id, "opus-5.5")
+  assert.match((await none.ask(brief({ writer: "Astra" }))).content, /can't tell which company's model that is/)
+  assert.match(validateBrief({ ...brief({ writer: "GPT" }), job: "builder" }).join(), /`writer` is for a review only/)
+})
+
+test("a review of a branch works in its own copy of it, and a co-author its commits name counts as the writer", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-review-"))
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "ghost-review-state-"))
+  const was = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  t.after(() => {
+    if (was === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = was
+    for (const at of [dir, state]) fs.rmSync(at, { recursive: true, force: true })
+  })
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" }, ...SYNC }).trim()
+  git("init", "-q", "-b", "main")
+  git("commit", "-q", "--allow-empty", "-m", "first")
+  git("checkout", "-qb", "theirs")
+  fs.writeFileSync(path.join(dir, "b.txt"), "b\n")
+  git("add", "b.txt")
+  git("commit", "-qm", "second\n\nCo-Authored-By: Claude Opus 5.6 <noreply@example.com>")
+  git("checkout", "-q", "main")
+  const host = setup(file("b.txt", ["b"]), { get: async ({ sessionID }) => ({ id: sessionID, location: { directory: dir } }) })
+  const { content } = await host.ask(brief({ branch: "theirs" }))
+  assert.match(content, /^A light review/)
+  const { model, metadata } = host.created.at(-1)
+  assert.deepEqual([model.id, metadata.ghostShift.writer], ["chatgpt-main", "Claude Opus 5.6"])
+  const { worktree } = metadata.ghostShift
+  assert.ok(worktree.startsWith(state) && fs.existsSync(path.join(worktree, "b.txt")), "its copy has the change")
+  assert.match(host.prompts.at(-1).text, new RegExp(`git diff ${git("rev-parse", "main").slice(0, 12)}\\.\\.\\.theirs[^]*Where you work: .*a copy of theirs of your own`))
+  assert.equal(git("branch", "--show-current"), "main")
 })

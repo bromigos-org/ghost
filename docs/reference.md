@@ -308,6 +308,17 @@ secrets, data migrations, deleting data, deployment and CI, and your own `review
 **heavy** review: the Reviewer runs the checks, and ghost starts the Risk Reviewer on the same brief; both
 must approve. Risky paths always go heavy.
 
+**Nobody reviews their own company's work.** ghost knows which model a job of the session wrote a branch on, and the
+reviewers run on another company's: what a GPT model wrote goes to Claude Code (`CC:opus-5.5`), what Claude wrote to GPT. That
+holds for a chain of your own, and when a plan runs out in the middle of a review. For a branch no job here wrote, ghost takes a
+model its commits name as co-author, else the one the Lead names (`writer`); with neither, the Lead is told that nothing says who
+wrote it. When no other company's model can run, no review starts and the Lead says so; `ghost doctor --models --check` shows
+who reviews what now, and what is missing. A model you name yourself for the review is taken, and the verdict says whose it is.
+
+**A review works in a copy.** Both reviewers get a git worktree of their own on the reviewed branch's last commit, where they read
+the change and run its tests, on Claude Code as on the gateway. They can't edit files or push, and the branch and your checkout stay
+as they are. A change that isn't committed is read in your folder.
+
 Both depths apply the rule against faked tests (`test_faked`: a test is weakened or faked, or a stand-in is
 more generous than the real thing). Before any reviewer is asked, ghost checks the diff for the cases that
 need no judgment: product code that answers exactly the input and answer its own new test checks

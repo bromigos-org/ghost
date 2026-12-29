@@ -34,6 +34,7 @@ export const DELEGATE_INPUT = {
     stopWhen: { type: "string", description: "What ends it: the result is there, or a named blocker, or ESCALATE. Name a time only when the person is waiting for the answer; an order cut short is paid for and has gaps." },
     until: { type: "string", description: "Only when the person said by when they need the answer: that time on their clock, such as `19:45`. The job is then ended at it, also when it gets on. Never a time of your own." },
     repo: { type: "string", description: "When this folder holds several git repositories: the one the job works in, as a path under this folder (such as `ghost` or `apps/web`). A job that writes code gets its own worktree from it; any other job starts in it. A repository ghost keeps a current copy of goes by its name there, also when this folder has no checkout of it: a job that only reads starts in the copy." },
+    writer: { type: "string", description: "Reviewer and Risk Reviewer only: the model that wrote the change, when no job of this session did and you know it, such as `Claude Opus` or `GPT-6.3 Astra`. A review never runs on a model of the writer's company; ghost knows who wrote its own jobs' branches." },
     branch: { type: "string", description: "Reviewer and Risk Reviewer only: the branch to review, as the job that wrote it named it. ghost sizes the review from its diff against this folder's HEAD; without it, the newest branch a job brought back, else this folder's uncommitted change." },
   },
   required: ["job", "goal", "deliverable", "scope", "check", "stopWhen"],
@@ -90,6 +91,7 @@ export function validateBrief(input, { depth = 0, callerJob = null } = {}) {
   }
   if (brief.branch !== undefined && (!REVIEW_JOBS.includes(brief.job) || typeof brief.branch !== "string" || !/^[\w./-]+$/.test(brief.branch) || brief.branch.startsWith("-")))
     problems.push("`branch` is for a review only: a branch name such as ghost/builder-1a2b3c")
+  if (brief.writer !== undefined && (!REVIEW_JOBS.includes(brief.job) || typeof brief.writer !== "string" || !brief.writer.trim())) problems.push("`writer` is for a review only: the model that wrote the change, such as `Claude Opus`")
   if (brief.repo !== undefined && (typeof brief.repo !== "string" || !brief.repo.trim() || brief.repo.startsWith("/") || brief.repo.split(/[\\/]/).includes("..")))
     problems.push("`repo` is a path under this folder, such as ghost or apps/web")
   if (brief.topic !== undefined && typeof brief.topic !== "string") problems.push("`topic` is two to five words, such as `How to attach pictures`")

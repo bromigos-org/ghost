@@ -26,6 +26,9 @@ import path from "node:path"
 import {
   agentId,
   chainOf,
+  companyName,
+  companyNamed,
+  companyOf,
   displayName,
   fromAgentId,
   getJob,
@@ -111,9 +114,9 @@ export const TOOL = "delegate"
 //              default 20; 0 for none)
 //   company, companyFolders: which company a mirrored session's project belongs to (ghost.json; else
 //              GHOST_COMPANY, else "personal"; packages/transfer/src/mirror.js)
-export function liveRows(available, options = {}, down = null, spent = null) {
+export function liveRows(available, options = {}, down = null, spent = null, writer = null) {
   const names = serverMap(options).names
-  const rows = resolveAll({ available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}), ...(spent ? { spent } : {}) })
+  const rows = resolveAll({ writer, available, engines: new Set(options.engines ?? []), chains: (typeof options.fallover === "object" && options.fallover?.chains) || {}, models: options.models ?? {}, servers: names, ...(down?.size ? { down } : {}), ...(spent ? { spent } : {}) })
   return new Map(rows.filter((row) => !row.unavailable).map((row) => [agentId(row.job, row.lane), row]))
 }
 
@@ -256,6 +259,8 @@ export async function setup(ctx) {
   const spent = () => hub.fallover?.spent() ?? null
   let live = liveRows(routes, options, down(), spent())
   const log = hub.log
+  // A review's own pick: never a model of the writer's company (packages/jobs routing.js).
+  const reviewer = (job, writer) => liveRows(routes, options, down(), spent(), writer).get(agentId(job)) ?? null
   const named = (job, lane, name) => namedRow(ctx, { available: routes, options, servers }, job, lane, name)
   const detach = await hub.attach({ ctx, live: () => live, routes: () => routes })
   // A server went down or answers again, or a remembered plan is no longer held: re-pick each agent's model, then
@@ -301,7 +306,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest go to the job's next model or wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
         input: delegateInput(hub.usual.said([...live.values()].map((row) => ({ name: displayName(row.job, row.lane), job: row.job, lane: row.lane, model: pickId(row) })))),
         options: { codemode: false },
-        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt, room: hub.room, overflow: options.delegation?.overflow !== false, isOwn: hub.isOwn }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, reviewer, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt, room: hub.room, overflow: options.delegation?.overflow !== false, isOwn: hub.isOwn, models: options.models ?? {} }),
       })
       // More words to a job it handed out before (lib/onward.js).
       editor.add({
@@ -543,7 +548,7 @@ export async function moveSession(ctx, sessionID, directory) {
 const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null, room = null, overflow = true, isOwn = () => false } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, reviewer = null, reviewed = null, writer = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null, room = null, overflow = true, isOwn = () => false, models = {} } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -551,11 +556,12 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, rank, named, names, worktrees, relay, servers, person, lab, usual, copies, companyAt, room, overflow, isOwn, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, reviewer, reviewed: plan.branch, writer: plan.writer, person, lab, usual, copies, companyAt, room, overflow, isOwn, models, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
-    if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).\n${first.content}` }
+    const unsure = plan.writer || input.writer ? "" : " Nothing here says which model wrote this change, so the reviewer may be its own company's: if you know it, ask again with `writer`."
+    if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).${unsure}\n${first.content}` }
     const second = await delegate(ctx, live, provider, { ...input, job: "risk-reviewer", model: undefined }, context, log, translator, fallover, more)
-    return { content: `A heavy review (${plan.sized.why.join("; ")}): the Reviewer runs the checks, and the Risk Reviewer reviews it too; both must approve.\n${first.content}\n${second.content}` }
+    return { content: `A heavy review (${plan.sized.why.join("; ")}): the Reviewer runs the checks, and the Risk Reviewer reviews it too; both must approve.${unsure}\n${first.content}\n${second.content}` }
   }
   // A job is OpenCode's child, and also says its depth in its metadata (a job of an older ghost, or one in a
   // worktree on an OpenCode that cannot move sessions, is not a child: lib/relay.js).
@@ -565,8 +571,14 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   if (problems.length) return { content: `Not delegated:\n- ${problems.join("\n- ")}` }
 
   const key = agentId(input.job, input.lane)
+  const review = REVIEW_JOBS.includes(input.job)
+  writer ??= (review && input.writer?.trim()) || null
+  const wrote = companyOf(writer, models)
+  if (writer && writer === input.writer?.trim() && !companyNamed(writer)) return { content: `Not delegated: \`writer\` is "${writer}", and ghost can't tell which company's model that is, so not who may review it either. Name the company with it, such as "Claude Opus" or "GPT-6.3 Astra".` }
+  // What this job runs on by itself.
+  const usualPick = () => (wrote && reviewer ? reviewer(input.job, writer) : live.get(key))
   // A plan that ran out is skipped for new work too, until it resets.
-  let row = fallover ? fallover.current(input.job, input.lane, live.get(key)) : live.get(key)
+  let row = fallover ? fallover.current(input.job, input.lane, usualPick(), writer) : usualPick()
   const entry = getJob(input.job)
   // The model the person named, never another in its place: when the job can't run on it, the Lead is told.
   if (input.model && named) {
@@ -580,15 +592,19 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   // one takes it (lib/fallover.js `choices`). The one the person named stays the only one; private work has only their own.
   const only = Boolean(input.model && named)
   const choices = () => {
-    const at = only ? row : fallover ? fallover.current(input.job, input.lane, live.get(key)) : live.get(key)
+    const at = only ? row : fallover ? fallover.current(input.job, input.lane, usualPick(), writer) : usualPick()
     if (only || !fallover || !(overflow || input.private)) return { rows: at && !(input.private && !isOwn(pickId(at))) ? [at] : [], not: [] }
-    const found = fallover.choices(input.job, input.lane, at, { own: Boolean(input.private), room: (plan) => room?.why(callerFolder, plan) ?? null })
+    const found = fallover.choices(input.job, input.lane, at, { own: Boolean(input.private), writer, room: (plan) => room?.why(callerFolder, plan) ?? null })
     return overflow ? found : { rows: found.rows.slice(0, 1), not: [] }
   }
   if (input.private && row) {
     const asked = row
     row = choices().rows[0] ?? null
     if (!row) return { content: `Not delegated: this work is private, and ${only ? `${runsOn(asked)} is not one of the person's own models` : `the ${entry.name} has none of the person's own models to run on now`}. Leave \`private\` out only when the person agrees.` }
+  }
+  if (!row && wrote) {
+    const { skipped } = resolve(input.job, { writer, available: new Set(), models })
+    return { content: `Not delegated: ${companyName(wrote)} (${writer}) wrote this change, and no model of another company can take the ${entry.name}'s part now (its models: ${skipped.map(({ rung }) => rung).filter((rung) => companyOf(rung, models) !== wrote).join(", ") || "none of its models is another company's"}). ghost doctor --models --check says why. Nobody of ${companyName(wrote)}'s reviews it in their place: tell the person.` }
   }
   if (!row) {
     const all = resolveAll({}).find((r) => agentId(r.job, r.lane) === key)
@@ -654,9 +670,11 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     if (gone) throw new NotDelegated(gone)
     if (folder !== before) left = null
     if (!left && folder !== callerFolder) left = needsYes(topOf())
-    const makes = (writes && worktrees) || left
+    // A review of a branch works in a copy of that branch: its tests run on the change, and nothing it does reaches the branch.
+    const at = review && reviewed && worktrees ? reviewed : null
+    const makes = (writes && worktrees) || at || left
     stand = writes && seen.length && !inCopy() ? await copies.stand(seen, folder, wanted) : null
-    tree = makes ? await makeWorktree(folder, { job: input.job, lane: input.lane, from: stand && !stand.own ? stand : null }) : null
+    tree = makes ? await makeWorktree(folder, { job: input.job, lane: input.lane, from: stand && !stand.own ? stand : null, ...(at ? { at } : {}) }) : null
     if (!left && !tree?.directory && folder !== callerFolder) left = needsYes(folder)
     if (left && !tree?.directory) throw new NotDelegated(`${left.why}. They can't be left out for one job there: ${tree?.none}`)
     // Where in it the job works: a job that writes code at its top, another in the folder it was sent to.
@@ -673,7 +691,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       agent: key,
       model: servers ? servers.ref(row) : { providerID: provider, id: row.model },
       title: displayName(input.job, input.lane, { name: called, topic }),
-      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, ...(task ? { task } : {}), ...(context.callID ? { call: context.callID } : {}), depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(input.private ? { private: true } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
+      metadata: { ghostShift: { job: input.job, lane: input.lane ?? null, name: called, topic, ...(task ? { task } : {}), ...(context.callID ? { call: context.callID } : {}), depth: 1, caller: context.sessionID, model: pickId(row), ...(lab ? { lab: true } : {}), ...(input.private ? { private: true } : {}), ...(writer ? { writer } : {}), ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}) } },
     }
     // Every job is OpenCode's own child of the caller, so OpenCode counts it as the caller's background work:
     // its answer wakes the caller when it finishes, and `ghost run` waits for it before it exits. OpenCode
@@ -706,13 +724,14 @@ export async function delegate(ctx, live, provider, input, context, log, transla
         model: pickId(row),
         skipped: row.skipped,
         brief: input,
+        ...(writer ? { writer } : {}),
         ...(time ? { minutes: time.minutes, most: time.most } : {}),
         ...(until ? { until: new Date(until).toISOString() } : {}),
         ...(tree?.directory ? { worktree: tree.directory, branch: tree.branch } : {}),
       })
       .catch(() => {})
     const first = copiesNote(seen, inCopy() && !writes ? { start: wanted, own: ownThere ? own : null } : {})
-    const text = renderBrief(input, { name: called, time, first }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null, stand, why: stand && whyBehind("the Lead's") }) : `Where you work: ${place}, a copy of the repository at its last commit.`}` : stand ? `\nWhere you work: ${folder}, the Lead's own checkout. ${behindNote(stand, whyBehind("the Lead's"))}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
+    const text = renderBrief(input, { name: called, time, first }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null, stand, why: stand && whyBehind("the Lead's") }) : `Where you work: ${place}, ${review && reviewed && worktrees ? `a copy of ${reviewed} of your own: run the checks there` : "a copy of the repository at its last commit"}. Commit nothing and push nothing.`}` : stand ? `\nWhere you work: ${folder}, the Lead's own checkout. ${behindNote(stand, whyBehind("the Lead's"))}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID
@@ -750,7 +769,8 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const childID = await admitted.started
     const place = tree?.directory ? ` in its own worktree ${tree.directory} (branch ${tree.branch})` : writes && worktrees && tree?.none ? ` in ${folder === callerFolder ? "this folder" : folder} (no worktree: ${tree.none}${tree.none === "not a git repository" && !input.repo ? "; when this folder holds several repositories, name the job's with `repo`" : ""})` : ""
     const instead = pickId(row) === pickId(first) ? "" : `, because the places on ${runsOn(first)} are taken`
-    return `Started ${name()} on ${runsOn(row)}${instead}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${longer()}${left ? ` ${leftOut(left)}` : ""}${stand ? (tree?.fresh ? ` It starts from the newest commit of ${stand.name} (${stand.commit.slice(0, 12)}), ${stand.behind} ahead of your checkout, which stays as it is: its change is \`git diff ${stand.commit.slice(0, 12)}...${tree.branch}\`.` : ` It starts at your checkout's commit, which is ${stand.behind} behind the newest of ${stand.name}: ${whyBehind("your")}.`) : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
+    const same = wrote && companyOf(pickId(row), models) === wrote ? ` The person named that model, and ${companyName(wrote)} wrote the change too: say so with its verdict.` : ""
+    return `Started ${name()} on ${runsOn(row)}${instead}${place} (session ${childID}). Its answer comes back to this session when it finishes, even after your turn ends; carry on meanwhile or end your turn. Do not check on it${tree?.directory && writes ? " (your folder does not show its changes; they are on its branch)" : ""}. When something is missing in it, go on with this same job (continue_job).${same}${longer()}${left ? ` ${leftOut(left)}` : ""}${stand ? (tree?.fresh ? ` It starts from the newest commit of ${stand.name} (${stand.commit.slice(0, 12)}), ${stand.behind} ahead of your checkout, which stays as it is: its change is \`git diff ${stand.commit.slice(0, 12)}...${tree.branch}\`.` : ` It starts at your checkout's commit, which is ${stand.behind} behind the newest of ${stand.name}: ${whyBehind("your")}.`) : ""}${inCopy() && !writes ? ` It reads ${wanted} as it is now, not a checkout in this folder.` : ""}`
   }
   // Somebody is at the screen: they are asked, once for these settings, and only this job waits for the answer.
   // Never for a copy: each commit's is another folder, and the job works without them.

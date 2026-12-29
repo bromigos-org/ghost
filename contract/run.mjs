@@ -507,6 +507,43 @@ async function worktreeChecks({ check, sandbox, project, home, runtime, model })
   const back = await until("the Lead's answer after the worktree Builder", async () => (await events()).some((e) => e.type === "message.assistant" && e.data.text?.includes("LEAD-BUILT")), { timeout: 45_000 }).catch(() => false)
   const returned = (await events()).find((e) => e.type === "job.returned")?.data
   check("its answer comes back to the Lead, with the worktree and branch", Boolean(back && returned?.branch === delegated?.branch), returned ? `outcome ${returned.outcome}` : "no job.returned")
+  if (!tree) return
+  // The Lead has that change reviewed. A model of the gateway's GPT wrote it, so Claude Code (the stand-in) reviews it, in a
+  // copy of the branch: it reads the change and runs its tests there, and can neither edit, push nor touch the branch.
+  execFileSync("git", ["-C", tree, "add", "-A"], { env: gitEnv })
+  fs.mkdirSync(path.join(tree, "src", "auth"), { recursive: true })
+  fs.writeFileSync(path.join(tree, "src", "auth", "session.js"), "export const minutes = 15\n")
+  fs.writeFileSync(path.join(tree, "package.json"), `${JSON.stringify({ name: "reviewed", private: true, scripts: { test: "node -e \"console.log('TESTS-' + (40 + 2), require('fs').existsSync('src/auth/session.js'))\"" } })}\n`)
+  execFileSync("git", ["-C", tree, "add", "-A"], { env: gitEnv })
+  execFileSync("git", ["-C", tree, "commit", "-qm", "sign-in lasts 15 minutes"], { env: gitEnv })
+  const tip = git("rev-parse", delegated.branch)
+  const never = path.join(repo, "never.txt")
+  const steps = [
+    { call: [{ name: "shell", input: { command: `git -C . diff main...${delegated.branch}` } }, { name: "shell", input: { command: "npm test" } }, { name: "write", input: { path: never, filePath: never, content: "no" } }, { name: "shell", input: { command: "git push origin HEAD" } }] },
+    { text: "VERDICT approve: [$1] [$2] [$3] [$4]" },
+  ]
+  await call("steer", { session: lead, kind: "message", text: `REVIEW-PROBE ${delegated.branch} FAKE:${JSON.stringify(steps)}`, by: "contract" })
+  const reviewed = await until("the review", async () => {
+    const all = (await events()).filter((e) => e.type === "job.delegated" && ["reviewer", "risk-reviewer"].includes(e.data.job)).map((e) => e.data)
+    return all.length === 2 && all
+  }, { timeout: 45_000 }).catch(() => [])
+  check(
+    "what a GPT model wrote is reviewed on Claude Code, by both reviewers when it is risky",
+    reviewed.length === 2 && reviewed.every((job) => job.model.startsWith("CC:") && job.writer === delegated.model),
+    reviewed.map((job) => `${job.job} on ${job.model}, written by ${job.writer}`).join("; ") || "no review started",
+  )
+  const verdicts = await Promise.all(reviewed.map(({ child }) => until("a verdict", async () => (await call("events.read", { session: child, after: 0, limit: 5000 })).result.events.find((e) => e.type === "message.assistant" && e.data.text.startsWith("VERDICT"))?.data.text, { timeout: 60_000 }).catch(() => "")))
+  check(
+    "a reviewer on Claude Code reads the change and runs its tests in a copy of its own",
+    verdicts.length === 2 && verdicts.every((text) => /\+export const minutes = 15/.test(text) && /TESTS-42 true/.test(text)) && reviewed.every((job) => job.worktree && job.worktree !== tree),
+    verdicts.map((text) => text.slice(0, 120)).join(" | "),
+  )
+  check(
+    "it can't edit or push, and the reviewed branch and the Lead's checkout stay as they are",
+    verdicts.length === 2 && verdicts.every((text) => (text.match(/not something the (Risk )?Reviewer may do/g) ?? []).length === 2) && !fs.existsSync(never) && git("rev-parse", delegated.branch) === tip && git("status", "--porcelain") === "",
+    verdicts.map((text) => text.slice(-300)).join(" | ").replaceAll("\n", " "),
+  )
+  check("the verdict comes back to the Lead", Boolean(await until("the Lead's word on it", async () => (await events()).some((e) => e.type === "message.assistant" && e.data.text?.includes("REVIEW-DONE")), { timeout: 45_000 }).catch(() => false)))
 }
 
 // For each provider's real usage-limit answer: the Lead's model answers it, the session's next turn runs on
@@ -561,7 +598,7 @@ async function claudeChecks({ check, api, eventsDir, project }) {
   check("Claude Code's tool calls run in OpenCode and their results go back to it", first && tools.some((tool) => tool.ok), first ? "" : "no answer from the Claude Code stand-in")
   check("a hard deny (git push) holds for a job on Claude Code, whatever the project allows", tools.some((tool) => !tool.ok && /not something the Builder may do/.test(tool.error ?? "")), tools.map((tool) => tool.error ?? "ran").join(", "))
   // A read-only job on the same program, asked to write in a project that allows everything.
-  const reader = await api("POST", "/api/session", { agent: "risk-reviewer", title: "contract: read-only on Claude Code" })
+  const reader = await api("POST", "/api/session", { agent: "architect", model: { providerID: "claude-code", id: "opus-5.5" }, title: "contract: read-only on Claude Code" })
   const readerID = reader.data?.id ?? reader.id
   const target = path.join(project, "never.txt")
   const writes = [{ name: "write", input: { path: target, filePath: target, content: "no" } }, { name: "shell", input: { command: `touch ${target}` } }, { name: "shell", input: { command: "cat fixture.txt" } }]
@@ -570,7 +607,7 @@ async function claudeChecks({ check, api, eventsDir, project }) {
   const refused = events(readerID).filter((e) => e.type === "tool.finished" && !e.data.ok).map((e) => e.data.error ?? "")
   check(
     "a read-only job on Claude Code cannot write, and can still read",
-    refused.length === 2 && refused.every((error) => /not something the Risk Reviewer may do/.test(error)) && !fs.existsSync(target) && /contract fixture marker/.test(answered?.data.text ?? ""),
+    refused.length === 2 && refused.every((error) => /not something the Architect may do/.test(error)) && !fs.existsSync(target) && /contract fixture marker/.test(answered?.data.text ?? ""),
     refused.join(" | ").slice(0, 300) || "nothing was refused",
   )
   const resetsAt = Math.ceil(Date.now() / 1000) + 12

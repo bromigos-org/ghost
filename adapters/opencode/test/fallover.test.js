@@ -171,3 +171,11 @@ test("ghost run learns that a session finished after its move, and only then", a
     delete process.env.GHOST_RUN_NOTE
   }
 })
+
+test("a review whose plan runs out never moves to the writer's company", async () => {
+  const r = rig({ agent: "reviewer", model: "copilot-claude-deep" })
+  r.sessions.s1.metadata = { ghostShift: { writer: "chatgpt-main" } }
+  await r.fallover.handle(failed("s1", QUOTA))
+  assert.deepEqual(r.calls[0], ["switch", "gemini-main"], "not chatgpt-main, the Reviewer's usual one")
+  r.fallover.close()
+})

@@ -252,7 +252,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   })
 
   // Reviews sized to their change (lib/review.js); it learns each job's returned branch from the stream.
-  hub.reviews = createReviews({ log, options: options.review ?? {} })
+  hub.reviews = createReviews({ log, options: options.review ?? {}, events: (session) => (options.events ? readEvents(options.events, session, { limit: Infinity }).events : []) })
   const offReviews = log.subscribe((event) => hub.reviews.seen(event))
 
   // A session whose plan runs out moves to the next model (lib/fallover.js); on unless `fallover: false`.

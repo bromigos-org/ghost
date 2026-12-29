@@ -29,7 +29,8 @@ Every tool a ghost job can reach has three labels, in `packages/jobs/src/tools.j
   `readOnly`, `readOnlyWeb` and `readOnlyRecords` (the Analyst's: it may also read GitHub's runs, pull requests
   and issues with `gh`). A read-only policy may reach only read-only tools, and `validateRegistry`
   checks that. The OpenCode adapter denies every other tool to such a job, whatever its other rules allow.
-  `readOnlyRun` writes no file but runs commands such as tests, so it is not a read-only job.
+  `readOnlyRun` writes no file but runs commands such as tests, so it is not a read-only job (the two reviewers and
+  Security).
 - **A shell that only searches.** Such a job's shell runs the commands listed in `packages/jobs/src/search.js`, alone,
   in a pipe or in a chain. A command that would write a file or start a program (`>`, `find -delete`, `rg --pre`,
   `git log --output`, a variable set on the way, ...) is refused with one sentence that names the plain way.

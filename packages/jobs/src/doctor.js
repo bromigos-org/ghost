@@ -2,9 +2,9 @@
 // job (and Builder lane) with the model it would run on right now.
 
 import { MARKS, TONE_ROLES } from "../../brand/src/index.js"
-import { displayName, ROLES } from "./registry.js"
+import { displayName, getJob, JOBS, POLICIES, ROLES } from "./registry.js"
 import { planOf } from "./plans.js"
-import { DEFAULT_SERVER, parseRung, qualify, resolveAll, served } from "./routing.js"
+import { chainOf, companyName, companyOf, DEFAULT_SERVER, parseRung, pickId, qualify, resolve, resolveAll, served } from "./routing.js"
 import { spentRungs } from "./spent.js"
 
 // gateway: { checked: boolean, models: string[] | null, error?: string, url? }
@@ -30,7 +30,8 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
       else down.add(name)
     }
   }
-  const rows = resolveAll({ available, engines, models, chains, servers: names, ...(down ? { down } : {}), spent: spentRungs(spent, { plans, models, servers: names }) })
+  const options = { available, engines, models, chains, servers: names, ...(down ? { down } : {}), spent: spentRungs(spent, { plans, models, servers: names }) }
+  const rows = resolveAll(options)
   const stateOf = (server) => (server === DEFAULT_SERVER ? gateway : servers?.[server])
   const upOf = (server) => {
     const state = stateOf(server)
@@ -47,7 +48,31 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
     { name: DEFAULT_SERVER, url: gateway.url ?? null, checked: Boolean(gateway.checked), up: upOf(DEFAULT_SERVER), models: gateway.models?.length ?? null, error: gateway.error ?? null },
     ...names.map((name) => ({ name, ...(servers[name]?.account ? { account: true } : {}), url: servers[name]?.url ?? null, checked: Boolean(servers[name]?.checked), up: upOf(name), models: servers[name]?.models?.length ?? null, error: servers[name]?.error ?? null })),
   ]
-  return { gateway, servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
+  return { gateway, reviews: reviewsOf(options), servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
+}
+
+// Who reviews what each company's models write now: every model a job that writes code may run on, by its company, and
+// what the reviewers would run on for it: [{ company, name, models, reviewer, risk, why }] (null: nobody; `why`: per rung).
+function reviewsOf({ spent, ...options }) {
+  const now = { ...options, exclude: spent } // out of its plan: nothing runs on it now, no reviewer either
+  const writers = new Map()
+  for (const { id, lanes, policy } of JOBS) {
+    if (POLICIES[policy].files !== "worktree") continue
+    for (const lane of lanes ? Object.keys(lanes) : [undefined])
+      for (const rung of chainOf(id, { lane, chains: options.chains })) {
+        const pick = resolve(id, { ...now, lane, chains: { [lane ? `${id}:${lane}` : id]: [rung] } })
+        if (pick.unavailable) continue
+        const company = companyOf(rung, options.models)
+        if (!writers.has(company)) writers.set(company, new Set())
+        writers.get(company).add(pickId(pick))
+      }
+  }
+  return [...writers].map(([company, models]) => {
+    const [writer] = models
+    const [reviewer, risk] = ["reviewer", "risk-reviewer"].map((job) => resolve(job, { ...now, writer }))
+    const id = (pick) => (pick.unavailable ? null : pickId(pick))
+    return { company, name: companyName(company), models: [...models], reviewer: id(reviewer), risk: id(risk), why: [...reviewer.skipped, ...risk.skipped].filter(({ rung }, at, all) => companyOf(rung, options.models) !== company && all.findIndex((one) => one.rung === rung) === at) }
+  })
 }
 
 const clock = (iso) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
@@ -168,6 +193,16 @@ export function formatDoctor(report, { unicode = true, paint = (_role, text) => 
   for (const { row, cells } of rows) {
     out.push(fit(line(cells, (cell) => `${mark(row.job)}${cell.slice(1)}`), columns))
     if (row.firstPass) out.push(paint("muted", fit(`  first pass: ${row.firstPass.model}, ${row.firstPass.may} only`, columns, 4)))
+  }
+  // Nobody reviews their own company's work.
+  if (report.reviews?.length) {
+    out.push("")
+    for (const one of report.reviews) {
+      const { name } = getJob("reviewer")
+      const missing = [one.reviewer ? null : name, one.risk ? null : getJob("risk-reviewer").name].filter(Boolean)
+      if (one.reviewer) out.push(fit(`what ${one.name} writes is reviewed by ${one.reviewer}${one.risk && one.risk !== one.reviewer ? `, and by ${one.risk} too when it is risky` : ""}`, columns, 2))
+      if (missing.length) out.push(fit(`NO ${missing.join(" and no ").toUpperCase()} for what ${one.name} writes${missing.length > 1 ? "" : one.reviewer ? " when it is risky" : ""}: no model of another company can run now (${one.why.map(({ rung, why }) => `${rung}: ${why}`).join("; ") || "their chains name none"})`, columns, 2))
+    }
   }
   if (report.unavailable.length) out.push("", fit(`unavailable now: ${report.unavailable.join(", ")}`, columns, 2))
   return out.join("\n")
