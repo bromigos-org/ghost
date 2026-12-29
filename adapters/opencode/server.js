@@ -663,6 +663,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       childID = alone?.id ?? alone?.data?.id
       relay?.watch(childID, { caller: context.sessionID, name: name(), from: displayName(input.job, null, { name: called }), job: input.job, tree })
     } else if (tree?.directory && writes) relay?.note(childID, { caller: context.sessionID, tree })
+    names?.created(context.sessionID, called, childID)
     await log
       ?.emit(context.sessionID, "job.delegated", {
         child: childID,
@@ -696,10 +697,11 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   const go = async () => {
     let queued = false
     const starting = () => start().catch(async (error) => {
+      if (called) names?.created(context.sessionID, called, null)
       if (queued && error instanceof NotDelegated) await tell(failed(error))
       throw error
     })
-    const admitted = children ? children.admit(context.sessionID, starting, { model: pickId(row), rank: input.asked ? 2 : rank(context.sessionID) }) : { started: start() }
+    const admitted = children ? children.admit(context.sessionID, starting, { model: pickId(row), rank: input.asked ? 2 : rank(context.sessionID) }) : { started: starting() }
     queued = Boolean(admitted.queued)
     if (admitted.queued) {
       await log?.emit(context.sessionID, "job.queued", { job: input.job, lane: input.lane ?? null, model: pickId(row), place: admitted.queued, running: admitted.running, max: children.max }).catch(() => {})

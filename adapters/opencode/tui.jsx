@@ -33,7 +33,7 @@ import { holdEpilogue } from "../../packages/brand/src/epilogue.js"
 import { goesThere, openedFor } from "./lib/opened.js"
 import { finished, markOfStop, pathOf, standing, stopsOf, stopsOfAll, trailsOf } from "./lib/trail.js"
 import { activityRows, answerEnd, compactionRows, endRows, markdowns, messageRows } from "./lib/rows.js"
-import { active, claimsIn, crewLines, crewWords, taskOf } from "./lib/crew.js"
+import { active, claimsIn, crewLines, crewWords, distinguish, taskOf } from "./lib/crew.js"
 import { activityRuns, callsOf, didOf, stepLines } from "./lib/doing.js"
 import { workLines } from "./lib/started.js"
 import { AWAY_MS, changesOf, fresh, LINES, lookOf, needsOf, remember, span } from "./lib/back.js"
@@ -116,7 +116,7 @@ function PromptLine(props) {
   const dims = useTerminalDimensions()
   const c = () => colours(props.context)
   const session = createMemo(() => (props.sessionID ? props.context.data.session.get(props.sessionID) : null))
-  const who = createMemo(() => whoOf(session()))
+  const who = createMemo(() => crewMember(props.context, session()))
   const model = createMemo(() => {
     const now = props.context.ui.model.current()
     return modelOf(props.context, session()?.model ?? (now ? { providerID: now.providerID, id: now.modelID } : null))
@@ -216,12 +216,18 @@ function keepsThoughts(context) {
 function crewOf(context, sessionID) {
   if (!sessionID) return []
   const root = context.data.session.root(sessionID)
-  return context.data.session
+  const rows = context.data.session
     .family(root)
     .filter((id) => id !== root)
     .map((id) => context.data.session.get(id))
     .filter(Boolean)
     .map((session) => ({ session, who: whoOf(session), status: context.data.session.status(session.id) }))
+  return distinguish(rows)
+}
+
+function crewMember(context, session) {
+  if (!session?.parentID) return whoOf(session)
+  return crewOf(context, session.id).find((row) => row.session.id === session.id)?.who ?? whoOf(session)
 }
 
 // How ghost ended one (lib/guard.js).
@@ -362,7 +368,7 @@ function Visit(props) {
   const c = () => colours(context)
   const data = context.data.session
   const root = data.root(id)
-  const who = whoOf(data.get(id))
+  const who = crewMember(context, data.get(id))
   const them = who.character ?? who.short
   for (const kind of [data.message, data.permission, data.form]) void kind.sync(id).catch(() => {})
   const messages = () => data.message.list(id) ?? []
@@ -530,14 +536,6 @@ function Helper(props) {
   const at = state === "working" || state === "waiting"
   const below = topic && (at || Bun.stringWidth(`${short} · ${topic} ${state}`) > RAIL - 2)
   const tone = { working: c().info, waiting: c().amberText, failed: c().red, "out of time": c().amberText, "got nowhere": c().amberText, stopped: c().ink3, done: c().done }[state]
-  if (props.times)
-    return (
-      <text fg={c().ink3} wrapMode="none">
-        <Mark context={props.context} mark={mark} />
-        <span style={{ fg: c().ink2 }}>{` ${short}`}</span>
-        {` ${props.times} times${props.early ? ` · ${props.early} stopped` : ""}`}
-      </text>
-    )
   return (
     <box onMouseUp={() => there() && props.visits.open(props.helper.id)} onMouseOver={() => hover(there())} onMouseOut={() => hover(false)} backgroundColor={over() ? c().s2 : undefined}>
       <text fg={c().ink3} wrapMode="none">
@@ -2549,7 +2547,7 @@ function EndLine(props) {
   const c = () => colours(props.context)
   const { message } = props
   const session = props.context.data.session.get(message.metadata.childID)
-  const who = session ? whoOf(session) : null
+  const who = session ? crewMember(props.context, session) : null
   const mark = who?.mark ?? markOf(message.metadata.agent)
   const words = ENDED[message.metadata.state] ?? "finished"
   return (

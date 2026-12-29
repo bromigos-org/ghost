@@ -171,7 +171,7 @@ export const JOBS = [
   }),
   job("scout", "Scout", {
     character: "Skye",
-    others: ["Finn", "Mae", "Theo", "Cleo", "Reid", "Wren", "Jude"],
+    others: ["Finn", "Mae", "Theo", "Cleo", "Reid", "Wren", "Jude", "Lark"],
     purpose: "Fast search inside our own code: where things are and what calls what. Short answers with paths.",
     chain: [LAB_SHORT, "chatgpt-small", "copilot-gpt-small", "copilot-claude-small", "gemini-small"],
     policy: "readOnly",
