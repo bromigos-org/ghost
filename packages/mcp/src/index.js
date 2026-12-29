@@ -17,6 +17,8 @@
 // A secret is never written into ghost.json by ghost: a header or variable that holds one is written as
 // {env:NAME}, which OpenCode fills from the environment ghost starts it with.
 
+export { createRepairNotes } from "./repair-notes.js"
+
 // The keys OpenCode 2.4 reads for a server (packages/schema/src/mcp.ts); nothing else is passed on.
 const OPENCODE_KEYS = {
   local: ["type", "command", "cwd", "environment", "disabled", "codemode", "timeout", "protocol", "pool"],
