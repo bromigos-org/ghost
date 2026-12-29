@@ -45,7 +45,10 @@ plan, and `copilot-gpt-main`, `copilot-gpt-deep`, `copilot-gpt-small`, `copilot-
 plan. `gemini-deep`, `gemini-main`, `gemini-long` and `gemini-small` spend Google's Gemini API on a paid key,
 by the token, so every chain names them after the plans: `gemini-deep` and `gemini-main` are a third
 review family (Gemini reviews and never writes), `gemini-long` reads up to a million tokens for the
-Researcher, and `gemini-small` takes quick background jobs when your own models and the plans cannot.
+Researcher, and `gemini-small` takes quick background jobs. On your gateway's key **no job goes there by itself**, not when every
+plan before it is spent or full: ghost says what can't run and when a plan is back. A chain of yours in
+`fallover.chains` ("When a plan runs out", below) that names the role uses it, and so does a Gemini key you connected with
+`ghost setup accounts`, or a model you name for the job.
 They share one plan in ghost's book (`gemini-api`): when the key's monthly budget or quota is spent, all four
 are skipped until it resets. Use a paid API key from your own cloud project: a personal sign-in is not
 meant for this, and a free key's prompts may be used to improve Google's products. Say which of your models plays each role in `~/.config/ghost-shift/ghost.json`:

@@ -8,7 +8,7 @@
 // own. An account is then a named server with no address (packages/servers): "openai/gpt-6.2-sol" in a chain, a plan
 // of its own that can run out, a line in the doctor.
 
-import { chainOf, claudeModel, getJob, JOBS, LAB_CODING, LAB_SHORT, resolve, served } from "../../jobs/src/index.js"
+import { billed, chainOf, claudeModel, getJob, JOBS, LAB_CODING, LAB_SHORT, resolve, served } from "../../jobs/src/index.js"
 import { serverNames } from "../../servers/src/index.js"
 
 // id: OpenCode's integration and provider. roles: the chains' roles this account plays, and with which pick.
@@ -139,7 +139,7 @@ export function withAccounts(user = {}, { gateway = false, live = null, claude =
     for (const lane of entry.lanes ? Object.keys(entry.lanes) : [undefined]) {
       const key = lane ? `${entry.id}:${lane}` : entry.id
       if (entry.strict || chains[key] || (!lane && chains[entry.id])) continue
-      const chain = chainOf(entry.id, { lane, chains: {} })
+      const chain = chainOf(entry.id, { lane, chains: {} }).filter((rung) => !billed(rung, models, names))
       const size = entry.primary ? "main" : sizeOf(chain)
       const has = new Set(chain.map((rung) => models[rung] ?? rung))
       const extra = offers.map(({ name, picks }) => `${name}/${pickFor(picks, size)}`).filter((rung) => !has.has(rung))

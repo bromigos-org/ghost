@@ -43,6 +43,12 @@ export function served(model, available) {
   return available.has(model) || (!model.includes(":") && available.has(`${model}:latest`))
 }
 
+// A key billed by the token on your gateway. Nothing goes there because the plans before it ran out or are full: only when a
+// chain in ghost.json names it, or you name the model. (One you connected in ghost itself is an account of yours: its role is
+// mapped to that account's server.)
+export const BILLED = "billed by use"
+export const billed = (rung, models = {}, servers = []) => rung.startsWith("gemini-") && parseRung(rung, models, servers).server === DEFAULT_SERVER
+
 // The role a model id plays under the `models` map (for plans and the lab rule), or null.
 export function roleOf(model, models = {}) {
   if (!model) return null
@@ -109,7 +115,12 @@ function pick(jobId, { lane, writer = null, available = null, engines = new Set(
   const wrote = companyOf(writer, models)
   const chain = chainOf(jobId, { lane, writerFamily: wrote && (COMPANY_NAMES[wrote] ? wrote : "open"), chains })
   const skipped = []
+  const own = chain === (chains[lane ? `${jobId}:${lane}` : jobId] ?? (lane ? undefined : chains[jobId]))
   for (const rung of chain) {
+    if (!own && billed(rung, models, servers)) {
+      skipped.push({ rung, why: BILLED })
+      continue
+    }
     if (wrote && companyOf(rung, models) === wrote) {
       skipped.push({ rung, why: `${companyName(wrote)} wrote the change` })
       continue

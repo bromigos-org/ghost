@@ -603,8 +603,9 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     if (!row) return { content: `Not delegated: this work is private, and ${only ? `${runsOn(asked)} is not one of the person's own models` : `the ${entry.name} has none of the person's own models to run on now`}. Leave \`private\` out only when the person agrees.` }
   }
   if (!row && wrote) {
-    const { skipped } = resolve(input.job, { writer, available: new Set(), models })
-    return { content: `Not delegated: ${companyName(wrote)} (${writer}) wrote this change, and no model of another company can take the ${entry.name}'s part now (its models: ${skipped.map(({ rung }) => rung).filter((rung) => companyOf(rung, models) !== wrote).join(", ") || "none of its models is another company's"}). ghost doctor --models --check says why. Nobody of ${companyName(wrote)}'s reviews it in their place: tell the person.` }
+    const skipped = fallover ? fallover.reasons(input.job, input.lane, writer) : resolve(input.job, { writer, available: new Set(), models }).skipped
+    const why = skipped.filter(({ rung }) => companyOf(rung, models) !== wrote).map(({ rung, why }) => `${rung}: ${why}`).join("; ")
+    return { content: `Not delegated: NO REVIEWER. ${companyName(wrote)} (${writer}) wrote this change, and no model of another company can take the ${entry.name}'s part now (${why || "its chain names none"}). Nobody of ${companyName(wrote)}'s reviews it in their place: tell the person, with the time a plan is back when there is one.` }
   }
   if (!row) {
     const all = resolveAll({}).find((r) => agentId(r.job, r.lane) === key)

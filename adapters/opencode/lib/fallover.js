@@ -18,7 +18,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, qualify, readSpent, resolve, resolveAll, spentRungs, takesMore } from "../../../packages/jobs/src/index.js"
+import { BILLED, createPlanBook, DEFAULTS, downFrom, downNote, fromAgentId, getJob, limitFrom, noteSpent, parseRung, pausedNote, pickId, qualify, readSpent, resolve, resolveAll, spentRungs, takesMore } from "../../../packages/jobs/src/index.js"
 import { probeServer, serverMap, tryModel } from "./servers.js"
 import { routeOf } from "../../../packages/keys/src/index.js"
 import { TRY_TEXT } from "./claude.js"
@@ -476,7 +476,7 @@ export function createFallover({
       const not = [...skip].map(([rung, why]) => ({ rung, why }))
       for (;;) {
         const next = route(job, lane, skip, writer)
-        if (next.unavailable) return { rows, not }
+        if (next.unavailable) return { rows, not: [...not, ...next.skipped.filter(({ why }) => why === BILLED)] }
         skip.set(next.rung, "taken")
         if (rows.some((other) => pickId(other) === pickId(next))) continue
         const plan = book.planOf(next.rung)
@@ -484,6 +484,13 @@ export function createFallover({
         if (why) not.push({ rung: next.rung, why })
         else rows.push({ ...row, ...next, job, lane: lane ?? row?.lane ?? null })
       }
+    },
+    // Why each model of a job's chain can't take it now, a spent plan with its reset: [{ rung, why }].
+    reasons(job, lane, writer = null) {
+      return pick(job, lane, false, writer).skipped.map(({ rung, why }) => {
+        const reset = why === "plan limit" ? book.resetOf(book.planOf(rung)) : null
+        return { rung, why: reset ? `${why} until ${clockTime(reset, settings.timeZone, now())}` : why }
+      })
     },
     // The rungs of the plans an earlier ghost saw run out, still held: what new sessions start past.
     spent: () => spentRungs(book.remembered(now()), { plans: settings.plans ?? {}, models, servers: servers.names }),

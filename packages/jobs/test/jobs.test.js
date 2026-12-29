@@ -237,6 +237,13 @@ test("a review never runs on a model of the writer's company, a chain of your ow
   assert.deepEqual(["hive:latest", "local", "chatgpt-main", "desk/qwen3:8b", "house", "gemini-main", "copilot-claude-main", "CC:opus-5.5"].map((id) => companyOf(id, models)), ["own:hive", "own:hive", "qwen", "qwen", "gemini", "gemini", "claude", "claude"])
 })
 
+test("no job's own chain ends on a key billed by use on the gateway: not when nothing else answers either", () => {
+  const available = new Set(["gemini-deep", "gemini-main", "gemini-long", "gemini-small"])
+  for (const { id, lanes } of JOBS) for (const lane of lanes ? Object.keys(lanes) : [undefined]) assert.equal(resolve(id, { lane, available }).rung, null, id)
+  assert.equal(resolve("scout", { available, chains: { scout: ["gemini-small"] } }).rung, "gemini-small", "named in ghost.json")
+  assert.equal(resolve("scout", { available: new Set(["google/flash"]), servers: ["google"], models: { "gemini-small": "google/flash" } }).model, "flash", "an account connected in ghost")
+})
+
 test("the doctor says who reviews what each company's models write, and plainly when nobody can", () => {
   const gateway = { checked: true, models: ["local", "local-coder", "chatgpt-main", "chatgpt-deep"] }
   const both = formatDoctor(doctorModels({ gateway, engines: new Set(["claude-code"]) }))
@@ -245,5 +252,7 @@ test("the doctor says who reviews what each company's models write, and plainly 
   assert.doesNotMatch(both, /NO REVIEWER/)
   const report = doctorModels({ gateway })
   assert.match(formatDoctor(report), /^NO REVIEWER AND NO RISK REVIEWER for what GPT writes: no model of another company can run now \(CC:opus-5\.5: claude-code child jobs are not available/m)
+  const spent = new Map([["claude", { until: Date.now() + 1e7, resets_at: "2027-01-03T23:00:00.000Z" }]])
+  assert.match(formatDoctor(doctorModels({ gateway, engines: new Set(["claude-code"]), spent })), /^NO REVIEWER.* what GPT writes: .*\(CC:opus-5\.5: plan limit until Jan [34], .*gemini-main: billed by use/m)
   assert.equal(report.reviews.find((one) => one.company === "gpt").reviewer, null)
 })

@@ -48,12 +48,12 @@ export function doctorModels({ gateway = { checked: false, models: null }, serve
     { name: DEFAULT_SERVER, url: gateway.url ?? null, checked: Boolean(gateway.checked), up: upOf(DEFAULT_SERVER), models: gateway.models?.length ?? null, error: gateway.error ?? null },
     ...names.map((name) => ({ name, ...(servers[name]?.account ? { account: true } : {}), url: servers[name]?.url ?? null, checked: Boolean(servers[name]?.checked), up: upOf(name), models: servers[name]?.models?.length ?? null, error: servers[name]?.error ?? null })),
   ]
-  return { gateway, reviews: reviewsOf(options), servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
+  return { gateway, reviews: reviewsOf(options, (rung) => spent?.get(planOf(rung, plans, models, names))?.resets_at ?? null), servers: serverRows, engines: [...engines], claude, models, roles, rows, unavailable: rows.filter((row) => row.unavailable).map((row) => row.address) }
 }
 
 // Who reviews what each company's models write now: every model a job that writes code may run on, by its company, and
 // what the reviewers would run on for it: [{ company, name, models, reviewer, risk, why }] (null: nobody; `why`: per rung).
-function reviewsOf({ spent, ...options }) {
+function reviewsOf({ spent, ...options }, resetOf) {
   const now = { ...options, exclude: spent } // out of its plan: nothing runs on it now, no reviewer either
   const writers = new Map()
   for (const { id, lanes, policy } of JOBS) {
@@ -71,7 +71,7 @@ function reviewsOf({ spent, ...options }) {
     const [writer] = models
     const [reviewer, risk] = ["reviewer", "risk-reviewer"].map((job) => resolve(job, { ...now, writer }))
     const id = (pick) => (pick.unavailable ? null : pickId(pick))
-    return { company, name: companyName(company), models: [...models], reviewer: id(reviewer), risk: id(risk), why: [...reviewer.skipped, ...risk.skipped].filter(({ rung }, at, all) => companyOf(rung, options.models) !== company && all.findIndex((one) => one.rung === rung) === at) }
+    return { company, name: companyName(company), models: [...models], reviewer: id(reviewer), risk: id(risk), why: [...reviewer.skipped, ...risk.skipped].filter(({ rung }, at, all) => companyOf(rung, options.models) !== company && all.findIndex((one) => one.rung === rung) === at).map(({ rung, why }) => ({ rung, why, ...(why === "plan limit" && resetOf(rung) ? { resets_at: resetOf(rung) } : {}) })) }
   })
 }
 
@@ -201,7 +201,7 @@ export function formatDoctor(report, { unicode = true, paint = (_role, text) => 
       const { name } = getJob("reviewer")
       const missing = [one.reviewer ? null : name, one.risk ? null : getJob("risk-reviewer").name].filter(Boolean)
       if (one.reviewer) out.push(fit(`what ${one.name} writes is reviewed by ${one.reviewer}${one.risk && one.risk !== one.reviewer ? `, and by ${one.risk} too when it is risky` : ""}`, columns, 2))
-      if (missing.length) out.push(fit(`NO ${missing.join(" and no ").toUpperCase()} for what ${one.name} writes${missing.length > 1 ? "" : one.reviewer ? " when it is risky" : ""}: no model of another company can run now (${one.why.map(({ rung, why }) => `${rung}: ${why}`).join("; ") || "their chains name none"})`, columns, 2))
+      if (missing.length) out.push(fit(`NO ${missing.join(" and no ").toUpperCase()} for what ${one.name} writes${missing.length > 1 ? "" : one.reviewer ? " when it is risky" : ""}: no model of another company can run now (${one.why.map(({ rung, why, resets_at }) => `${rung}: ${why}${resets_at ? ` until ${clock(resets_at)}` : ""}`).join("; ") || "their chains name none"})`, columns, 2))
     }
   }
   if (report.unavailable.length) out.push("", fit(`unavailable now: ${report.unavailable.join(", ")}`, columns, 2))

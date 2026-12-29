@@ -125,7 +125,7 @@ test("with no other company's model nobody reviews it, and the Lead hears why; a
   assert.equal(host.created.at(-1).model.id, "chatgpt-main")
   const none = setup(file("src/list.js", ["  x"]))
   const said = await delegate({ session: { get: async () => ({ id: "ses_lead", location: { directory: "/work/repo" } }) } }, live, "lab", brief({ writer: "GPT-6.3 Astra" }), { sessionID: "ses_lead", agent: "lead" }, none.log, null, null, { reviewer: () => null })
-  assert.match(said.content, /^Not delegated: GPT \(GPT-6\.3 Astra\) wrote this change, and no model of another company can take the Reviewer's part now \(its models: CC:opus-5\.5, copilot-claude-deep, gemini-main\)/)
+  assert.match(said.content, /^Not delegated: NO REVIEWER\. GPT \(GPT-6\.3 Astra\) wrote this change, and no model of another company can take the Reviewer's part now \(CC:opus-5\.5: .*; copilot-claude-deep: .*; gemini-main: billed by use\)/)
   await none.ask(brief({ writer: "Claude Opus" }))
   assert.equal(none.created.at(-1).model.id, "chatgpt-main")
   await none.ask(brief({ writer: "GPT-6.3 Astra" }))
