@@ -312,8 +312,8 @@ that removes itself.
 ghost releases itself, so a merged change doesn't wait for someone to remember:
 
 - **Every weekday morning** (8:00 Pacific standard time, 9:00 in summer), when something has merged since
-  the last release and main's checks are green, the release schedule tags main's head with the next patch
-  version (`vX.Y.Z`). The tests run again on the tag (on a Mac too), and the GitHub Release is published
+  the last release, the release schedule tags the newest commit of main that is green everywhere (tests, the
+  contract, the Mac) with the next patch version (`vX.Y.Z`). What landed after it goes into the next one. The tests run again on the tag (on a Mac too), and the GitHub Release is published
   with the package and its checksum; the version is the tag's. On bromigOS, `bromigos update` brings it a
   few hours later.
 - **By hand**, a version pull request (`ghost X.Y.Z`, package.json only) still works: once it merges, its

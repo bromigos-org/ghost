@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// ghost's scheduled releases (README, "Releases"): whether a weekday's run tags and releases main's head,
+// ghost's scheduled releases (README, "Releases"): whether a weekday's run tags and releases main's newest green commit,
 // the version it brings, the notes, and whether a hand-made version merge to main is a version to tag. The workflows
 // (.github/workflows/release-schedule.yml, release-tag.yml, release.yml) run it.
 //
-//   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, sha= (main's head, judged green), reason=
+//   node scripts/release.mjs due [--event EVENT]        due=1|0, version=, sha= (main's newest green commit), reason=
 //   node scripts/release.mjs notes [--to REF]           the notes: merged pull requests' titles since the last tag, grouped
 //   node scripts/release.mjs bump VERSION               package.json's version set to VERSION
 //   node scripts/release.mjs tag-due [--sha SHA]        tag=vX.Y.Z when SHA (main's head) is a version merge not yet tagged
@@ -28,6 +28,10 @@ export const STATUS_LABEL = "release-schedule"
 export class ReleaseError extends Error {}
 const STATUS_TITLE = "Release schedule: what goes out next, and why not"
 // The workflows that are the release itself, not a test of main.
+// What must have passed on the very commit that is released, the Mac included.
+const REQUIRED = ["CI", "Contract", "macOS"]
+// How far back from main's head a green commit is looked for: one request to GitHub each.
+const LOOK_BACK = 25
 const NOT_CHECKS = new Set(["Release", "Publish to npm", "release-schedule", "release-tag", "macOS runner", "Install from the public address"])
 
 // Each change goes under the first group whose paths it touches; the order is the notes' order.
@@ -92,8 +96,9 @@ export function shipped(files, patterns) {
   return files.some((file) => globs.some((glob) => glob.test(file)))
 }
 
-/** {due, reason, version} for a weekday's run. `ships`: how many of the merges change what people install. */
-export function decide({ now, event, tag, pkgVersion, merges, openPulls, red, tagOnMain = true, ships = merges.length }) {
+/** {due, reason, version} for a weekday's run. `ships`: how many of the merges change what people install. `ahead`: how many
+ *  commits of main are newer than the green one released, and wait for the next release. */
+export function decide({ now, event, tag, pkgVersion, merges, openPulls, red, tagOnMain = true, ships = merges.length, ahead = 0 }) {
   // package.json on main may lag the tags: release.yml takes the version from the tag
   const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }).format(now)
   if (event === "schedule" && (day === "Sat" || day === "Sun")) return { due: false, reason: "it's the weekend in California: releases are cut on weekdays" }
@@ -105,13 +110,14 @@ export function decide({ now, event, tag, pkgVersion, merges, openPulls, red, ta
   if (!ships) return { due: false, reason: `only checks, tests and pages have changed since ${tag || "the start"}: nothing new to install` }
   if (red.length) return { due: false, reason: `main isn't green, and no release is cut from a red main: ${red.join("; ")}` }
   const version = bumpPatch(last)
-  return { due: true, version, reason: `${merges.length} merged since ${tag}, and main is green: ghost ${version}` }
+  return { due: true, version, reason: `${merges.length} merged since ${tag}, and main is green${ahead ? ` up to there (${ahead} newer on main ${ahead === 1 ? "isn't" : "aren't"} green yet)` : ""}: ghost ${version}` }
 }
 
 /** Words for what keeps main's head from counting as green, from its own runs (each workflow's newest attempt) and
  *  each check workflow's newest finished push run on main (for one that path filters left off the head): [] when
  *  green. A head with no CI run of its own, or one still running, isn't green. */
 export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
+  const must = [required].flat()
   const out = []
   const newest = new Map()
   for (const r of headRuns) {
@@ -123,15 +129,26 @@ export function headVerdict(sha, headRuns, newestOnMain, required = "CI") {
   }
   const runs = [...newest.values()]
   const short = String(sha).slice(0, 7)
-  if (!runs.some((r) => r.name === required)) out.push(`${required} hasn't run on main's head ${short} yet`)
+  for (const name of must) if (!runs.some((r) => r.name === name)) out.push(`${name} hasn't run on ${short} yet`)
   for (const r of runs) {
     if (r.status !== "completed") out.push(`${r.name} is still running on ${short} (${r.html_url})`)
-    else if (!["success", "neutral", "skipped"].includes(r.conclusion) || (r.name === required && r.conclusion !== "success"))
+    else if (!["success", "neutral", "skipped"].includes(r.conclusion) || (must.includes(r.name) && r.conclusion !== "success"))
       out.push(`${r.name}: ${r.conclusion} on ${short} (${r.html_url})`)
   }
   const onHead = new Set(runs.map((r) => r.name))
   for (const r of newestOnMain) if (!onHead.has(r.name) && !["success", "neutral", "skipped"].includes(r.conclusion)) out.push(`${r.name}: ${r.conclusion} (${r.html_url})`)
   return out
+}
+
+/** The newest of `commits` (newest first) that is green: { at, red }, `at` its place or -1, `red` what keeps the first from it. */
+export function newestGreen(commits, redOn) {
+  let red = []
+  for (const [at, sha] of commits.entries()) {
+    const found = redOn(sha)
+    if (!found.length) return { at, red: [] }
+    if (at === 0) red = found
+  }
+  return { at: -1, red }
 }
 
 /** Whether main's head is a version to tag: {tag, existing, reason}. existing: the tag is there, on this commit, but its
@@ -161,7 +178,7 @@ export function statusBody(old, text) {
   if (!old || !old.includes("<!-- release -->"))
     old = "The release schedule keeps this issue up to date with its latest decision (README, \"Releases\").\n\n" +
       "## Next release\n\nEvery weekday morning, when something people install has changed since the last release and main " +
-      "is green: main's head gets the next version's tag, and the GitHub Release follows once the tests pass on it.\n\n<!-- release -->\nNot run yet.\n<!-- /release -->\n"
+      "has a commit that is green: the newest such commit gets the next version's tag, and the GitHub Release follows once the tests pass on it.\n\n<!-- release -->\nNot run yet.\n<!-- /release -->\n"
   return old.replace(/<!-- release -->[\s\S]*?<!-- \/release -->/, () => `<!-- release -->\n${text}\n<!-- /release -->`)
 }
 
@@ -229,10 +246,8 @@ export function releaseExists(tag, call = (p) => execFileSync("gh", ["api", p], 
   }
 }
 
-/** What keeps main's head from being green (headVerdict), read from GitHub. */
+/** What keeps a commit of main from being green (headVerdict), read from GitHub: sha -> []. */
 function redOnMain() {
-  const sha = git("rev-parse", "origin/main")
-  const headRuns = ghJson(`repos/${REPO}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs
   const newestOnMain = []
   for (const w of ghJson(`repos/${REPO}/actions/workflows?per_page=100`).workflows) {
     if (w.state !== "active" || NOT_CHECKS.has(w.name)) continue
@@ -240,7 +255,7 @@ function redOnMain() {
     const last = runs.find((r) => r.conclusion !== "cancelled")
     if (last) newestOnMain.push({ name: w.name, conclusion: last.conclusion, html_url: last.html_url })
   }
-  return headVerdict(sha, headRuns, newestOnMain)
+  return (sha) => headVerdict(sha, ghJson(`repos/${REPO}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs, newestOnMain, REQUIRED)
 }
 
 function emit(kv) {
@@ -274,15 +289,29 @@ function main(argv) {
         tagOnMain = false
       }
     }
-    const merges = tagOnMain ? changes("origin/main", tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject)) : []
+    const since = (to) => (tagOnMain ? changes(to, tag ?? undefined).filter((c) => !VERSION_SUBJECT.test(c.subject)) : [])
     const pkg = JSON.parse(git("show", "origin/main:package.json"))
     const pkgVersion = pkg.version
-    const ships = merges.filter(({ files }) => shipped(files, pkg.files ?? [])).length
+    const shipping = (merges) => merges.filter(({ files }) => shipped(files, pkg.files ?? [])).length
+    let merges = since("origin/main")
+    let sha = git("rev-parse", "origin/main")
+    let ahead = 0
+    let red = []
     const openPulls = versionPulls(gh("api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github+json", `repos/${REPO}/pulls?state=open&per_page=100`))
-    const red = ships ? redOnMain() : []
-    const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red, tagOnMain, ships })
+    // Not the head alone: a landing puts it back by a whole round of checks, and then nothing would go out while work lands.
+    if (shipping(merges)) {
+      const commits = git("rev-list", "--first-parent", `--max-count=${LOOK_BACK}`, tag ? `${tag}..${sha}` : sha).split("\n").filter(Boolean)
+      const green = newestGreen(commits, redOnMain())
+      red = green.red
+      // A green commit with nothing new to install in it is no release; then what keeps the head back is the reason.
+      const found = green.at > 0 ? since(commits[green.at]) : merges
+      if (green.at > 0 && !shipping(found)) red = [`the newest green commit ${commits[green.at].slice(0, 7)} has nothing new to install, and the ones after it aren't green yet`]
+      else if (green.at >= 0) (merges = found), (sha = commits[green.at]), (ahead = green.at)
+    }
+    const ships = shipping(merges)
+    const d = decide({ now: new Date(), event: arg(args, "--event", "workflow_dispatch"), tag, pkgVersion, merges, openPulls, red, tagOnMain, ships, ahead })
     // the very commit judged green is the one tagged, however far main moves meanwhile
-    emit({ due: d.due ? "1" : "0", version: d.version ?? "", sha: d.due ? git("rev-parse", "origin/main") : "", base: tag ?? "", reason: d.reason })
+    emit({ due: d.due ? "1" : "0", version: d.version ?? "", sha: d.due ? sha : "", base: tag ?? "", reason: d.reason })
   } else if (cmd === "tag-due") {
     // the commit a push run was for (--sha), else main's head; read from git, never checked out (a detached
     // checkout prints its subject)

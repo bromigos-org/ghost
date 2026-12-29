@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { bumpPatch, decide, failureLine, flatPages, newestOf, versionPulls, groupOf, headVerdict, line, notes, releaseExists, sayTime, setVersion, shipped, statusBody, tagDecision } from "../scripts/release.mjs"
+import { bumpPatch, decide, failureLine, flatPages, newestOf, versionPulls, groupOf, headVerdict, newestGreen, line, notes, releaseExists, sayTime, setVersion, shipped, statusBody, tagDecision } from "../scripts/release.mjs"
 import { tempDir } from "./temp.js"
 
 const MONDAY = new Date("2026-12-21T16:00:00Z")
@@ -24,6 +24,20 @@ describe("the release decision", () => {
     for (const d of [{ merges: [] }, { red: ["x"] }, { openPulls: [{ number: 1, title: "t" }] }]) assert.equal(decide({ ...base, ...d }).due, false)
   })
 
+  it("takes main's newest commit that is green everywhere, and says what waits", () => {
+    const red = { c: ["macOS is still running on c"], b: ["macOS: cancelled on b"], a: [] }
+    const asked = []
+    const redOn = (sha) => (asked.push(sha), red[sha])
+    assert.deepEqual(newestGreen(["c", "b", "a", "z"], redOn), { at: 2, red: [] })
+    assert.deepEqual(asked, ["c", "b", "a"], "no further back than needed")
+    assert.deepEqual(newestGreen(["c", "b"], redOn), { at: -1, red: red.c }, "none: what keeps the head back")
+    assert.match(decide({ ...base, ahead: 2 }).reason, /main is green up to there \(2 newer on main aren't green yet\): ghost 0\.1\.24$/)
+    const run = (name, conclusion = "success") => ({ name, status: "completed", conclusion, created_at: "2026-12-29T00:00:00Z", html_url: "u" })
+    const must = ["CI", "Contract", "macOS"]
+    assert.deepEqual(headVerdict("a".repeat(40), must.map((name) => run(name)), [], must), [])
+    assert.deepEqual(headVerdict("a".repeat(40), [run("CI"), run("Contract")], [], must), ["macOS hasn't run on aaaaaaa yet"], "a commit with no Mac run of its own isn't green")
+    assert.match(headVerdict("a".repeat(40), [run("CI"), run("Contract"), run("macOS", "skipped")], [], must)[0], /macOS: skipped/)
+  })
   it("isn't due when nothing people install has changed", () => {
     const { files } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"))
     for (const file of ["bin/ghost.mjs", "packages/trust/src/index.js", "adapters/opencode/lib/yes.js", "install.sh", "docs/reference.md", "package.json"]) assert.ok(shipped(["test/x.test.js", file], files), file)
@@ -130,7 +144,7 @@ describe("main's head counts as green", () => {
 
   it("only when its own CI ran and passed", () => {
     assert.deepEqual(headVerdict(sha, [run("CI"), run("macOS")], []), [])
-    assert.deepEqual(headVerdict(sha, [], []), ["CI hasn't run on main's head aaaaaaa yet"])
+    assert.deepEqual(headVerdict(sha, [], []), ["CI hasn't run on aaaaaaa yet"])
     assert.match(headVerdict(sha, [run("CI", null, "in_progress")], [])[0], /CI is still running on aaaaaaa/)
     assert.match(headVerdict(sha, [run("CI", "cancelled")], [])[0], /CI: cancelled/)
     assert.deepEqual(headVerdict(sha, [run("CI", "failure"), run("CI", "success", "completed", { run_attempt: 2 })], []), [], "a re-run that passed stands")
