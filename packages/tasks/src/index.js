@@ -164,6 +164,18 @@ export function createTaskList({ store, claimMs = DEFAULT_CLAIM_MS, now = () => 
       })
     },
 
+    // The tasks this session marked done, open again: what it did turned out not to be there.
+    reopen(session) {
+      return run((list, at, changes) => {
+        const back = list.tasks.filter((task) => task.state === "done" && task.done_by?.session === session)
+        for (const task of back) {
+          changes.push({ type: "task.released", data: { task: task.id, title: task.title, session, job: task.done_by.job, why: "not_written" } })
+          Object.assign(task, { state: "open", holder: null, until: null, done_by: null, note: null, done_at: null })
+        }
+        return { ok: back.length > 0, reopened: back.map(view), text: back.length ? `Open again: ${back.map((task) => task.id).join(", ")}.` : "Nothing to open again." }
+      })
+    },
+
     release(holder, task) {
       return run((list, at, changes) => {
         const target = find(list, task)

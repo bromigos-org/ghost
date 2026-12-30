@@ -23,7 +23,7 @@ export const TASKS_DESCRIPTION =
 
 export { TASKS_INPUT }
 
-export function createTasks({ events = null, log = null, claimMs = DEFAULT_CLAIM_MS, now } = {}) {
+export function createTasks({ events = null, log = null, claimMs = DEFAULT_CLAIM_MS, now, mayEnd = () => null } = {}) {
   const lists = new Map() // goal session -> task list
   const holders = new Map() // holding session -> goal session
   const renewed = new Map() // holding session -> when it was last renewed
@@ -53,6 +53,9 @@ export function createTasks({ events = null, log = null, claimMs = DEFAULT_CLAIM
       const holder = { session: context.sessionID, job: fromAgentId(String(context.agent ?? ""))?.job ?? String(context.agent ?? "job") }
       const action = input?.action
       let result
+      // A job whose file was not written hears that first (lib/notool.js).
+      const not = action === "done" && goal !== context.sessionID ? mayEnd(context.sessionID, input.note) : null
+      if (not) return { content: `${not}\n\n${describeTasks(list.list().tasks)}` }
       if (action === "list") result = list.list()
       else if (action === "add") result = list.add(input.titles ?? [], { by: holder.job })
       else if (action === "claim") result = list.claim(holder, input.task || null)
@@ -62,6 +65,12 @@ export function createTasks({ events = null, log = null, claimMs = DEFAULT_CLAIM
       if (result.changes?.some((change) => change.type === "task.claimed" && change.data.session === holder.session)) holders.set(holder.session, goal)
       await record(goal, result.changes)
       return { content: `${result.text}\n\n${describeTasks(result.tasks)}` }
+    },
+    // What a session marked done, open again: [task].
+    async reopen(goal, session) {
+      const result = listFor(goal).reopen(session)
+      await record(goal, result.changes)
+      return result.reopened
     },
     // Any event a holding job's session records is a sign of life: its claims last claimMs from now.
     async activity(event) {

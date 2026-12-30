@@ -306,7 +306,7 @@ export async function setup(ctx) {
           "Hand one goal to one ghost job (`job` lists them, with what each is for). The job runs in a child session on its own model and its answer comes back to you when it finishes. Give a full brief: goal, deliverable, scope, check, stopWhen. One goal per call; for several goals make several calls in the same reply: they run at the same time (a few at once on one model; the rest go to the job's next model or wait in line, what the person asked for first), and a job that writes code works in a git worktree of its own.",
         input: delegateInput(hub.usual.said([...live.values()].map((row) => ({ name: displayName(row.job, row.lane), job: row.job, lane: row.lane, model: pickId(row) })))),
         options: { codemode: false },
-        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, reviewer, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt, room: hub.room, overflow: options.delegation?.overflow !== false, isOwn: hub.isOwn, models: options.models ?? {} }),
+        execute: async (input, context) => delegate(ctx, live, provider, input, context, log, hub.translator, hub.fallover, { lab: await hub.labTurn.holds(context.sessionID), children: hub.children, rank: hub.rank, named, names: hub.names, relay: hub.relay, worktrees: options.delegation?.worktrees !== false, servers, reviews: hub.reviews, reviewer, person: hub.person, usual: hub.usual, copies: hub.copies, companyAt, room: hub.room, overflow: options.delegation?.overflow !== false, isOwn: hub.isOwn, models: options.models ?? {}, noTool: hub.noTool }),
       })
       // More words to a job it handed out before (lib/onward.js).
       editor.add({
@@ -548,7 +548,7 @@ export async function moveSession(ctx, sessionID, directory) {
 const sentence = (text) => text[0].toUpperCase() + text.slice(1)
 const runsOn = (row) => (row.engine === "claude-code" ? `${row.model} (your Claude Code)` : row.model)
 
-export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, reviewer = null, reviewed = null, writer = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null, room = null, overflow = true, isOwn = () => false, models = {} } = {}) {
+export async function delegate(ctx, live, provider, input, context, log, translator, fallover = null, { children = null, rank = () => 0, named = null, names = null, worktrees = true, relay = null, servers = null, reviews = null, reviewer = null, reviewed = null, writer = null, note = null, person = null, lab = false, usual = null, copies = null, companyAt = () => null, room = null, overflow = true, isOwn = () => false, models = {}, noTool = null } = {}) {
   const caller = await ctx.session.get({ sessionID: context.sessionID })
   // A review is sized to its change (lib/review.js): light, or heavy with the Risk Reviewer too; a faked
   // test is rejected before any reviewer is asked.
@@ -556,7 +556,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
     const base = caller?.location?.directory ?? caller?.data?.location?.directory ?? null
     const plan = await reviews.size({ folder: input.repo && base ? path.resolve(base, input.repo) : base, branch: input.branch, caller: context.sessionID })
     if (plan.reject) return { content: plan.reject }
-    const more = { children, rank, named, names, worktrees, relay, servers, reviewer, reviewed: plan.branch, writer: plan.writer, person, lab, usual, copies, companyAt, room, overflow, isOwn, models, note: plan.note }
+    const more = { children, rank, named, names, worktrees, relay, servers, reviewer, reviewed: plan.branch, writer: plan.writer, person, lab, usual, copies, companyAt, room, overflow, isOwn, models, noTool, note: plan.note }
     const first = await delegate(ctx, live, provider, input, context, log, translator, fallover, more)
     const unsure = plan.writer || input.writer ? "" : " Nothing here says which model wrote this change, so the reviewer may be its own company's: if you know it, ask again with `writer`."
     if (!plan.jobs.includes("risk-reviewer")) return { content: `A light review (${plan.sized.why.join("; ")}).${unsure}\n${first.content}` }
@@ -569,6 +569,10 @@ export async function delegate(ctx, live, provider, input, context, log, transla
   const callerJob = fromAgentId(String(context.agent ?? ""))?.job ?? null
   const problems = validateBrief(input, { depth, callerJob })
   if (problems.length) return { content: `Not delegated:\n- ${problems.join("\n- ")}` }
+
+  // A file asked of a job that can't write one is said now, not found missing after the work.
+  const pen = noTool?.asked(input, context.sessionID) ?? {}
+  if (pen.stop) return { content: `Not delegated: ${pen.stop}` }
 
   const key = agentId(input.job, input.lane)
   const review = REVIEW_JOBS.includes(input.job)
@@ -732,7 +736,7 @@ export async function delegate(ctx, live, provider, input, context, log, transla
       })
       .catch(() => {})
     const first = copiesNote(seen, inCopy() && !writes ? { start: wanted, own: ownThere ? own : null } : {})
-    const text = renderBrief(input, { name: called, time, first }) + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null, stand, why: stand && whyBehind("the Lead's") }) : `Where you work: ${place}, ${review && reviewed && worktrees ? `a copy of ${reviewed} of your own: run the checks there` : "a copy of the repository at its last commit"}. Commit nothing and push nothing.`}` : stand ? `\nWhere you work: ${folder}, the Lead's own checkout. ${behindNote(stand, whyBehind("the Lead's"))}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
+    const text = renderBrief(input, { name: called, time, first }) + (pen.note ? `\n\n${pen.note}` : "") + (note && REVIEW_JOBS.includes(input.job) ? `\n\n${note}` : "") + (tree?.directory ? `\n${writes ? worktreeNote(tree, { copy: inCopy() ? wanted : null, stand, why: stand && whyBehind("the Lead's") }) : `Where you work: ${place}, ${review && reviewed && worktrees ? `a copy of ${reviewed} of your own: run the checks there` : "a copy of the repository at its last commit"}. Commit nothing and push nothing.`}` : stand ? `\nWhere you work: ${folder}, the Lead's own checkout. ${behindNote(stand, whyBehind("the Lead's"))}` : "") + (left ? `\n${leftOut(left)} Say so in your report.` : "")
     translator?.expectMessage(childID, text, "ghost")
     await ctx.session.prompt({ sessionID: childID, text, metadata: ownWords(getJob("lead").name) })
     return childID

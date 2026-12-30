@@ -34,6 +34,7 @@
 //   Lead:   "WATCH-PROBE" (an automation's) -> lists files, 4 seconds late, so that more messages join its turn; "WATCH-DONE".
 //   Lead:   "REVIEW-PROBE <branch> FAKE:[...]" -> the Reviewer on that branch, those steps its check; "REVIEW-DONE" once a
 //           verdict ("VERDICT ...") is back.
+//   Lead:   "PEN-PROBE" -> a Scout that calls `write`, which it hasn't; told so by ghost it answers "PEN-TOLD" -> "PEN-DONE".
 //   Lead:   "TICKET-PROBE" -> the ticket tool with a ticket for project ACME; "TICKET-DONE" once it was filed.
 //   other (OpenCode's own `build` agent, for the layer's keep-going check):
 //           first run -> writes one pending todo and stops; when reminded about open todos -> marks it done
@@ -141,6 +142,11 @@ export function script(body) {
       if (last?.role === "tool") return { text: "Waiting for the review." }
       return { tool: { name: "delegate", args: { job: "reviewer", branch: review[1], goal: "Say whether the sign-in change is right.", deliverable: "A verdict.", scope: "That branch.", check: review[2], stopWhen: "The verdict is there." } } }
     }
+    if (all.includes("PEN-PROBE")) {
+      if (all.includes("PEN-TOLD")) return { text: "PEN-DONE" }
+      if (last?.role === "tool") return { text: "Waiting for the Scout." }
+      return { tool: { name: "delegate", args: { job: "scout", goal: "PEN-CHILD Find the marker.", deliverable: "The line.", scope: "This directory.", check: "The line is there.", stopWhen: "It is found." } } }
+    }
     if (all.includes("TICKET-PROBE")) {
       if (all.includes("Filed ACME-")) return { text: "TICKET-DONE" }
       if (last?.role === "tool") return { text: "TICKET-FAILED" }
@@ -198,6 +204,13 @@ export function script(body) {
     if (done === 0) return { tool: { name: "proj_wipe", args: {} } }
     if (done === 1) return { tool: { name: "probe_search", args: {} } }
     return { text: `MCP-DONE tools=${toolNames.filter((name) => /^(probe|proj)_/.test(name)).sort().join(",")}` }
+  }
+
+  if (system.includes("You are the Scout") && all.includes("PEN-CHILD")) {
+    const done = convo.filter((m) => m.role === "tool").length
+    if (done === 0) return { tool: { name: "write", args: { path: "pen.txt", filePath: "pen.txt", content: "no" } } }
+    if (all.includes("The Scout has no `write` tool")) return { text: "PEN-TOLD" }
+    return done < 6 ? { tool: { name: "glob", args: { pattern: `fixture*${"*".repeat(done)}` } }, delayMs: 500 } : { text: "PEN-SILENT" }
   }
 
   if (system.includes("You are the Scout") && all.includes("SEARCH-PROBE")) {

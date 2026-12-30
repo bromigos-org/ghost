@@ -4,6 +4,7 @@
 import { getJob, JOBS, POLICIES } from "../../jobs/src/index.js"
 
 export { timeFor, usualOf } from "./usual.js"
+export { fileIn, saysUnwritten, whoHas, writesFiles } from "./files.js"
 
 export const BRIEF_FIELDS = ["goal", "deliverable", "scope", "check", "stopWhen"]
 export const MAX_DEPTH = 1

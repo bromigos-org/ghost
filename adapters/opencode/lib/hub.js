@@ -20,6 +20,7 @@ import { createRelay } from "./relay.js"
 import { createTitler } from "./title.js"
 import { createPerson } from "./yes.js"
 import { createTasks } from "./tasks.js"
+import { createNoTool } from "./notool.js"
 import { createReviews } from "./review.js"
 import { createMonitors } from "./monitor.js"
 import { createCutOff } from "./cutoff.js"
@@ -164,7 +165,10 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
   hub.children = createChildren({ max: set ?? ((place) => (place?.startsWith("own:") ? hub.carry.limit(place) : PLAN_PLACES)), seat, onError: (error) => console.error(`ghost: a queued job did not start: ${error.message}`) })
 
   // The goals' shared task lists (lib/tasks.js): a holding job's every event renews its claims.
-  hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs })
+  hub.tasks = createTasks({ events: options.events ?? null, log, claimMs: options.tasks?.claimMs, mayEnd: (session, note) => hub.noTool.mayEnd(session, note) })
+  // A job without the tool its work needs (lib/notool.js).
+  hub.noTool = createNoTool({ ctx: hub.ctx, translator: hub.translator, jobs: options.jobs ?? {}, tasks: hub.tasks, log })
+  const offNoTool = log.subscribe((event) => hub.noTool.seen(event))
   const offTasks = log.subscribe((event) => void hub.tasks.activity(event).catch(() => {}))
 
   // A turn a message from the company's lab began asks before everything but reading (lib/labturn.js).
@@ -317,6 +321,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         const moving = event.type === "session.execution.interrupted" && Boolean(hub.fallover?.tookOver(event.data?.sessionID))
         if (ENDED.includes(event.type) && !moving) {
           await hub.relay.ended(event.data?.sessionID, event.type.split(".").at(-1)).catch((error) => console.error(`ghost: a job's answer did not reach its caller: ${error.message}`))
+          await hub.noTool.ended(event.data?.sessionID).catch((error) => console.error(`ghost: a file that was not written was not told: ${error.message}`))
           // The slot is freed in every mode; `ghost run` also learns an answer is on its way.
           const caller = hub.children.finished(event.data?.sessionID)
           hub.runWait?.ended(caller)
@@ -409,6 +414,7 @@ events: (session) => (options.events ? readEvents(options.events, session, { lim
         hub.monitors.stopAll()
         hub.claude?.close()
         offTasks()
+        offNoTool()
         offLabTurn()
         hub.labTurn.stop()
         offReviews()

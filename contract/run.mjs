@@ -292,6 +292,13 @@ export async function runContract(channel = "pin", { keep = false, log = console
     const file = path.join(project, "built.txt")
     check("the Builder's change lands and its answer comes back", built && fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("built"))
 
+    // A helper calls a tool its job doesn't have: ghost knows OpenCode's words for that, and tells it who has the tool.
+    const pen = await api("POST", "/api/session", { agent: "lead", title: "contract: a tool the job lacks" })
+    const penID = pen.data?.id ?? pen.id
+    await api("POST", `/api/session/${penID}/prompt`, { text: "PEN-PROBE" })
+    const told = await until("the Lead's answer after the Scout without a pen", async () => ((await messagesText(penID)) ?? "").includes("PEN-DONE"), { timeout: 45_000 }).catch(() => false)
+    check("a helper that calls a tool its job doesn't have is told who has it", Boolean(told) && !fs.existsSync(path.join(project, "pen.txt")), told ? "" : "no PEN-DONE")
+
     // A job past its brief's time that gets on, and the same job continued (lib/guard.js go_on, lib/onward.js).
     const onward = await api("POST", "/api/session", { agent: "lead", title: "contract: onward" })
     const onwardID = onward.data?.id ?? onward.id

@@ -66,7 +66,7 @@ export const EVENT_TYPES = [
   // The goal's shared task list (packages/tasks), on the stream of the session that owns the goal (the Lead's).
   "task.added", // { task, title, by }
   "task.claimed", // { task, title, session, job, until }: the job in `session` holds it until `until`, renewed while it works
-  "task.released", // { task, title, session, job, why: released | expired }
+  "task.released", // { task, title, session, job, why: released | expired | not_written }
   "task.done", // { task, title, session, job, note }
   "ticket.filed", // { result: created | present | refused | failed, company, project, ref, url, title, ready, why }
   // Long waits: OpenCode's own shell commands left running (the shell tool's background option, or a command

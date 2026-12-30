@@ -302,6 +302,13 @@ what (`tasks`), for the phone and the desktop.
 { "tasks": { "claimMs": 600000 } }
 ```
 
+**A file, and a job that can't write one.** The Scout, the Analyst and the other jobs that only read have no tool to write files.
+When a brief asks such a job for one ("save the table to `notes/table.md`"), ghost doesn't hand it out and tells the Lead why:
+give it to a job that may write, or ask for the content in the answer. The same brief sent again starts the job, told to answer
+with the content. A helper that calls a tool its job doesn't have is told once which job has it. One whose last write failed hears
+that before its task counts as done, and when its answer says a file was not written, its tasks are open again
+(`task.released`, `why: "not_written"`) and the Lead is told.
+
 **Reviews sized to the change.** When the Lead hands a change to the Reviewer, ghost reads its diff first:
 the brief's `branch` (the Builder's) against the Lead's HEAD (or the commit it started from, when that is newer), else the newest branch a job brought back,
 else the folder's uncommitted change. A small change gets a **light** review: the Reviewer reads the change
