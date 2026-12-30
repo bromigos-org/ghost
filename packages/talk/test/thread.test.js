@@ -6,7 +6,7 @@ import test from "node:test"
 import { tempDir } from "../../../test/temp.js"
 import { anchorOf } from "../../account/src/sync.js"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
-import { anchorAt, createTalk, createThread, workIn, workRef } from "../src/index.js"
+import { anchorAt, createTalk, createThread, messageStore, workIn, workRef } from "../src/index.js"
 
 const MACHINE = "m0123456789abcdef0123"
 const GHOST = "ses_shelf"
@@ -92,6 +92,14 @@ test("Claude Code's own answer to ghost is linked to the question, and has its w
   await here.say(here.claude, GHOST, "It does.", { answers: asked.id })
   await thread.pass()
   assert.deepEqual(lab.sent().map((one) => [one.from.anchor.split(":")[0], one.kind, one.work, one.reply_to]), [["ghost", "ask", "acme/site#7", null], ["claude", "note", "acme/site#7", lab.sent()[0].message_id]])
+})
+
+test("messages written within one millisecond are read in the order they were written", () => {
+  const clock = Date.now()
+  const store = messageStore(path.join(tempDir("gth-"), "messages"), { now: () => clock })
+  const written = Array.from({ length: 12 }, (_, n) => store.add({ from: { address: GHOST }, to: CLAUDE, text: `${n}` }))
+  assert.deepEqual(store.list().map((one) => one.text), written.map((one) => one.text))
+  assert.equal(written[0].at, new Date(clock).toISOString(), "the first has the clock's own time")
 })
 
 test("nothing goes up of a private folder, of one that was not delivered, or with the setting off", async (t) => {

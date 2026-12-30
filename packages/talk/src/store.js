@@ -50,8 +50,13 @@ export function messageStore(dir, { now = Date.now } = {}) {
     list,
     add(message) {
       // Old ones go when a new one comes; one still waiting stays.
-      for (const old of list()) if (old.state !== "kept" && now() - Date.parse(old.at) > KEEP_DAYS * DAY) fs.rmSync(file(old.id), { force: true })
-      return write({ id: `m_${crypto.randomBytes(6).toString("hex")}`, at: new Date(now()).toISOString(), state: "kept", ...message })
+      const all = list()
+      for (const old of all) if (old.state !== "kept" && now() - Date.parse(old.at) > KEEP_DAYS * DAY) fs.rmSync(file(old.id), { force: true })
+      // No two at the same millisecond: they are read in the order of their times, and an answer comes after its question.
+      const taken = new Set(all.map((one) => one.at))
+      let at = now()
+      while (taken.has(new Date(at).toISOString())) at += 1
+      return write({ id: `m_${crypto.randomBytes(6).toString("hex")}`, at: new Date(at).toISOString(), state: "kept", ...message })
     },
     update: (id, change) => {
       const message = read(id)
