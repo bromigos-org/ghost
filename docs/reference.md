@@ -795,7 +795,7 @@ the session's registration and its state (waiting, working, needs you, finished:
 `ghost:<machine>/<uuid>`: the machine a hash of `/etc/machine-id` (the same one `bromigos ghosts register`
 uses), the uuid derived from ghost's session id. The store keeps it under the account your token names,
 and only that account writes to it. Nothing you or the model said, no file and no folder goes up unless you
-turn on `transcripts`, `history` or `messages` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
+turn on `transcripts`, `history`, `messages` or `localMessages` (below); the title only with `"shareTitles": true`. A session goes to the company its folder belongs to
 (`companyFolders`, `GHOST_COMPANY`, `company`); a `personal` one stays on this computer, as do the Claude
 Code and Codex sessions ghost mirrors (their own hooks register those). The log on disk is the source, so
 nothing is lost while the store is down: the next pass sends it (`$XDG_STATE_HOME/ghost-shift/account-sync.json`
@@ -805,6 +805,10 @@ With `"messages": true` your company's ghosts and VECTOR can write to these sess
 back to them, where the company can read it ([messages](messages.md#with-your-companys-lab)). Off by default. The company's
 other people can write too only with `"messagesFromMembers": true` besides, which no set-up turns on: their questions use
 your plan and can be answered from your files.
+
+With `"localMessages": true` the messages between the sessions on this computer, ghost's, Claude Code's and Codex's, go up as
+well, for your company's members to read ([messages](messages.md#as-a-thread-in-brodec)). Off by default;
+`ghost setup bromigos --share-messages` turns it on.
 
 ### Following the work you started
 

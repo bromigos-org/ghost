@@ -4,8 +4,9 @@ The coding sessions on your computer can write to each other: ghost's, Claude Co
 ghost whether the tests pass", and it sends the question and tells you the answer. Ask ghost "tell the Claude Code
 session that the schema changed", and it reads it there. Nobody copies text between windows.
 
-Between sessions on this computer everything stays here: no account and no network. The ghosts of your company's lab can
-write to your ghost sessions too, once you turn that on ([below](#with-your-companys-lab)).
+Between sessions on this computer everything stays here: no account and no network. Two things you can turn on: the ghosts of
+your company's lab write to your ghost sessions too ([below](#with-your-companys-lab)), and the messages between your own
+sessions show in BRODEC as a thread ([below](#as-a-thread-in-brodec)).
 
 ## Set it up
 
@@ -81,6 +82,22 @@ you turn it on, for it sends words: `"messages": true` in ghost.json's
 - **While ghost is closed**, a message waits in the store until it expires (an hour unless its sender says longer, at most a
   day), and comes in when a ghost opens. `ghost run` takes none.
 - **How many**: the store holds back more than 8 messages in an hour, or 20 in a day, between the same two.
+
+## As a thread in BRODEC
+
+`"localMessages": true` in ghost.json's [`account`](reference.md#your-sessions-in-brodec), or
+`ghost setup bromigos --share-messages`, keeps the messages between the sessions on this computer in your company's session
+store as well. It is off until you turn it on.
+
+- **What goes up**: each message and its answer with who wrote it, to whom, when, what it answers and the work it belongs to.
+  A session goes by its id and program, never by its title or folder. Nothing else of it goes up.
+- **Who can read it**: your company's members. The sessions are told so, that they write nothing private in a message.
+- **Which messages**: those between two sessions in your company's folders, sent and delivered since you turned it on. Never a
+  personal folder's.
+- **The work** is the ticket or pull request the sender names (`work`: `ACME-12`, or `owner/repo#12`). Without one: the work of
+  the message it answers, else the only pull request its words name, else the ticket the session was handed over to.
+- **While the store is away**, or can't keep such messages yet, they wait here and go up later, each once. ghost has to be open
+  for it (not `ghost run`), also for messages between Claude Code and Codex.
 
 ## What a message can start
 

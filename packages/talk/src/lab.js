@@ -21,6 +21,7 @@ import { checkedAnchor, sessionUuid, storeEvents } from "../../account/src/sync.
 import { listSessions, readEvents, sessionInfo } from "../../control/src/index.js"
 import { displayName, JOB_IDS } from "../../jobs/src/index.js"
 import { PERSONAL } from "../../transfer/src/mirror.js"
+import { createWire, LabError, storePath } from "./wire.js"
 import { cleanText, nameFor } from "./words.js"
 
 const DAY = 24 * 60 * 60 * 1000
@@ -32,13 +33,6 @@ const ANSWER = 2000 // the store's longest message
 const NOT_FROM_YOU = "This session takes messages from the company's ghosts and VECTOR only, so nobody read yours."
 const LIVES = 86_400 // seconds: the longest the store keeps a session's message for its reader (an hour, unless it is told)
 const SILENT = 60_000 // the stream says something every 15 seconds
-
-export class LabError extends Error {
-  constructor(message, status = 0) {
-    super(message)
-    this.status = status
-  }
-}
 
 const keyOf = (...parts) => crypto.createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 32)
 const short = (text, most) => (text.length <= most ? text : `${text.slice(0, most - 30)}\n… (cut: ${text.length} characters)`)
@@ -118,37 +112,8 @@ export function createLab({ stateDir, account, token, machine, companyOf, talk, 
   }
   let stopped = new AbortController()
 
-  // What is written goes one after the other: two at once about one session can lock each other out in the store. One it
-  // failed at is sent once more; every write here is one the store knows when it comes again.
-  let writing = Promise.resolve()
-  function api(method, where, body, options) {
-    if (method === "GET") return request(method, where, body, options)
-    const next = writing.then(() => request(method, where, body, options).catch((error) => {
-      if (!(error.status >= 500) || stopped.signal.aborted) throw error
-      return request(method, where, body, options)
-    }))
-    writing = next.catch(() => {})
-    return next
-  }
-  async function request(method, where, body, { allow = [] } = {}) {
-    const bearer = await token()
-    if (!bearer) throw new LabError("you are not signed in: `ghost login`", 401)
-    let answer
-    try {
-      answer = await fetchImpl(`${base}${where}`, {
-        method,
-        headers: { authorization: `Bearer ${bearer}`, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(20_000)]),
-      })
-    } catch (error) {
-      throw new LabError(`the session store at ${new URL(base).host} did not answer (${error.cause?.code ?? error.name})`)
-    }
-    const said = await answer.json().catch(() => ({}))
-    if (!answer.ok && !allow.includes(answer.status)) throw new LabError(said?.say ?? said?.error?.message ?? `the session store answered ${answer.status}`, answer.status)
-    return { status: answer.status, body: said }
-  }
-  const at = (company, rest) => `/v1/t/${encodeURIComponent(company)}/${rest}`
+  const api = createWire({ base, token, fetchImpl, signal: () => stopped.signal })
+  const at = storePath
 
   // The sessions here that have a mailbox: ghost's own (no helper, no mirrored one) of a company, the newest first.
   const all = () =>
