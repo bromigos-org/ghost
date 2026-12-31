@@ -16,11 +16,14 @@ function suite(body, args = []) {
   fs.writeFileSync(file, `import fs from "node:fs"\nimport os from "node:os"\nimport path from "node:path"\nimport { test } from "node:test"\nimport { tempDir } from ${JSON.stringify(path.join(ROOT, "test", "temp.js"))}\n${body}\n`)
   const temp = path.join(root, "t")
   fs.mkdirSync(temp)
-  const env = { ...process.env, TMPDIR: temp }
+  // Whoever runs it, should the runner not give the tests a home of their own: a folder of this test's, never the real one.
+  const somebody = path.join(root, "somebody")
+  fs.mkdirSync(somebody)
+  const env = { ...process.env, TMPDIR: temp, HOME: somebody, USERPROFILE: somebody, XDG_CONFIG_HOME: path.join(somebody, ".config"), XDG_DATA_HOME: path.join(somebody, ".local", "share"), XDG_STATE_HOME: path.join(somebody, ".local", "state") }
   // Set by the runner this test is in; with it, node would not run another one.
   delete env.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, [path.join(ROOT, "scripts", "test.mjs"), ...args, file], { env, cwd: ROOT, encoding: "utf8", timeout: 60_000 })
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr, left: fs.readdirSync(temp) }
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, left: fs.readdirSync(temp), theirs: fs.readdirSync(somebody) }
 }
 
 describe("npm test's temp folder", () => {
@@ -37,6 +40,13 @@ describe("npm test's temp folder", () => {
     assert.match(run.stdout, /pass 1/)
     assert.match(run.stderr, /left 1 thing in their temp folder:\n {2}leaky-\w{6} \(a\.txt\)/)
     assert.deepEqual(run.left, [], "nothing stays, leak or not")
+  })
+
+  it("gives the tests a home of their own, and names what one wrote there", () => {
+    const run = suite(`test("forgets its folder", () => fs.writeFileSync(path.join(os.homedir(), "settings.json"), process.env.XDG_CONFIG_HOME))`)
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, /left 1 thing in their temp folder:\n {2}home \(settings\.json\)/)
+    assert.deepEqual([run.left, run.theirs], [[], []], "nothing stays, and nothing reached the home of whoever runs it")
   })
 
   it("keeps node's own failure, cleans up after a failing test, and passes node its arguments", () => {

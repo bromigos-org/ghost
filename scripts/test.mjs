@@ -16,7 +16,11 @@ const named = args.some((arg) => !arg.startsWith("-") && (arg.includes("*") || f
 // Unix socket paths are short (104 bytes on macOS), so the folder never sits under a long temp root.
 const temp = fs.mkdtempSync(path.join(os.tmpdir().length < 26 ? os.tmpdir() : "/tmp", "gt-"))
 // npm keeps node's compile cache in the temp folder, for reuse: not a test's leftover, so it is off here.
-const env = { ...process.env, GHOST_MIRROR: "off", NODE_DISABLE_COMPILE_CACHE: "1", TMPDIR: temp, TMP: temp, TEMP: temp }
+// A home of its own as well: a test that forgets to name a folder must not write into the settings of whoever runs it (30 December 2026: one did).
+const home = path.join(temp, "home")
+fs.mkdirSync(home)
+const own = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local", "share"), XDG_STATE_HOME: path.join(home, ".local", "state") }
+const env = { ...process.env, ...own, GHOST_MIRROR: "off", NODE_DISABLE_COMPILE_CACHE: "1", TMPDIR: temp, TMP: temp, TEMP: temp }
 // After a commit git starts its housekeeping in the background, and its files come and go in a test's repository while
 // the test copies or removes it. No test's git starts any.
 for (const key of ["maintenance.auto", "gc.auto"]) {
@@ -41,6 +45,13 @@ const { code, signal } = await new Promise((resolve, reject) => {
   throw error
 })
 
+// Empty unless a test wrote into its home, which is then named like anything else it left.
+try {
+  fs.rmdirSync(home)
+} catch (error) {
+  // Something is in it, or a test took it away. Anything else is a fault of this run's.
+  if (!["ENOTEMPTY", "EEXIST", "ENOENT"].includes(error.code)) throw error
+}
 const left = fs.readdirSync(temp).sort()
 const inside = (name) => {
   try {
