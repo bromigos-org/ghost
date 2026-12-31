@@ -114,6 +114,8 @@ describe("ghost serve", () => {
     assert.equal(warm.auth, true, "ghost chose the password and used it")
     assert.deepEqual(log()[0].argv.slice(0, 1), ["serve"], "no --standalone before serve")
     await until(() => /serving sessions for/.test(stderr))
+    // It comes on the other stream, so it may be here a moment later.
+    await until(() => /^server password: .*$/m.test(stdout))
     assert.match(stdout, /^server listening on http:\/\/127\.0\.0\.1:\d+$/m)
     assert.match(stdout, /^server password: set \(OPENCODE_SERVER_PASSWORD\)$/m)
     child.kill("SIGTERM")
