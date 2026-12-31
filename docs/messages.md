@@ -44,7 +44,12 @@ ghost's own sessions have one tool for the other way, `message_session`.
   itself as a message.
 - **To a session that isn't there**: the message is kept and handed over at its next start, and the sender is told so. For a
   ghost session that is when a ghost next opens (not `ghost run`). One that Claude Code never showed its model is given
-  again when that session starts next.
+  again when that session starts next. ghost sees that in what the session's transcript gained since the message went in;
+  when the transcript can't be read, the message counts as delivered.
+  Where only one of the two can be had, a message comes twice rather than never. A transcript is known by its
+  contents, not by which file it is: one that was moved, or restored with its folder, is a new file, and a message
+  that wasn't read yet must still come. So a copy from before a message came in, put back in the transcript's place,
+  brings the message once more, to a session that no longer knows it either.
 
 ghost keeps each message in `$XDG_STATE_HOME/ghost-shift/messages`, readable by you alone, for 30 days; one that still waits
 stays until it is delivered. Secrets are masked first. A message to Codex is an argument of `codex queue`, so while that runs

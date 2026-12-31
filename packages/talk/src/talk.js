@@ -58,6 +58,8 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
         result = answer.ok ? { state: "handed" } : answer.away || answer.error?.code === "not_found" ? { state: "kept" } : { state: "failed", why: answer.error?.message }
       } else result = await handToTool({ message, paths, env, codex })
       if (result.state !== "kept") store.update(id, result)
+      // Handed in after all, though whoever does that answered too late.
+      else if (store.read(id)?.state === "handed") return { state: "handed", via: store.read(id).via }
       return result
     } finally {
       release()
@@ -132,7 +134,7 @@ export function createTalk({ stateDir, paths, config = {}, env = process.env, co
     // Not those of the lab: lab.js hands them in, each in its own time.
     async deliverKept(wants) {
       let count = 0
-      for (const message of store.list()) if (message.state === "kept" && !message.lab && wants(message.to) && (await deliver(message.id)).state === "handed") count++
+      for (const message of store.list()) if (message.state === "kept" && !message.lab && wants(message.to, message) && (await deliver(message.id)).state === "handed") count++
       return count
     },
   }

@@ -56,7 +56,9 @@ export function messageStore(dir, { now = Date.now } = {}) {
       const taken = new Set(all.map((one) => one.at))
       let at = now()
       while (taken.has(new Date(at).toISOString())) at += 1
-      return write({ id: `m_${crypto.randomBytes(6).toString("hex")}`, at: new Date(at).toISOString(), state: "kept", ...message })
+      // noted: by a ghost that writes down where in a transcript a message went in, and "handed" as soon as it did. One without it may have been
+      // left as kept by an older ghost although its session has it (serve.js).
+      return write({ id: `m_${crypto.randomBytes(6).toString("hex")}`, at: new Date(at).toISOString(), state: "kept", noted: true, ...message })
     },
     update: (id, change) => {
       const message = read(id)

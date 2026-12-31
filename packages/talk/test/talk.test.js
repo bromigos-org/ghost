@@ -5,9 +5,10 @@ import path from "node:path"
 import { PassThrough } from "node:stream"
 import test from "node:test"
 import { tempDir } from "../../../test/temp.js"
-import { controlPaths, createControl, startControlServer } from "../../control/src/index.js"
+import { controlPaths, createControl, request, startControlServer } from "../../control/src/index.js"
 import { createEventLog, jsonlSink } from "../../session/src/index.js"
 import { companyBy, createTalk, followAnswer, forTool, HOURLY, nameFor, offerCommand, reachBy, serveMcp, TOOLS } from "../src/index.js"
+import { placeOf, readIn } from "../src/transcript.js"
 
 const GHOST = "ses_shelf"
 const CLAUDE_ID = "11111111-2222-4333-8444-555555555555"
@@ -74,7 +75,7 @@ async function computer(t, { answers = true } = {}) {
 }
 
 // `ghost mcp serve` as a tool starts it. inbox: a Claude Code session's, whose arrivals land in `arrived`.
-async function tool(t, here, { claude = false, client = { name: "some-tool" }, codex, cwd = here.acme, graceMs } = {}) {
+async function tool(t, here, { claude = false, client = { name: "some-tool" }, codex, cwd = here.acme, graceMs, retryMs } = {}) {
   const input = new PassThrough()
   const output = new PassThrough()
   const arrived = []
@@ -106,7 +107,7 @@ async function tool(t, here, { claude = false, client = { name: "some-tool" }, c
   })
   let next = 1
   const ask = (method, params) => new Promise((resolve) => (waiting.set(next, resolve), input.write(`${JSON.stringify({ jsonrpc: "2.0", id: next++, method, params })}\n`)))
-  const ended = serveMcp({ stateDir: here.stateDir, config: here.config, env, input, output, cwd, codex, graceMs, ppid: 0 })
+  const ended = serveMcp({ stateDir: here.stateDir, config: here.config, env, input, output, cwd, codex, graceMs, lookMs: 1000, retryMs, ppid: 0 })
   const close = () => (input.end(), ended)
   t.after(close)
   const hello = await ask("initialize", { protocolVersion: "2025-06-18", clientInfo: client })
@@ -236,17 +237,418 @@ test("ghost writes to a Claude Code session: at once when it is open, at its nex
   assert.ok((await first.call("send", { to: GHOST, text: "x", answers: "m_000000000000" })).failed)
 })
 
-test("one that a session never read is given again at its next start", async (t) => {
+for (const [what, before] of [["", null], [", with a transcript from before", "{}\n"]])
+  test(`one that a session never read is given again at its next start${what}`, async (t) => {
+    const here = await computer(t)
+    const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+    const first = await tool(t, here, { claude: "refuses" })
+    if (before) fs.writeFileSync(path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`), before)
+    const sent = await ghost.send({ address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }, { to: CLAUDE, text: "Still there?" })
+    assert.deepEqual([sent.state, sent.read], ["handed", false])
+    await first.close()
+    fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+    const second = await tool(t, here, { claude: true })
+    await until(() => second.arrived.length === 1, "the unread message")
+    await until(() => ghost.store.read(sent.message.id).read, "read")
+  })
+
+test("a session with a transcript too long to hold gets each message once, over a restart too", async (t) => {
   const here = await computer(t)
   const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
-  const first = await tool(t, here, { claude: "refuses" })
-  const sent = await ghost.send({ address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }, { to: CLAUDE, text: "Still there?" })
-  assert.deepEqual([sent.state, sent.read], ["handed", false])
+  const me = { address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }
+  const first = await tool(t, here, { claude: true })
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  // 600 MB of nothing, which takes no room on the disk.
+  fs.closeSync(fs.openSync(file, "a"))
+  fs.truncateSync(file, 600 * 1024 * 1024)
+  fs.appendFileSync(file, "\n")
+  const began = Date.now()
+  const sent = await ghost.send(me, { to: CLAUDE, text: "Once only" })
+  assert.deepEqual([sent.state, sent.read], ["handed", true])
+  assert.ok(Date.now() - began < 2000, "only what was written since is read")
+  // One of an older ghost, which noted no place.
+  const old = ghost.store.read(sent.message.id)
+  delete old.place
+  fs.writeFileSync(path.join(ghost.store.dir, `${old.id}.json`), JSON.stringify({ ...old, read: false }))
   await first.close()
   fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
   const second = await tool(t, here, { claude: true })
-  await until(() => second.arrived.length === 1, "the unread message")
-  await until(() => ghost.store.read(sent.message.id).read, "read")
+  await until(() => ghost.store.read(old.id).read, "found in the whole of it")
+  await second.call("sessions")
+  assert.deepEqual([ghost.store.read(old.id).state, second.arrived.length], ["handed", 0])
+})
+
+test("a message that went in counts as handed over, whoever stopped waiting for it and whatever the transcript says", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const first = await tool(t, here, { claude: "refuses" })
+  const [door] = fs.readdirSync(path.join(here.paths.dir, "talk"))
+  const message = ghost.store.add({ from: { address: GHOST, name: "Lead", tool: "ghost" }, to: CLAUDE, text: "Take it" })
+  const release = ghost.store.claim(message.id)
+  assert.equal((await request(path.join(here.paths.dir, "talk", door), "deliver", { message: message.id }, { timeout: 500 })).ok, false)
+  release()
+  assert.equal(first.arrived.length, 1)
+  assert.equal(ghost.store.read(message.id).state, "handed")
+  // The session reads it after all, and whoever asked has gone.
+  const transcript = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", text: message.id })}\n`)
+  await until(() => ghost.store.read(message.id).read, "written down all the same")
+  ghost.store.update(message.id, { read: false })
+  await first.close()
+  fs.rmSync(transcript)
+  // Its transcript can't be read at all: that is no reason to give the message again.
+  fs.mkdirSync(path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`))
+  fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+  const second = await tool(t, here, { claude: "refuses" })
+  await second.call("sessions")
+  assert.deepEqual([ghost.store.read(message.id).state, second.arrived.length], ["handed", 0])
+})
+
+test("a message stays handed over while the folder of its transcript can't be looked into", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const me = { address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }
+  const first = await tool(t, here, { claude: "refuses" })
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  // Not even its size can be asked: a link that leads round in a circle fails for anybody, whoever runs this.
+  fs.symlinkSync(file, file)
+  const began = Date.now()
+  const sent = await ghost.send(me, { to: CLAUDE, text: "Two" })
+  assert.deepEqual([sent.state, sent.read], ["handed", false])
+  assert.ok(Date.now() - began < 2000, "nobody waits for what can't be seen")
+  await first.close()
+  fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+  const second = await tool(t, here, { claude: true })
+  await second.call("sessions")
+  assert.deepEqual([ghost.store.read(sent.message.id).state, second.arrived.length], ["handed", 0])
+  await second.close()
+  fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+  // Seen again: it was read, and that is found.
+  fs.rmSync(file)
+  fs.writeFileSync(file, `${JSON.stringify({ type: "user", text: sent.message.id })}\n`)
+  const third = await tool(t, here, { claude: true })
+  await until(() => ghost.store.read(sent.message.id).read, "found read")
+  assert.equal(third.arrived.length, 0)
+})
+
+test("over a restart each message counts from its own place, and one that nobody can tell of is never given again", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const project = path.join(here.root, "claude", "projects", "p")
+  const file = path.join(project, `${CLAUDE_ID}.jsonl`)
+  fs.mkdirSync(project, { recursive: true })
+  const env = { CLAUDE_CONFIG_DIR: path.join(here.root, "claude") }
+  const handed = (text, place) => ghost.store.add({ from: { address: GHOST, name: "Lead", tool: "ghost" }, to: CLAUDE, text, state: "handed", place })
+  // A start of the session's own server, which looks through what is open: what came.
+  const start = async (claude = "refuses") => {
+    const next = await tool(t, here, { claude })
+    await next.call("sessions")
+    const came = next.arrived.map((lines) => /(?:Early|Late|Older|Gone|New)/.exec(lines.at(-1).message.content)[0])
+    await next.close()
+    fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+    return came
+  }
+  const line = (text) => `${JSON.stringify({ type: "user", text })}\n`
+  const [early, late] = [handed("Early", { none: true }), handed("Late", null)]
+  // The late one's id was spoken of before it went in, and never after.
+  fs.writeFileSync(file, line(`${early.id} ${late.id}`))
+  ghost.store.update(late.id, { place: await placeOf(CLAUDE_ID, env) })
+  fs.appendFileSync(file, line("on"))
+  assert.deepEqual(await start(), ["Late"], "again, for it was never read")
+  assert.equal(ghost.store.read(early.id).read, true)
+
+  // The transcript is replaced: by a shorter one, or by one that has grown past the message's place since. Nobody can tell of the late one
+  // any more. One that went in after that is told of as always, whatever stands in the list beside it.
+  fs.writeFileSync(file, line("another session's words"))
+  const older = handed("Older", undefined) // of an older ghost, which noted no place
+  const fresh = handed("New", await placeOf(CLAUDE_ID, env))
+  assert.deepEqual(await start(), ["New"])
+  assert.deepEqual([late, older].map(({ id }) => [ghost.store.read(id).state, ghost.store.read(id).lost]), [["handed", true], ["handed", true]])
+  fs.appendFileSync(file, line("x").repeat(200))
+  assert.deepEqual(await start(), ["New"], "refused again, so it comes again; and the late one never")
+  fs.appendFileSync(file, line(fresh.id))
+  assert.deepEqual(await start(), [])
+  assert.equal(ghost.store.read(fresh.id).read, true)
+
+  // Grown past the place before anybody looked: what stood right before it tells.
+  const gone = handed("Gone", await placeOf(CLAUDE_ID, env))
+  fs.writeFileSync(file, line("a third one").repeat(500))
+  assert.deepEqual(await start(), [])
+  assert.equal(ghost.store.read(gone.id).lost, true)
+  // Gone altogether.
+  const last = handed("Gone", await placeOf(CLAUDE_ID, env))
+  fs.rmSync(file)
+  assert.deepEqual(await start(), [])
+  assert.equal(ghost.store.read(last.id).lost, true)
+  // Of an older ghost, and no line names it: it may have been in another one.
+  const first = handed("Early", null)
+  fs.writeFileSync(file, line("a fourth one"))
+  assert.deepEqual(await start(), [])
+  assert.deepEqual([ghost.store.read(first.id).state, ghost.store.read(first.id).lost], ["handed", true])
+})
+
+test("one that went in while the transcript was still empty, and was refused, is given again; not once another one is in its place", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const me = { address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  const stop = async (one) => (await one.close(), fs.rmSync(path.join(here.root, "claude.sock"), { force: true }))
+  const first = await tool(t, here, { claude: "refuses" })
+  fs.writeFileSync(file, "")
+  const { message } = await ghost.send(me, { to: CLAUDE, text: "Still there?" })
+  assert.equal(ghost.store.read(message.id).place.at, 0)
+  await stop(first)
+  // The same transcript: empty as before, then begun without the message.
+  const second = await tool(t, here, { claude: "refuses" })
+  await until(() => second.arrived.length === 1, "again, with nothing in it")
+  await until(() => {
+    const release = ghost.store.claim(message.id)
+    release?.()
+    return release
+  }, "looked for long enough")
+  await stop(second)
+  fs.appendFileSync(file, "{}\n")
+  const third = await tool(t, here, { claude: "refuses" })
+  await until(() => third.arrived.length === 1, "and once it was begun")
+  await stop(third)
+  // Another file, as empty as the first one was.
+  ghost.store.update(message.id, { state: "handed", place: { at: 0, file: "another" } })
+  const fourth = await tool(t, here, { claude: "refuses" })
+  await fourth.call("sessions")
+  assert.deepEqual([ghost.store.read(message.id).lost, fourth.arrived.length], [true, 0])
+})
+
+test("a message that went in before the transcript was begun gets its place in it as soon as there is one", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  await tool(t, here, { claude: "refuses" })
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  const sending = ghost.send({ address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }, { to: CLAUDE, text: "First of all" })
+  await until(() => ghost.store.list().find((one) => one.state === "handed"), "handed in")
+  fs.writeFileSync(file, "{}\n")
+  const { message } = await sending
+  assert.deepEqual(ghost.store.read(message.id).place, await placeOf(CLAUDE_ID, { CLAUDE_CONFIG_DIR: path.join(here.root, "claude") }))
+})
+
+// What stands right before `at`, as placeOf notes it: asked of a copy that ends there.
+async function tailBefore(file, at) {
+  const config = tempDir("gt-")
+  fs.mkdirSync(path.join(config, "projects", "p"), { recursive: true })
+  fs.writeFileSync(path.join(config, "projects", "p", path.basename(file)), fs.readFileSync(file).subarray(0, at))
+  return (await placeOf(path.basename(file, ".jsonl"), { CLAUDE_CONFIG_DIR: config })).tail
+}
+
+test("a transcript is looked through from a place on, piece by piece, without its queue's lines", async () => {
+  const config = tempDir("gt-")
+  const env = { CLAUDE_CONFIG_DIR: config }
+  const told = async (marks, more) => Object.fromEntries(await readIn(CLAUDE_ID, marks, { env, ...more }))
+  const [one, two, three, four, five] = ["m_000000000001", "m_000000000002", "m_000000000003", "m_000000000004", "m_000000000005"]
+  assert.deepEqual(await placeOf(CLAUDE_ID, env), { none: true })
+  assert.deepEqual(await told([[one, { none: true }], [two, { at: 5, tail: "x" }], [three, null]]), { [one]: "unread", [two]: "lost", [three]: "lost" }, "there is none")
+  fs.mkdirSync(path.join(config, "projects", "p"), { recursive: true })
+  const file = path.join(config, "projects", "p", `${CLAUDE_ID}.jsonl`)
+  fs.writeFileSync(file, `{"type":"user","text":"${one} é"}\n`)
+  const from = await placeOf(CLAUDE_ID, env)
+  assert.equal(from.at, fs.statSync(file).size)
+  fs.appendFileSync(file, `{"type":"queue-operation","content":"${"x".repeat(90)}${two}"}\n\n{"type":"user","text":"${"y".repeat(70)}${three}"}\n{"type":"user","text":"${four}"}`)
+  const end = await placeOf(CLAUDE_ID, env)
+  for (let piece = 1; piece < 200; piece++) {
+    assert.deepEqual(await told([one, two, three, four].map((id) => [id, from]), { piece }), { [one]: "unread", [two]: "unread", [three]: "read", [four]: "read" }, `pieces of ${piece}`)
+    // Each from its own place: a line before a message went in says nothing of it.
+    assert.deepEqual(await told([[one, null], [two, null], [three, from], [four, end]], { piece }), { [one]: "read", [two]: "lost", [three]: "read", [four]: "unread" }, `places of their own, pieces of ${piece}`)
+  }
+  // Places in the middle of a line, which was half written then: the queue's is the queue's all the same, and only what comes behind the place counts.
+  const text = fs.readFileSync(file, "utf8")
+  const inside = async (word, more = 0) => {
+    const at = Buffer.byteLength(text.slice(0, text.indexOf(word))) + more
+    return { at, tail: await tailBefore(file, at) }
+  }
+  for (const piece of [1, 7, 64, 199, 4096]) {
+    const queued = await inside(`${"x".repeat(20)}${two}`)
+    assert.deepEqual(await told([[two, queued], [three, queued]], { piece }), { [two]: "unread", [three]: "read" }, `inside the queue's line, pieces of ${piece}`)
+    assert.deepEqual(await told([[two, queued], [three, await inside(three)], [four, await inside(three, 5)]], { piece }), { [two]: "unread", [three]: "read", [four]: "read" }, `inside the line itself, pieces of ${piece}`)
+    assert.deepEqual(await told([[one, from], [three, await inside(three, 5)]], { piece }), { [one]: "unread", [three]: "unread" }, `behind it, pieces of ${piece}`)
+  }
+  // A place past the end, or with something else before it: another transcript now, for that message alone.
+  const [past, other] = [{ ...from, at: 1e9 }, { ...from, at: from.at + 3 }]
+  assert.deepEqual(await told([[two, past], [five, other], [four, from], [five.replace("5", "6"), from]]), { [two]: "lost", [five]: "lost", [four]: "read", [five.replace("5", "6")]: "unread" })
+  // Known at once: not a byte of it is looked through but what stands before the place.
+  let read = 0
+  const counting = async (name) => {
+    const handle = await fs.promises.open(name)
+    return { stat: () => handle.stat(), read: async (...args) => ((read += args[2]), handle.read(...args)), close: () => handle.close() }
+  }
+  assert.deepEqual(await told([[one, other]], { open: counting }), { [one]: "lost" })
+  assert.equal(read, Math.min(1024, other.at))
+  assert.deepEqual(await told([[four, null], [five, null]]), { [four]: "read", [five]: "lost" }, "no place was noted")
+  // Cut short while it is read: what was not found by then may have been in the rest.
+  const cut = async (name) => {
+    const handle = await fs.promises.open(name)
+    const { size } = await handle.stat()
+    return { stat: async () => ({ dev: 0, ino: 0, birthtimeMs: 0, size: size + 10 }), read: (...args) => handle.read(...args), close: () => handle.close() }
+  }
+  assert.deepEqual(await told([[one, null], [five, null]], { open: cut }), { [one]: "read" })
+  // A folder nobody may look into: the transcript may be there, so it isn't "none", unless it is found elsewhere.
+  const shut = path.join(config, "projects", "shut")
+  fs.mkdirSync(shut)
+  fs.writeFileSync(path.join(config, "projects", "a-file"), "")
+  fs.chmodSync(shut, 0)
+  try {
+    if (process.getuid() !== 0) await assert.rejects(placeOf("22222222-2222-4333-8444-555555555555", env), { code: "EACCES" })
+    assert.equal((await placeOf(CLAUDE_ID, env)).at, fs.statSync(file).size)
+  } finally {
+    fs.chmodSync(shut, 0o700)
+  }
+  assert.equal((await placeOf("22222222-2222-4333-8444-555555555555", env)).none, true)
+})
+
+test("one an older ghost left as kept, although the session has it, isn't given again; one that is only spoken of is", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const from = { address: GHOST, name: "Lead", tool: "ghost" }
+  const [had, not] = ["Had it", "Not yet"].map((text) => ghost.store.add({ from, to: CLAUDE, text, noted: undefined }))
+  const line = (text) => `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`
+  fs.mkdirSync(path.join(here.root, "claude", "projects", "p"), { recursive: true })
+  fs.writeFileSync(path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`), line(forTool(had)) + line(`What became of ${not.id}?`))
+  const session = await tool(t, here, { claude: true })
+  await until(() => session.arrived.length === 1, "the one it doesn't have")
+  await until(() => ghost.store.read(not.id).read, "read")
+  assert.match(session.arrived[0].at(-1).message.content, /Not yet/)
+  assert.deepEqual([ghost.store.read(had.id).state, ghost.store.read(had.id).read, session.arrived.length], ["handed", true, 1])
+})
+
+test("while the transcript can't be read, those an older ghost left as kept wait, and only they", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const from = { address: GHOST, name: "Lead", tool: "ghost" }
+  const [had, not] = ["Had it", "Not yet"].map((text) => ghost.store.add({ from, to: CLAUDE, text, noted: undefined }))
+  const fresh = ghost.store.add({ from, to: CLAUDE, text: "Of today" })
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  // A folder in its place.
+  fs.mkdirSync(file, { recursive: true })
+  const session = await tool(t, here, { claude: "refuses", retryMs: 50 })
+  await session.call("sessions")
+  const came = () => session.arrived.map((lines) => /Had it|Not yet|Of today/.exec(lines.at(-1).message.content)[0])
+  assert.deepEqual(came(), ["Of today"])
+  assert.deepEqual([had, not].map(({ id }) => ghost.store.read(id).state), ["kept", "kept"])
+  fs.rmdirSync(file)
+  fs.writeFileSync(file, `${JSON.stringify({ type: "user", text: forTool(had) })}\n`)
+  await until(() => came().length === 2, "the one it doesn't have")
+  assert.deepEqual(came(), ["Of today", "Not yet"])
+  assert.deepEqual([ghost.store.read(had.id).state, ghost.store.read(had.id).read, ghost.store.read(fresh.id).state], ["handed", true, "handed"])
+})
+
+test("one whose transcript is replaced while it is looked for stays given, also when the old one is back", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const old = "the first one's words\n".repeat(20)
+  fs.writeFileSync(file, old)
+  const session = await tool(t, here, { claude: "refuses" })
+  const sent = ghost.send({ address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }, { to: CLAUDE, text: "Still there?" })
+  const id = await until(() => ghost.store.list().find((message) => message.place?.at)?.id, "its place")
+  fs.writeFileSync(file, "another one's\n")
+  await sent
+  assert.equal(ghost.store.read(id).lost, true)
+  await session.close()
+  fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+  fs.writeFileSync(file, old)
+  const next = await tool(t, here, { claude: "refuses" })
+  await next.call("sessions")
+  assert.equal(next.arrived.length, 0)
+})
+
+test("one that went in before the session had a transcript is looked for until it has one", async (t) => {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const me = { address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  const first = await tool(t, here, { claude: "refuses" })
+  const [read, unread] = [await ghost.send(me, { to: CLAUDE, text: "One" }), await ghost.send(me, { to: CLAUDE, text: "Two" })].map(({ message }) => message.id)
+  assert.deepEqual(ghost.store.read(read).place, { none: true }, "nobody looked any more after a few seconds")
+  // Begun long after that, with the one and not the other.
+  fs.writeFileSync(file, `${JSON.stringify({ type: "user", text: read })}\n`)
+  await until(() => ghost.store.read(read).read && ghost.store.read(unread).place.at > 0, "both told of")
+  await first.close()
+  fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+  // Its transcript is replaced: nothing is given again that may have been read since.
+  fs.writeFileSync(file, `${JSON.stringify({ type: "user", text: "another session's words, longer than the first one's" })}\n`.repeat(3))
+  const second = await tool(t, here, { claude: "refuses" })
+  await second.call("sessions")
+  assert.equal(second.arrived.length, 0)
+  assert.equal(ghost.store.read(unread).lost, true)
+})
+
+for (const [what, before] of [["the first", ""], ["a later", `${JSON.stringify({ type: "user", text: "words" })}\n`]])
+  test(`its place isn't inside a line that is half written, which may be the one that names it: ${what} line`, async (t) => {
+    const here = await computer(t)
+    const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+    const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+    const first = await tool(t, here, { claude: "refuses" })
+    const sending = ghost.send({ address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }, { to: CLAUDE, text: "First of all" })
+    const { id } = await until(() => ghost.store.list().find((one) => one.state === "handed"), "handed in")
+    // Its number is cut in two just as ghost looks.
+    const line = `${JSON.stringify({ type: "user", text: `This is message ${id} from` })}\n`
+    const cut = line.indexOf(id) + 6
+    fs.writeFileSync(file, before + line.slice(0, cut))
+    await until(() => ghost.store.read(id).place.at === before.length, "its place")
+    await sending
+    await first.close()
+    fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+    fs.appendFileSync(file, line.slice(cut))
+    const second = await tool(t, here, { claude: "refuses" })
+    await second.call("sessions")
+    assert.deepEqual([second.arrived.length, ghost.store.read(id).read], [0, true])
+  })
+
+// A repeat rather than a loss (transcript.js): what a transcript says counts, not which file it is.
+async function readThen(t, { reads, puts }) {
+  const here = await computer(t)
+  const ghost = createTalk({ stateDir: here.stateDir, paths: here.paths, config: here.config, env: here.env })
+  const file = path.join(here.root, "claude", "projects", "p", `${CLAUDE_ID}.jsonl`)
+  const first = await tool(t, here, { claude: reads ? true : "refuses" })
+  fs.writeFileSync(file, `${JSON.stringify({ type: "user", text: "words from before" })}\n`.repeat(5))
+  const copy = path.join(here.root, "copy")
+  fs.copyFileSync(file, copy)
+  const { message } = await ghost.send({ address: GHOST, name: "Lead", tool: "ghost", folder: here.acme }, { to: CLAUDE, text: "Still there?" })
+  assert.equal(Boolean(ghost.store.read(message.id).read), reads)
+  await first.close()
+  fs.rmSync(path.join(here.root, "claude.sock"), { force: true })
+  const before = fs.statSync(file)
+  puts({ file, copy })
+  assert.notEqual(fs.statSync(file).ino, before.ino, "another file")
+  const second = await tool(t, here, { claude: "refuses" })
+  await second.call("sessions")
+  return { again: second.arrived.length, kept: ghost.store.read(message.id) }
+}
+
+test("a message that was found read stays read, whatever is put in its transcript's place", async (t) => {
+  const { again } = await readThen(t, { reads: true, puts: ({ file, copy }) => fs.renameSync(copy, file) })
+  assert.equal(again, 0)
+})
+
+test("as intended, a copy of the transcript from before a message came in brings it again: a repeat rather than a loss", async (t) => {
+  // Read after ghost had stopped looking, and then the session is put back to before it.
+  const { again } = await readThen(t, {
+    reads: false,
+    puts: ({ file, copy }) => {
+      fs.appendFileSync(file, `${JSON.stringify({ type: "user", text: "the message was read here" })}\n`)
+      fs.renameSync(copy, file)
+    },
+  })
+  assert.equal(again, 1)
+})
+
+test("a message that wasn't read still comes when the transcript was moved or restored: the same contents, another file", async (t) => {
+  const { again, kept } = await readThen(t, {
+    reads: false,
+    puts: ({ file, copy }) => {
+      fs.copyFileSync(file, copy)
+      fs.renameSync(copy, file)
+    },
+  })
+  assert.deepEqual([again, kept.lost], [1, undefined])
 })
 
 test("a Codex session gets it through Codex's own queue", async (t) => {

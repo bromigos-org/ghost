@@ -9,10 +9,15 @@ import { JOB_IDS } from "../../jobs/src/index.js"
 import { intoClaude, openDoor } from "./doors.js"
 import { addressOf, CLAUDE, CODEX, current } from "./people.js"
 import { createTalk } from "./talk.js"
-import { ago, forTool, nameFor, SHARED, WORK } from "./words.js"
+import { placeOf, readIn } from "./transcript.js"
+import { ago, forTool, handedWords, nameFor, SHARED, WORK } from "./words.js"
 
 const PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
 const WAIT = 45
+// How long a session that was just handed a message is watched for reading it.
+const LOOK_MS = 3000
+// How often a session without a transcript is looked at for one.
+const BEGUN_MS = 2000
 // Codex gives a tool 60 seconds unless its settings say more; Claude Code gives half an hour.
 const LONGEST = { [CODEX]: 50, other: 600 }
 
@@ -103,7 +108,7 @@ export function claudeHere({ env = process.env, ppid = process.ppid, home = os.h
   }
 }
 
-export async function serveMcp({ stateDir, config = {}, env: given = process.env, input = process.stdin, output = process.stdout, version = "0", codex, cwd = process.cwd(), ppid = process.ppid, log = () => {}, graceMs } = {}) {
+export async function serveMcp({ stateDir, config = {}, env: given = process.env, input = process.stdin, output = process.stdout, version = "0", codex, cwd = process.cwd(), ppid = process.ppid, log = () => {}, graceMs, lookMs = LOOK_MS, retryMs = 30_000 } = {}) {
   const env = runtimeEnv(given)
   const paths = controlPaths(env)
   const talk = createTalk({ stateDir, paths, config, env, codex })
@@ -125,19 +130,10 @@ export async function serveMcp({ stateDir, config = {}, env: given = process.env
     }
   }
 
-  // Whether the session's transcript has a message: Claude Code says nothing back over the inbox, and its settings may hold a
-  // message for the person's yes or refuse it.
-  function hasRead(session, id) {
-    const projects = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects")
-    try {
-      for (const project of fs.readdirSync(projects)) {
-        const file = path.join(projects, project, `${session}.jsonl`)
-        // Its queue's own lines say only that it arrived.
-        if (fs.existsSync(file)) return fs.readFileSync(file, "utf8").split("\n").some((line) => line.includes(id) && !line.startsWith('{"type":"queue-operation"'))
-      }
-    } catch {}
-    return false
-  }
+  // What the transcript tells of messages (transcript.js), or null when it can't be read.
+  const lookFor = (session, marks) => readIn(session, marks, { env }).catch((error) => (log(`ghost mcp serve: the transcript can't be read: ${error.message}`), null))
+  // Its place in the transcript now, undefined when that can't be read.
+  const placeNow = (session, how) => placeOf(session, env, how).catch((error) => (log(`ghost mcp serve: the transcript can't be read: ${error.message}`), undefined))
 
   // A message for this Claude Code session, into its inbox. An idle session has it in a moment; a working one reads it
   // between two steps.
@@ -145,13 +141,83 @@ export async function serveMcp({ stateDir, config = {}, env: given = process.env
     const claude = claudeHere({ env, ppid })
     const message = talk.store.read(id)
     if (!claude?.socket || !message) return { state: "kept", why: "this Claude Code session has no inbox" }
+    let place = await placeNow(claude.id)
     try {
       await intoClaude({ socket: claude.socket, token: claude.token, text: forTool(message) })
-      for (let i = 0; i < 12 && !hasRead(claude.id, id); i++) await new Promise((resolve) => setTimeout(resolve, 250))
-      return { state: "handed", via: "Claude Code's inbox", read: hasRead(claude.id, id) }
     } catch (error) {
       return { state: "kept", why: error.message }
     }
+    // Written down here and now: whoever asked for this may have stopped waiting, and the session has it all the same.
+    const handed = { state: "handed", via: "Claude Code's inbox" }
+    talk.store.update(id, { ...handed, place })
+    const until = Date.now() + lookMs
+    // Where to look from can't be read: nobody will be able to tell.
+    for (let read = false; place; ) {
+      ;({ place, read } = await lookOnce(claude.id, id, place))
+      if (read || read === null || Date.now() >= until) {
+        if (place.none) unbegun.add(id)
+        return { ...handed, place, read: read === true }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    return { ...handed, read: false }
+  }
+
+  // One look for a message: { place, read: true, false, or null when that can't be told any more }. A message that went in before there was a
+  // transcript gets its place in it as soon as one is begun, before a line that is half written then: that one may name it once it is whole.
+  // What is found is written down here, for whoever asked may be gone.
+  async function lookOnce(session, id, place) {
+    const begun = place.none ? await placeNow(session, { whole: true }) : null
+    if (place.none && (!begun || begun.none)) return { place, read: false }
+    const told = (await lookFor(session, [[id, place]]))?.get(id)
+    if (told === "read") talk.store.update(id, { read: true })
+    else if (told === "lost") talk.store.update(id, { lost: true })
+    else if (told === "unread" && begun) talk.store.update(id, { place: (place = begun) })
+    return { place, read: told === "read" ? true : told === "lost" ? null : false }
+  }
+
+  // Those that went in before the session had a transcript: looked for as long as it is open, until it has one. So when it is opened again, one
+  // without a place in it went into a session that never did a thing, and was never read.
+  const unbegun = new Set()
+  const beginnings = setInterval(async () => {
+    const session = unbegun.size ? claudeHere({ env, ppid })?.id : null
+    for (const id of session ? [...unbegun] : []) {
+      const { place } = await lookOnce(session, id, { none: true })
+      if (!place.none || talk.store.read(id)?.read) unbegun.delete(id)
+    }
+  }, BEGUN_MS)
+  beginnings.unref()
+
+  // Messages this session was given and is not known to have read: read since, or, when it was closed first or its settings
+  // refused them, given again. One that nobody can tell of any more is left alone from then on: it did go in.
+  const unread = (address) => (address.startsWith(`mirror_${CLAUDE}_`) ? talk.store.list().filter((message) => message.to === address && message.state === "handed" && !message.read && !message.lost) : [])
+  async function settle(open) {
+    if (!open.length) return
+    const told = await lookFor(claudeHere({ env, ppid }).id, open.map((message) => [message.id, message.place ?? null]))
+    const change = { read: { read: true }, unread: { state: "kept" }, lost: { lost: true } }
+    for (const { id } of open) if (told?.has(id)) talk.store.update(id, change[told.get(id)])
+  }
+
+  // Left as kept by an older ghost, whose sender stopped waiting, although the session has them: not a second time. Until the transcript can be
+  // read nobody knows, so they wait for that, and only they. Whether all are settled.
+  const older = (message) => !message.noted && !message.place
+  async function settleOlder(address) {
+    const kept = address.startsWith(`mirror_${CLAUDE}_`) ? talk.store.waitingFor(address).filter(older) : []
+    if (!kept.length) return true
+    const told = await lookFor(claudeHere({ env, ppid }).id, kept.map(({ id }) => [handedWords(id), null]))
+    for (const { id } of kept) {
+      const is = told?.get(handedWords(id))
+      if (is) talk.store.update(id, is === "read" ? { state: "handed", read: true, noted: true } : { noted: true })
+    }
+    return kept.every(({ id }) => told?.has(handedWords(id)))
+  }
+  let again = null
+  async function deliverOlder(address) {
+    const settled = await settleOlder(address)
+    await talk.deliverKept((to, message) => to === address && !(address.startsWith(`mirror_${CLAUDE}_`) && older(message)))
+    if (settled || running.signal.aborted) return
+    again = setTimeout(() => void deliverOlder(address).catch((error) => log(`ghost mcp serve: ${error.message}`)), retryMs)
+    again.unref()
   }
 
   // The answers this session still waits for. One that comes while no call waits for it is sent to the session as a message.
@@ -257,14 +323,18 @@ export async function serveMcp({ stateDir, config = {}, env: given = process.env
 
   const send = (message) => output.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
   let door = null
+  let opening = null
   const ready = async () => {
     if (door || !me().address || !paths) return
-    door = await openDoor({ paths, who: () => ({ ...me(), since }), handIn }).catch((error) => (log(`ghost mcp serve: ${error.message}`), null))
+    await (opening ??= begin().finally(() => (opening = null)))
+  }
+  async function begin() {
     const { address } = me()
-    // One this session was given and never read (it was closed first, or its settings refused it) is given again.
-    for (const message of talk.store.list())
-      if (address.startsWith(`mirror_${CLAUDE}_`) && message.to === address && message.state === "handed" && !message.read) talk.store.update(message.id, hasRead(claudeHere({ env, ppid }).id, message.id) ? { read: true } : { state: "kept" })
-    await talk.deliverKept((to) => to === address)
+    // Before the door opens: what comes in by it from then on is this process's own hand-over.
+    const before = unread(address)
+    door = await openDoor({ paths, who: () => ({ ...me(), since }), handIn }).catch((error) => (log(`ghost mcp serve: ${error.message}`), null))
+    await settle(before)
+    await deliverOlder(address)
     // What it asked before it was closed, and still waits for.
     for (const message of talk.store.list()) if (message.from.address === address && !message.to.startsWith("mirror_") && !message.answers && !message.given && message.state !== "failed") follow(message)
   }
@@ -329,6 +399,8 @@ export async function serveMcp({ stateDir, config = {}, env: given = process.env
   })
   for (const signal of signals) process.off(signal, stop)
   running.abort()
+  clearInterval(beginnings)
+  clearTimeout(again)
   door?.close()
   return 0
 }
