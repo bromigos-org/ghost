@@ -15,14 +15,20 @@ export const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 // The store names a session after its anchor: the same one for its events, its words and its history.
 export const sessionIdOf = (anchor) => `ses_${crypto.createHash("sha256").update(anchor).digest("hex").slice(0, 26)}`
 
+// "The same event" for the store: everything it says, whatever the order of its fields, and not its title.
+const canonical = (value) => JSON.stringify(value, (key, one) => (one && typeof one === "object" && !Array.isArray(one) ? Object.fromEntries(Object.entries(one).sort(([a], [b]) => (a < b ? -1 : 1))) : one))
+const saysOf = (event) => canonical([event.type, event.session.anchor, event.session.kind, event.occurred_at, event.actor, event.attempt ?? null, event.parent_seq ?? null, event.class, event.payload, event.evidence ?? []])
+
 // A stand-in for the session store's people's port: POST /v1/t/<company>/own/append with a person's token.
-// Like the store, it puts the token's account on every event, lets the first account own an anchor, keeps
-// one event per key, and is 404 for a company the account is not a member of.
-export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] }, histories: keepsHistories = true, failPut = null, refusePut = null, away = null } = {}) {
+// Like the store (its docs, "Your own sessions"), it puts the token's account on every event, lets the first account own an anchor,
+// and is 404 for a company the account is not a member of. It keeps one event per key: the same again is a duplicate, another
+// under that key a conflict, and a batch with one answers 409 with every receipt. recorded/own-append.json holds what the real
+// store answered, and what it compares; sync.test.js puts the same requests to this one.
+export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": "acct-bo" }, members = { acme: ["acct-ana", "acct-bo"] }, histories: keepsHistories = true, failPut = null, refusePut = null, away = null, refuseBatch = null, receiptsOf = (receipts) => receipts } = {}) {
   const histories = new Map() // anchor -> { session_id, sub, label, streams }
   const historyPuts = []
   const sessions = new Map() // anchor -> { company, opened_by, events: [] }
-  const keys = new Set()
+  const keys = new Map() // key -> what the store compares (`saysOf`)
   const requests = []
   const server = http.createServer((req, res) => {
     const chunks = []
@@ -137,6 +143,7 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
       if (!(members[match[1]] ?? []).includes(sub)) return reply(404, { error: { code: "not_found", message: "not found" } })
       const batch = JSON.parse(body)
       assert.equal(batch.schema, 1)
+      if (refuseBatch?.(batch)) return reply(400, { error: { code: "bad_request", message: "bad request" } })
       assert.ok(batch.events.length >= 1 && batch.events.length <= 50)
       assert.ok(Buffer.byteLength(body) <= 64 * 1024)
       const receipts = batch.events.map((event) => {
@@ -154,15 +161,19 @@ export async function fakeStore({ accounts = { "tok-ana": "acct-ana", "tok-bo": 
         }
         const kept = sessions.get(anchor)
         if (kept && kept.opened_by !== sub) return { status: "refused", reason: "anchor_not_yours" }
-        if (keys.has(event.source.key)) return { status: "duplicate", session_id: sessionIdOf(anchor) }
-        keys.add(event.source.key)
+        const says = saysOf(event)
+        const state = kept?.events.findLast((one) => one.type === "state.changed")
+        // The state it has already is not written again, whatever its key.
+        if (event.type === "state.changed" && state && canonical(state.payload) === canonical(event.payload)) return { status: "unchanged", session_id: sessionIdOf(anchor) }
+        if (keys.has(event.source.key)) return keys.get(event.source.key) === says ? { status: "duplicate", session_id: sessionIdOf(anchor) } : { status: "conflict", reason: "same_key_other_content", session_id: sessionIdOf(anchor) }
+        keys.set(event.source.key, says)
         const session = kept ?? { company: match[1], opened_by: sub, title: null, events: [] }
         if (event.session.title) session.title = event.session.title
         session.events.push({ type: event.type, payload: event.payload, actor: { kind: "person", id: sub } })
         sessions.set(anchor, session)
         return { status: "appended", session_id: sessionIdOf(anchor) }
       })
-      reply(200, { receipts })
+      reply(receipts.some((receipt) => receipt.status === "conflict") ? 409 : 200, { schema: 1, receipts: receiptsOf(receipts, batch) })
     })
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))

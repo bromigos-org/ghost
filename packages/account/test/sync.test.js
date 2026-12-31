@@ -58,6 +58,178 @@ test("a ghost session written in the local log lands in the session store under 
   }
 })
 
+test("a session opened again is registered once, and the store's word on a changed event ends nothing else", async () => {
+  const store = await fakeStore()
+  const { events, log, cursorFile, work } = place()
+  const pass = () => syncOnce({ eventsDir: events, cursorFile, store: store.url, token: () => "tok-ana", machine: "mabc", companyOf: companyOf(work) })
+  const typesOf = (session) => store.sessions.get(`ghost:mabc/${sessionUuid(session)}`)?.events.map((event) => event.type) ?? null
+  // The time of ses_a's nth start, as if it had been then: the log's own clock is the test's.
+  const file = path.join(events, "ses_a.jsonl")
+  const startedAt = (nth, at) => {
+    let seen = 0
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").trim().split("\n").map((line) => (JSON.parse(line).type === "session.started" && ++seen === nth ? JSON.stringify({ ...JSON.parse(line), at }) : line)).join("\n") + "\n")
+    assert.ok(seen >= nth)
+  }
+  try {
+    await log.emit("ses_a", "session.started", { folder: work })
+    startedAt(1, "2026-12-21T20:48:12.000Z")
+    await log.emit("ses_a", "state.changed", { state: "working" })
+    assert.equal((await pass()).sent, 2)
+    // Opened again: ghost writes session.started once more, at its own time.
+    await log.emit("ses_a", "session.started", { folder: work })
+    startedAt(2, "2026-12-21T21:20:00.000Z")
+    await log.emit("ses_a", "state.changed", { state: "done" })
+    await log.emit("ses_b", "session.started", { folder: work })
+    const second = await pass()
+    assert.deepEqual([second.sent, second.refused, second.error], [2, [], null])
+    assert.deepEqual(typesOf("ses_a"), ["session.registered", "state.changed", "state.changed"], "registered once")
+    assert.deepEqual(typesOf("ses_b"), ["session.registered"])
+
+    // What a ghost up to 0.1.39 left behind: its place kept from before the second start, and the first one's record gone.
+    // The store has ses_a's first event with another time than this log says: 409, with the receipts of the others.
+    const cursor = JSON.parse(fs.readFileSync(cursorFile, "utf8"))
+    for (const name of Object.keys(cursor.sessions)) Object.assign(cursor.sessions[name], { seq: 0, size: 0 })
+    fs.writeFileSync(cursorFile, JSON.stringify(cursor))
+    startedAt(1, "2026-12-21T20:48:13.000Z")
+    await log.emit("ses_a", "state.changed", { state: "blocked" })
+    await log.emit("ses_c", "session.started", { folder: work })
+    const third = await pass()
+    assert.deepEqual([third.sent, third.error], [2, null], "what is new in ses_a, and ses_c after it")
+    assert.deepEqual(third.refused, [{ session: "ses_a", reason: "same_key_other_content" }])
+    assert.deepEqual(typesOf("ses_c"), ["session.registered"])
+    const asked = store.requests.length
+    assert.deepEqual([(await pass()).refused, store.requests.length], [[], asked], "said once, and never sent again")
+  } finally {
+    await store.close()
+  }
+})
+
+test("a batch the store never takes holds up its own session alone, until its log grows", async () => {
+  const bad = sessionUuid("ses_a")
+  let refuses = true
+  const store = await fakeStore({ refuseBatch: (batch) => refuses && batch.events[0].session.anchor.endsWith(bad) })
+  const { events, log, cursorFile, work } = place()
+  const pass = () => syncOnce({ eventsDir: events, cursorFile, store: store.url, token: () => "tok-ana", machine: "mabc", companyOf: companyOf(work) })
+  try {
+    for (const session of ["ses_a", "ses_b"]) await log.emit(session, "session.started", { folder: work })
+    const first = await pass()
+    assert.deepEqual([first.sent, first.sessions, first.error, first.refused.map((one) => one.session)], [1, 1, null, ["ses_a"]])
+    assert.match(first.refused[0].reason, /did not take what this session holds \(400, bad_request\)/)
+    const asked = store.requests.length
+    await pass()
+    assert.equal(store.requests.length, asked, "not every 30 seconds")
+    refuses = false
+    await log.emit("ses_a", "state.changed", { state: "working" })
+    assert.deepEqual([(await pass()).sent, store.sessions.size], [2, 2], "nothing of it is lost")
+  } finally {
+    await store.close()
+  }
+})
+
+test("the stand-in answers as the store did", async () => {
+  const { exchanges } = JSON.parse(fs.readFileSync(new URL("./recorded/own-append.json", import.meta.url), "utf8"))
+  const store = await fakeStore()
+  const said = ({ receipts }) => receipts.map(({ status, reason }) => (reason ? `${status}: ${reason}` : status))
+  try {
+    assert.ok(exchanges.some(({ status }) => status === 409))
+    for (const { name, request, status, answer } of exchanges) {
+      const got = await fetch(`${store.url}/v1/t/acme/own/append`, { method: "POST", headers: { authorization: "Bearer tok-ana" }, body: JSON.stringify(request) })
+      assert.deepEqual([got.status, said(await got.json())], [status, said(answer)], name)
+    }
+  } finally {
+    await store.close()
+  }
+})
+
+test("an event without a receipt is not taken for sent, and its session alone waits", async () => {
+  const last = (one) => (receipts) => [...receipts.slice(0, -1), one]
+  const cuts = [() => [], (receipts) => receipts.slice(0, -1), (receipts) => receipts.map(() => null), last({ status: "" }), last({ status: "later" }), last({ status: 200 }), last({})]
+  for (const [cut, conflict] of cuts.flatMap((cut) => [[cut, true], [cut, false]])) {
+    let short = false
+    const store = await fakeStore({ receiptsOf: (receipts, batch) => (short && batch.events[0].session.anchor.endsWith(sessionUuid("ses_a")) ? cut(receipts) : receipts) })
+    const { events, log, cursorFile, work } = place()
+    const pass = () => syncOnce({ eventsDir: events, cursorFile, store: store.url, token: () => "tok-ana", machine: "mabc", companyOf: companyOf(work) })
+    try {
+      await log.emit("ses_a", "session.started", { folder: work })
+      await pass()
+      const kept = JSON.parse(fs.readFileSync(cursorFile, "utf8"))
+      const file = path.join(events, "ses_a.jsonl")
+      if (conflict) {
+        for (const one of Object.values(kept.sessions)) Object.assign(one, { seq: 0, size: 0 })
+        fs.writeFileSync(cursorFile, JSON.stringify(kept))
+        const [first] = fs.readFileSync(file, "utf8").trim().split("\n")
+        fs.writeFileSync(file, `${JSON.stringify({ ...JSON.parse(first), at: "2026-12-21T20:48:12.000Z" })}\n`)
+      }
+      await log.emit("ses_a", "state.changed", { state: "working" })
+      await log.emit("ses_b", "session.started", { folder: work })
+      short = true
+      const cutShort = await pass()
+      assert.deepEqual([cutShort.error, cutShort.sessions, cutShort.refused.map((one) => one.session)], [null, 1, ["ses_a"]])
+      assert.match(cutShort.refused[0].reason, /answered for \d of \d events/)
+      const place = Object.values(JSON.parse(fs.readFileSync(cursorFile, "utf8")).sessions).find((one) => one.session === "ses_a")
+      assert.equal(place.seq, conflict ? 0 : 1, "its place stays before what has no receipt")
+      short = false
+      await log.emit("ses_a", "state.changed", { state: "done" })
+      const next = await pass()
+      assert.equal(next.error, null)
+      assert.equal(store.sessions.get(`ghost:mabc/${sessionUuid("ses_a")}`).events.at(-1).payload.lane, "done", "sent again whole once there is more")
+    } finally {
+      await store.close()
+    }
+  }
+})
+
+test("what the store answered for is not sent again when a later batch of that session is refused", async () => {
+  let refuses = true
+  const store = await fakeStore({ refuseBatch: (batch) => refuses && batch.events.some((event) => event.source.key.endsWith(`/s${MAX_BATCH + 5}`)) })
+  const { events, log, cursorFile, work } = place()
+  const pass = () => syncOnce({ eventsDir: events, cursorFile, store: store.url, token: () => "tok-ana", machine: "mabc", companyOf: companyOf(work) })
+  try {
+    await log.emit("ses_a", "session.started", { folder: work })
+    await pass()
+    // The store has the first event with another time than this log says, and the log's place is lost.
+    fs.rmSync(cursorFile)
+    const file = path.join(events, "ses_a.jsonl")
+    fs.writeFileSync(file, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), at: "2026-12-21T20:48:12.000Z" })}\n`)
+    for (let i = 0; i < MAX_BATCH + 10; i++) await log.emit("ses_a", "state.changed", { state: i % 2 ? "done" : "working" })
+    const first = await pass()
+    assert.equal(first.sent, MAX_BATCH - 1)
+    assert.deepEqual(first.refused.map((one) => one.reason.slice(0, 22)), ["same_key_other_content", "the session store did "])
+    refuses = false
+    await log.emit("ses_a", "state.changed", { state: "blocked" })
+    const second = await pass()
+    assert.deepEqual([second.sent, second.refused], [12, []], "the conflict is said once, and only the rest goes")
+    assert.equal(store.sessions.get(`ghost:mabc/${sessionUuid("ses_a")}`).events.length, 1 + MAX_BATCH + 11)
+  } finally {
+    await store.close()
+  }
+})
+
+test("a refused batch goes once, also while words of its session wait to be sent", async () => {
+  let refuses = false
+  const store = await fakeStore({ refuseBatch: () => refuses })
+  const { events, log, cursorFile, work } = place()
+  const pass = (transcripts) => syncOnce({ eventsDir: events, cursorFile, store: store.url, token: () => "tok-ana", machine: "mabc", companyOf: companyOf(work), transcripts })
+  try {
+    await log.emit("ses_a", "session.started", { folder: work })
+    await log.emit("ses_a", "message.user", { text: "tidy the shelf" })
+    assert.equal((await pass(false)).sent, 1)
+    // Words turned on later: they are due, and what is new in the log is refused.
+    refuses = true
+    await log.emit("ses_a", "state.changed", { state: "working" })
+    assert.equal((await pass(true)).refused.length, 1)
+    const asked = store.requests.length
+    for (let i = 0; i < 3; i++) assert.deepEqual((await pass(true)).refused, [])
+    assert.equal(store.requests.length, asked)
+    refuses = false
+    await log.emit("ses_a", "state.changed", { state: "done" })
+    const last = await pass(true)
+    assert.deepEqual([last.sent, last.lines], [2, 1], "events and words, once the log grew")
+  } finally {
+    await store.close()
+  }
+})
+
 test("signed out, unreachable or not a member: nothing is lost, the next pass sends it", async () => {
   const store = await fakeStore({ members: { acme: ["acct-ana"] } })
   const { events, log, cursorFile, work } = place()

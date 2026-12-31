@@ -1,0 +1,356 @@
+{
+ "about": "What the session store answered POST /v1/t/<company>/own/append (body and answer schema 1), read on 2026-12-30: its own server and database, with made-up sessions. The rule is in the store's docs, \"The answer has one receipt per event, in order\": the same key with different content is `conflict`, and the whole answer is then 409, with every receipt.",
+ "compared": "type, session, kind, occurred_at, actor, attempt, parent_seq, class, payload, evidence: the store's digest of an event. Not its title.",
+ "exchanges": [
+  {
+   "name": "first sent",
+   "request": {
+    "schema": 1,
+    "events": [
+     {
+      "type": "session.registered",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/registered"
+      },
+      "class": "index",
+      "payload": {
+       "engine": "ghost",
+       "engine_session": "00001edc-0000-4000-8000-000000001edc",
+       "endpoint": {
+        "adapter": "ghost",
+        "machine_id": "mabc",
+        "pane_id": "ses_01hzghost7900"
+       }
+      }
+     },
+     {
+      "type": "state.changed",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/e2"
+      },
+      "class": "index",
+      "payload": {
+       "lane": "working"
+      }
+     }
+    ]
+   },
+   "status": 200,
+   "answer": {
+    "schema": 1,
+    "receipts": [
+     {
+      "status": "appended",
+      "duplicate": false,
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 2,
+      "event_id": "evt_y7v7bvk16vydsd8dc0hpttmn90",
+      "generation": 1
+     },
+     {
+      "status": "appended",
+      "duplicate": false,
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 3,
+      "event_id": "evt_1nv2ah42n1w36yb0fhs0fk3x2a"
+     }
+    ]
+   }
+  },
+  {
+   "name": "the same again",
+   "request": {
+    "schema": 1,
+    "events": [
+     {
+      "type": "session.registered",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/registered"
+      },
+      "class": "index",
+      "payload": {
+       "engine": "ghost",
+       "engine_session": "00001edc-0000-4000-8000-000000001edc",
+       "endpoint": {
+        "adapter": "ghost",
+        "machine_id": "mabc",
+        "pane_id": "ses_01hzghost7900"
+       }
+      }
+     },
+     {
+      "type": "state.changed",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/e2"
+      },
+      "class": "index",
+      "payload": {
+       "lane": "working"
+      }
+     }
+    ]
+   },
+   "status": 200,
+   "answer": {
+    "schema": 1,
+    "receipts": [
+     {
+      "status": "duplicate",
+      "duplicate": true,
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 2,
+      "event_id": "evt_y7v7bvk16vydsd8dc0hpttmn90"
+     },
+     {
+      "status": "unchanged",
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "the registration with another time, and an event that is new",
+   "request": {
+    "schema": 1,
+    "events": [
+     {
+      "type": "session.registered",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-05T18:00:01Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/registered"
+      },
+      "class": "index",
+      "payload": {
+       "engine": "ghost",
+       "engine_session": "00001edc-0000-4000-8000-000000001edc",
+       "endpoint": {
+        "adapter": "ghost",
+        "machine_id": "mabc",
+        "pane_id": "ses_01hzghost7900"
+       }
+      }
+     },
+     {
+      "type": "state.changed",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/e3"
+      },
+      "class": "index",
+      "payload": {
+       "lane": "done"
+      }
+     }
+    ]
+   },
+   "status": 409,
+   "answer": {
+    "schema": 1,
+    "receipts": [
+     {
+      "status": "conflict",
+      "reason": "same_key_other_content",
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 2,
+      "event_id": "evt_y7v7bvk16vydsd8dc0hpttmn90"
+     },
+     {
+      "status": "appended",
+      "duplicate": false,
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 4,
+      "event_id": "evt_6vve4gz318trv33scg56xgyvpw"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a state with another payload",
+   "request": {
+    "schema": 1,
+    "events": [
+     {
+      "type": "state.changed",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/e2"
+      },
+      "class": "index",
+      "payload": {
+       "lane": "blocked"
+      }
+     }
+    ]
+   },
+   "status": 409,
+   "answer": {
+    "schema": 1,
+    "receipts": [
+     {
+      "status": "conflict",
+      "reason": "same_key_other_content",
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 3,
+      "event_id": "evt_1nv2ah42n1w36yb0fhs0fk3x2a"
+     }
+    ]
+   }
+  },
+  {
+   "name": "the state it has already, under another key",
+   "request": {
+    "schema": 1,
+    "events": [
+     {
+      "type": "state.changed",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/e4"
+      },
+      "class": "index",
+      "payload": {
+       "lane": "done"
+      }
+     }
+    ]
+   },
+   "status": 200,
+   "answer": {
+    "schema": 1,
+    "receipts": [
+     {
+      "status": "unchanged",
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 4
+     }
+    ]
+   }
+  },
+  {
+   "name": "the registration with a title",
+   "request": {
+    "schema": 1,
+    "events": [
+     {
+      "type": "session.registered",
+      "session": {
+       "anchor": "ghost:mabc/00001edc-0000-4000-8000-000000001edc",
+       "kind": "interactive",
+       "share_titles": true,
+       "title": "Tidy the shelf"
+      },
+      "occurred_at": "2026-12-31T01:24:50Z",
+      "actor": {
+       "kind": "person",
+       "id": "me"
+      },
+      "source": {
+       "adapter": "interactive",
+       "key": "ghost/mabc/00001edc-0000-4000-8000-000000001edc/registered"
+      },
+      "class": "index",
+      "payload": {
+       "engine": "ghost",
+       "engine_session": "00001edc-0000-4000-8000-000000001edc",
+       "endpoint": {
+        "adapter": "ghost",
+        "machine_id": "mabc",
+        "pane_id": "ses_01hzghost7900"
+       }
+      }
+     }
+    ]
+   },
+   "status": 200,
+   "answer": {
+    "schema": 1,
+    "receipts": [
+     {
+      "status": "duplicate",
+      "duplicate": true,
+      "session_id": "ses_ste0evhr1frsczjxh2rk00gfgg",
+      "seq": 2,
+      "event_id": "evt_y7v7bvk16vydsd8dc0hpttmn90"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -104,6 +104,8 @@ export function storeEvents(events, { started, machine, shareTitles = false, mes
     if (!at) continue
     const base = { session, occurred_at: at, actor: { kind: "person", id: "me" }, class: "index" }
     if (event.type === "session.started") {
+      // Said once: ghost writes session.started again each time the session is opened, and the store keeps one per key.
+      if (event.seq !== started.seq) continue
       out.push({
         ...base,
         type: "session.registered",
@@ -121,6 +123,9 @@ export function storeEvents(events, { started, machine, shareTitles = false, mes
   }
   return out
 }
+
+// The place in the log of the event that `sent` was made of; the registration is `first`'s.
+const seqOf = (sent, first) => Number(/\/s(\d+)$/.exec(sent.source.key)?.[1] ?? first)
 
 // The store's anchor for one of ghost's sessions on this computer.
 export const anchorOf = (session, machine) => `${ENGINE}:${machine}/${sessionUuid(session)}`
@@ -248,6 +253,12 @@ export class SyncError extends Error {
   }
 }
 
+// Answers that say the batch itself is wrong: the same again gets the same.
+const NEVER = new Set([400, 409, 413, 422])
+
+// What a receipt can say of an event, each of them for good: written, there already, nothing new, or never taken.
+const ANSWERS = new Set(["appended", "duplicate", "unchanged", "kept", "conflict", "refused"])
+
 // One POST of one batch: the receipts, or a SyncError that says what to do.
 export async function sendBatch({ store, company, token, events, fetchImpl = fetch, timeoutMs = 20_000 }) {
   let answer
@@ -265,8 +276,18 @@ export async function sendBatch({ store, company, token, events, fetchImpl = fet
   if (answer.status === 401) throw new SyncError("signed_out", "the store did not take your sign-in: sign in to your Bromigos account again")
   if (answer.status === 403) throw new SyncError("refused", `the store refused: ${body?.error?.message ?? "your sign-in may not send sessions (ghosts:send)"}`)
   if (answer.status === 404) throw new SyncError("not_a_member", `your account is not a member of ${company} in this store`)
-  if (!answer.ok || !Array.isArray(body?.receipts)) throw new SyncError("unreachable", `the session store answered ${answer.status}`)
-  return body.receipts
+  // 409 with receipts is the store's answer to a batch that holds an event it keeps otherwise: that one is `conflict`, for
+  // good, and the others count. Until 0.1.39 it passed for a store that didn't answer: every pass ended at that session, and
+  // no session after it was ever sent.
+  if ((answer.ok || answer.status === 409) && Array.isArray(body?.receipts)) {
+    // One receipt per event, in order, each with a word of the store's: without that, some event has no answer and doesn't
+    // count as taken.
+    const said = body.receipts.filter((receipt) => ANSWERS.has(receipt?.status)).length
+    if (body.receipts.length === events.length && said === events.length) return body.receipts
+    throw new SyncError("batch_refused", `the session store answered for ${said} of ${events.length} events (${answer.status})`)
+  }
+  if (NEVER.has(answer.status)) throw new SyncError("batch_refused", `the session store did not take what this session holds (${answer.status}${body?.error?.code ? `, ${body.error.code}` : ""})`)
+  throw new SyncError("unreachable", `the session store answered ${answer.status}`)
 }
 
 // One pass over the events folder. Answers { sent, sessions, refused: [{ session, reason }], skipped, error }.
@@ -296,7 +317,8 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
     const kept = cursor.sessions[name]
     // Words not sent yet (transcripts turned on later, or the store took none): due again once the log grows.
     const linesDue = transcripts && kept && !kept.done && (kept.lines ?? 0) < (kept.seq ?? 0) && kept.linesTried !== size
-    if (kept && (kept.size === size || kept.done) && !linesDue) continue
+    // `tried`: the store didn't take this very log, so neither its events nor the words after them go again.
+    if (kept && (kept.tried === size || ((kept.size === size || kept.done) && !linesDue))) continue
     const events = readJsonl(file)
     const started = events.find((event) => event.type === "session.started")
     if (!started) continue
@@ -323,21 +345,36 @@ export async function syncOnce({ eventsDir, cursorFile, store, token, machine, c
     const out = storeEvents(fresh, { started, machine, shareTitles, messages })
     const lines = transcripts ? transcriptLines(events.filter((event) => event.seq > (entry.lines ?? 0))) : []
     if (!work.has(company)) work.set(company, [])
-    work.get(company).push({ name, session, anchor, out, upTo, size, lines })
+    work.get(company).push({ name, session, anchor, first: started.seq, out, upTo, size, lines })
   }
   try {
     for (const [company, sessions] of work) {
       try {
         for (const item of sessions) {
+          let taken = true
           for (const batch of batches(item.out)) {
-            const receipts = await sendBatch({ store, company, token: bearer, events: batch, fetchImpl })
+            let receipts
+            try {
+              receipts = await sendBatch({ store, company, token: bearer, events: batch, fetchImpl })
+            } catch (error) {
+              if (error.code !== "batch_refused") throw error
+              // This session alone waits, until its log grows; the others go on.
+              cursor.sessions[item.name].tried = item.size
+              result.refused.push({ session: item.session, reason: error.message })
+              taken = false
+              break
+            }
             for (const receipt of receipts) {
               if (receipt?.status === "appended") result.sent++
-              else if (receipt?.status === "refused") result.refused.push({ session: item.session, reason: receipt.reason ?? null })
+              else if (receipt?.status === "refused" || receipt?.status === "conflict") result.refused.push({ session: item.session, reason: receipt.reason ?? null })
             }
             if (receipts.some((receipt) => receipt?.reason === "anchor_not_yours")) cursor.sessions[item.name].done = "not_yours"
+            // What this batch held is answered for, whatever comes of the next one.
+            cursor.sessions[item.name].seq = Math.max(cursor.sessions[item.name].seq, seqOf(batch.at(-1), item.first))
           }
+          if (!taken) continue
           Object.assign(cursor.sessions[item.name], { seq: item.upTo, size: item.size, company })
+          delete cursor.sessions[item.name].tried
           // Its words after its registration, so the store knows the session is this account's.
           if (transcripts && !cursor.sessions[item.name].done) {
             try {
